@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Homeport
+GenericName=Remote Control
 Comment=Control this PC from your phone
-Icon=network-connect
-Exec=homeport run
+Icon=app.homeport
+Exec=homeport-app
 Terminal=false
-NoDisplay=true
 Categories=Network;RemoteAccess;
+Keywords=remote;phone;android;desktop;control;
+StartupWMClass=app.homeport

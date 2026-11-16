@@ -105,9 +105,15 @@ pub fn load_or_create_host_key(paths: &Paths) -> Result<iroh::SecretKey> {
 pub struct Settings {
     /// Name phones show for this PC.
     pub name: String,
+    /// When off, paired phones can't connect (a quick "pause").
+    pub accept_connections: bool,
     /// Allow connections through relay servers when a direct path fails.
     /// Relays only pass encrypted data along.
     pub use_relays: bool,
+    /// Show desktop notifications when phones connect and disconnect.
+    pub notifications: bool,
+    /// Upper limit on video bitrate, whatever the phone asks for.
+    pub max_kbps: u32,
 }
 
 impl Default for Settings {
@@ -117,7 +123,35 @@ impl Default for Settings {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "SteamOS PC".into());
-        Self { name, use_relays: true }
+        Self { name, accept_connections: true, use_relays: true, notifications: true, max_kbps: 40_000 }
+    }
+}
+
+pub fn save_settings(paths: &Paths, s: &Settings) -> Result<()> {
+    write_private(&paths.settings(), &serde_json::to_vec_pretty(s)?)
+}
+
+impl Settings {
+    pub fn view(&self) -> homeport_control::SettingsView {
+        homeport_control::SettingsView {
+            name: self.name.clone(),
+            accept_connections: self.accept_connections,
+            use_relays: self.use_relays,
+            notifications: self.notifications,
+            max_kbps: self.max_kbps,
+        }
+    }
+
+    pub fn from_view(v: &homeport_control::SettingsView) -> Self {
+        let name: String = v.name.chars().filter(|c| !c.is_control()).take(48).collect();
+        let name = name.trim().to_string();
+        Self {
+            name: if name.is_empty() { Settings::default().name } else { name },
+            accept_connections: v.accept_connections,
+            use_relays: v.use_relays,
+            notifications: v.notifications,
+            max_kbps: v.max_kbps.clamp(1_000, 100_000),
+        }
     }
 }
 
@@ -137,6 +171,8 @@ pub struct PairedDevice {
     pub id: String,
     pub name: String,
     pub paired_at: u64,
+    #[serde(default)]
+    pub last_seen: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -170,7 +206,26 @@ impl PairedList {
                 id: id.to_string(),
                 name: name.to_string(),
                 paired_at: now_secs(),
+                last_seen: None,
             });
+        }
+    }
+
+    pub fn touch(&mut self, id: &str) {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == id) {
+            d.last_seen = Some(now_secs());
+        }
+    }
+
+    pub fn rename(&mut self, id: &str, name: &str) -> bool {
+        let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
+        let name = name.trim();
+        match self.devices.iter_mut().find(|d| d.id == id) {
+            Some(d) if !name.is_empty() => {
+                d.name = name.to_string();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -191,7 +246,7 @@ impl PairedList {
 /// A one-time pairing offer. Only a hash of the secret is stored on disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairingOffer {
-    /// SHA-256 isn't in our dependency set; we store the secret's BLAKE3 hash.
+    /// BLAKE3 hash of the secret.
     pub secret_hash: String,
     pub expires_at: u64,
 }
@@ -209,6 +264,16 @@ pub fn save_offer(paths: &Paths, secret: &[u8]) -> Result<PairingOffer> {
     };
     write_private(&paths.pairing_offer(), &serde_json::to_vec(&offer)?)?;
     Ok(offer)
+}
+
+/// Seconds left on the open offer, if any.
+pub fn offer_secs_left(paths: &Paths) -> Option<u64> {
+    let offer: PairingOffer = serde_json::from_slice(&fs::read(paths.pairing_offer()).ok()?).ok()?;
+    offer.expires_at.checked_sub(now_secs()).filter(|s| *s > 0)
+}
+
+pub fn cancel_offer(paths: &Paths) {
+    let _ = fs::remove_file(paths.pairing_offer());
 }
 
 /// Checks a secret against the open offer and uses the offer up if it matches.

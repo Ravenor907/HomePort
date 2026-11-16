@@ -7,17 +7,31 @@ use anyhow::{Context, Result};
 use homeport_proto::{self as proto, ClientMsg, HostMsg, PairRequest, PairResponse};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
+use homeport_control::{LogLine, SessionView};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 pub struct Server {
     pub endpoint: Endpoint,
-    paths: Paths,
-    settings: Settings,
+    pub paths: Paths,
+    pub settings: std::sync::RwLock<Settings>,
     encoders: Mutex<Vec<Encoder>>,
-    /// Ends the current session when a new one starts.
-    current: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// The running session: phone id, and a way to end it with a reason.
+    current: Mutex<Option<(String, tokio::sync::oneshot::Sender<String>)>>,
+    pub live: std::sync::Mutex<Live>,
+    /// Bumped on every change, so the tray and window can refresh.
+    pub changed: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+pub struct Live {
+    pub session: Option<SessionView>,
+    pub log: VecDeque<LogLine>,
+    pub last_paired: Option<(String, u64)>,
+    pub permission_message: Option<String>,
+    pub encoder_labels: Vec<String>,
 }
 
 pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
@@ -37,16 +51,77 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
     Ok(Arc::new(Server {
         endpoint,
         paths,
-        settings,
+        settings: std::sync::RwLock::new(settings),
         encoders: Mutex::new(vec![]),
         current: Mutex::new(None),
+        live: std::sync::Mutex::new(Live::default()),
+        changed: watch::channel(0).0,
     }))
 }
 
 impl Server {
+    pub fn settings(&self) -> Settings {
+        self.settings.read().unwrap().clone()
+    }
+
+    /// Records an event for the window's activity list and logs it.
+    pub fn event(&self, text: impl Into<String>) {
+        let text = text.into();
+        tracing::info!("{text}");
+        {
+            let mut live = self.live.lock().unwrap();
+            live.log.push_back(LogLine { at: config::now_secs(), text });
+            while live.log.len() > 50 {
+                live.log.pop_front();
+            }
+        }
+        self.bump();
+    }
+
+    pub fn bump(&self) {
+        self.changed.send_modify(|v| *v += 1);
+    }
+
+    fn notify(&self, text: &str) {
+        if self.settings().notifications {
+            notify(text);
+        }
+    }
+
+    /// Ends the running session from the PC.
+    pub async fn disconnect(&self, reason: &str) -> bool {
+        match self.current.lock().await.take() {
+            Some((_, stop)) => stop.send(reason.to_string()).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Ends the session of one phone, if it is the one connected.
+    pub async fn disconnect_device(&self, id: &str, reason: &str) {
+        let mut cur = self.current.lock().await;
+        if cur.as_ref().is_some_and(|(d, _)| d == id)
+            && let Some((_, stop)) = cur.take()
+        {
+            let _ = stop.send(reason.to_string());
+        }
+    }
+
+    /// Asks KDE for screen and input permission now (someone is at the PC).
+    pub async fn set_up_permission(&self) -> Result<()> {
+        let r = ScreenSession::start(&self.paths).await;
+        let msg = match &r {
+            Ok(_) => "Screen sharing is allowed and remembered.".to_string(),
+            Err(e) => format!("Not allowed: {e:#}"),
+        };
+        self.live.lock().unwrap().permission_message = Some(msg.clone());
+        self.event(msg);
+        r?.close().await;
+        Ok(())
+    }
     pub async fn run(self: Arc<Self>) -> Result<()> {
-        self.refresh_encoders().await;
-        tracing::info!(id = %self.endpoint.id(), "Homeport is ready for phones");
+        let enc = self.refresh_encoders().await;
+        self.live.lock().unwrap().encoder_labels = enc.iter().map(|e| e.label.clone()).collect();
+        self.event("Homeport started and is waiting for phones.");
         while let Some(incoming) = self.endpoint.accept().await {
             let me = self.clone();
             tokio::spawn(async move {
@@ -104,15 +179,16 @@ impl Server {
             let mut list = PairedList::load(&self.paths)?;
             list.upsert(&phone.to_string(), &name);
             list.save(&self.paths)?;
-            tracing::info!(phone = %phone.fmt_short(), %name, "phone paired");
-            notify(&format!("{name} is now paired with this PC."));
-            PairResponse::Accepted { host_name: self.settings.name.clone() }
+            self.live.lock().unwrap().last_paired = Some((name.clone(), config::now_secs()));
+            self.event(format!("{name} was paired."));
+            self.notify(&format!("{name} is now paired with this PC."));
+            PairResponse::Accepted { host_name: self.settings().name }
         } else {
-            tracing::warn!(phone = %phone.fmt_short(), "pairing refused: wrong or expired code");
+            self.event("A pairing attempt was refused (wrong or expired code).");
             // Slow down guessing.
             tokio::time::sleep(Duration::from_secs(2)).await;
             PairResponse::Refused {
-                reason: "The pairing code is wrong or expired. Run `homeport pair` on the PC for a new one.".into(),
+                reason: "The pairing code is wrong or expired. Make a new one in Homeport on the PC.".into(),
             }
         };
         proto::write_msg(&mut send, &resp).await?;
@@ -127,15 +203,33 @@ impl Server {
         let phone = conn.remote_id();
         let list = PairedList::load(&self.paths)?;
         let Some(device) = list.find(&phone.to_string()).cloned() else {
-            tracing::warn!(phone = %phone.fmt_short(), "refused: this phone isn't paired");
+            self.event(format!("Refused a phone that isn't paired ({}).", phone.fmt_short()));
             conn.close(1u32.into(), b"not paired");
             return Ok(());
         };
+        let settings_now = self.settings();
+        if !settings_now.accept_connections {
+            self.event(format!("{} tried to connect while connections are paused.", device.name));
+            let (mut s, _r) = conn.accept_bi().await?;
+            let _ = proto::write_msg(
+                &mut s,
+                &HostMsg::Bye { reason: "Connections are paused on the PC. Turn them back on in Homeport.".into() },
+            )
+            .await;
+            let _ = s.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            return Ok(());
+        }
 
         // One session at a time: a new connection from a paired phone takes over.
-        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
-        if let Some(old) = self.current.lock().await.replace(stop_tx) {
-            let _ = old.send(());
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<String>();
+        if let Some((_, old)) = self.current.lock().await.replace((device.id.clone(), stop_tx)) {
+            let _ = old.send("Another phone took over.".into());
+        }
+        {
+            let mut l = PairedList::load(&self.paths)?;
+            l.touch(&device.id);
+            l.save(&self.paths)?;
         }
 
         let (mut ctl_send, mut ctl_recv) = conn.accept_bi().await?;
@@ -146,8 +240,7 @@ impl Server {
         let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, .. } = hello else {
             anyhow::bail!("phone sent something before hello");
         };
-        tracing::info!(phone = %device.name, "phone connected");
-        proto::write_msg(&mut ctl_send, &HostMsg::Welcome { host_name: self.settings.name.clone() }).await?;
+        proto::write_msg(&mut ctl_send, &HostMsg::Welcome { host_name: settings_now.name.clone() }).await?;
 
         // HOMEPORT_TEST_PATTERN=1 streams a test picture and ignores input
         // (development only: lets the whole path be tested without KDE).
@@ -159,23 +252,32 @@ impl Server {
                 Ok(s) => Some(s),
                 Err(e) => {
                     let text = format!(
-                        "The PC couldn't share its screen: {e:#}. Someone at the PC may need to click Allow once."
+                        "The PC couldn't share its screen: {e:#}. Open Homeport on the PC and choose \"Allow screen sharing\" once."
                     );
+                    self.event(format!("{} couldn't connect: screen sharing isn't allowed yet.", device.name));
                     let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: text.clone() }).await;
                     anyhow::bail!(text);
                 }
             }
         };
-        notify(&format!("{} is controlling this PC.", device.name));
+        self.event(format!("{} connected.", device.name));
+        self.notify(&format!("{} is controlling this PC.", device.name));
 
         let encoders = self.refresh_encoders().await;
         let mut settings = StreamSettings {
             codecs,
             max_width,
             max_height,
-            bitrate_kbps: bitrate_kbps.clamp(500, 100_000),
+            bitrate_kbps: bitrate_kbps.clamp(500, settings_now.max_kbps.max(500)),
             fps: fps.clamp(10, 120),
         };
+        self.live.lock().unwrap().session = Some(SessionView {
+            device_id: device.id.clone(),
+            device_name: device.name.clone(),
+            since: config::now_secs(),
+            ..Default::default()
+        });
+        self.bump();
 
         // Read control messages in their own task: reading isn't safe to
         // interrupt half-way, and the loop below waits on several things.
@@ -199,14 +301,17 @@ impl Server {
         let mut video = None;
         let result: Result<()> = async {
             video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
+            self.update_session_video(&video, &settings);
             let mut health = tokio::time::interval(Duration::from_secs(1));
             loop {
                 tokio::select! {
-                    _ = &mut stop_rx => {
-                        let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: "Another session took over.".into() }).await;
+                    reason = &mut stop_rx => {
+                        let reason = reason.unwrap_or_else(|_| "Disconnected from the PC.".into());
+                        let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason }).await;
                         return Ok(());
                     }
                     _ = health.tick() => {
+                        self.update_session_path(&conn);
                         if let Some(v) = video.as_mut()
                             && !v.pipeline.is_running()
                         {
@@ -233,10 +338,11 @@ impl Server {
                                 proto::write_msg(&mut ctl_send, &HostMsg::Pong { client_time_us }).await?;
                             }
                             ClientMsg::SetQuality { bitrate_kbps, fps } => {
-                                settings.bitrate_kbps = bitrate_kbps.clamp(500, 100_000);
+                                settings.bitrate_kbps = bitrate_kbps.clamp(500, self.settings().max_kbps.max(500));
                                 settings.fps = fps.clamp(10, 120);
                                 if let Some(v) = video.take() { v.stop().await; }
                                 video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
+                                self.update_session_video(&video, &settings);
                             }
                             ClientMsg::RequestKeyframe => {
                                 if let Some(v) = video.take() { v.stop().await; }
@@ -259,10 +365,52 @@ impl Server {
         if let Ok(Some(s)) = Arc::try_unwrap(screen) {
             s.close().await;
         }
-        tracing::info!(phone = %device.name, "phone disconnected");
-        notify(&format!("{} stopped controlling this PC.", device.name));
+        {
+            let mut cur = self.current.lock().await;
+            if cur.as_ref().is_some_and(|(d, _)| *d == device.id) {
+                *cur = None;
+            }
+        }
+        {
+            let mut live = self.live.lock().unwrap();
+            if live.session.as_ref().is_some_and(|s| s.device_id == device.id) {
+                live.session = None;
+            }
+        }
+        self.event(format!("{} disconnected.", device.name));
+        self.notify(&format!("{} stopped controlling this PC.", device.name));
         conn.close(0u32.into(), b"bye");
         result
+    }
+
+    fn update_session_video(&self, video: &Option<Video>, s: &StreamSettings) {
+        if let Some(v) = video {
+            let mut live = self.live.lock().unwrap();
+            if let Some(sess) = live.session.as_mut() {
+                sess.encoder = v.encoder.clone();
+                sess.width = v.width;
+                sess.height = v.height;
+                sess.kbps = s.bitrate_kbps;
+                sess.fps = s.fps;
+            }
+        }
+        self.bump();
+    }
+
+    fn update_session_path(&self, conn: &Connection) {
+        let paths = conn.paths();
+        let Some(p) = paths.iter().find(|p| p.is_selected()) else { return };
+        let path = if p.is_relay() { "relay" } else { "direct" }.to_string();
+        let rtt = p.rtt().as_millis() as u32;
+        let mut changed = false;
+        if let Some(sess) = self.live.lock().unwrap().session.as_mut() {
+            changed = sess.path != path || sess.rtt_ms.is_none_or(|r| r.abs_diff(rtt) > 2);
+            sess.path = path;
+            sess.rtt_ms = Some(rtt);
+        }
+        if changed {
+            self.bump();
+        }
     }
 }
 
@@ -277,6 +425,9 @@ struct StreamSettings {
 struct Video {
     pipeline: Pipeline,
     sender: tokio::task::JoinHandle<()>,
+    encoder: String,
+    width: u32,
+    height: u32,
 }
 
 impl Video {
@@ -325,7 +476,7 @@ async fn start_video(
             tracing::debug!("video sending stopped: {e:#}");
         }
     });
-    Ok(Video { pipeline, sender })
+    Ok(Video { pipeline, sender, encoder: encoder.label.clone(), width: w, height: h })
 }
 
 /// Sends frames, skipping ahead to the next full picture if the network falls behind.

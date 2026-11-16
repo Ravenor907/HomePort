@@ -1,8 +1,10 @@
 //! Homeport for the PC: lets a paired phone see and control this SteamOS PC.
 
 mod config;
+mod control;
 mod portal;
 mod server;
+mod tray;
 mod video;
 
 use anyhow::Result;
@@ -46,10 +48,16 @@ async fn real_main() -> Result<()> {
             let settings = config::load_settings(&paths)?;
             let server = server::bind(paths, settings).await?;
             let s = server.clone();
+            tokio::spawn(control::serve(server.clone()));
+            tokio::spawn(tray::run(server.clone()));
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             tokio::select! {
                 r = s.run() => r?,
                 _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
             }
+            server.disconnect("Homeport on the PC was stopped.").await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             server.endpoint.close().await;
             Ok(())
         }

@@ -1,0 +1,155 @@
+//! Serves the Homeport window and tray over a private Unix socket.
+
+use crate::config::{self, PairedList, Settings};
+use crate::server::Server;
+use anyhow::{Context, Result};
+use homeport_control::{Device, NetworkView, Reply, Request, Status};
+use homeport_proto::{PAIR_SECRET_LEN, PairingCode};
+use rand::RngCore;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+
+pub async fn serve(server: Arc<Server>) -> Result<()> {
+    let path = homeport_control::socket_path();
+    let dir = path.parent().context("bad socket path")?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    loop {
+        let (stream, _) = listener.accept().await?;
+        // Only this user may talk to Homeport.
+        if stream.peer_cred().map(|c| c.uid()).ok() != Some(rustix::process::getuid().as_raw()) {
+            continue;
+        }
+        let server = server.clone();
+        tokio::spawn(async move {
+            let (r, mut w) = stream.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let reply = match serde_json::from_str::<Request>(&line) {
+                    Ok(req) => handle(&server, req).await.unwrap_or_else(|e| Reply::Error { message: format!("{e:#}") }),
+                    Err(e) => Reply::Error { message: format!("bad request: {e}") },
+                };
+                let mut out = serde_json::to_string(&reply).unwrap_or_default();
+                out.push('\n');
+                if w.write_all(out.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
+    Ok(match req {
+        Request::Status => Reply::Status(Box::new(status(server)?)),
+        Request::StartPairing => {
+            let (code, secs) = start_pairing(server)?;
+            server.event("Waiting for a phone to scan the pairing code.");
+            Reply::Pairing { code, expires_in_secs: secs }
+        }
+        Request::CancelPairing => {
+            config::cancel_offer(&server.paths);
+            server.bump();
+            Reply::Ok
+        }
+        Request::Forget { id } => {
+            let mut list = PairedList::load(&server.paths)?;
+            let gone = list.remove(&id);
+            list.save(&server.paths)?;
+            for d in &gone {
+                server.disconnect_device(&d.id, "This phone was unpaired on the PC.").await;
+                server.event(format!("{} was unpaired.", d.name));
+            }
+            Reply::Ok
+        }
+        Request::Rename { id, name } => {
+            let mut list = PairedList::load(&server.paths)?;
+            anyhow::ensure!(list.rename(&id, &name), "that phone isn't paired, or the name is empty");
+            list.save(&server.paths)?;
+            server.bump();
+            Reply::Ok
+        }
+        Request::SetSettings { settings } => {
+            let new = Settings::from_view(&settings);
+            let old = server.settings();
+            config::save_settings(&server.paths, &new)?;
+            *server.settings.write().unwrap() = new.clone();
+            if old.accept_connections && !new.accept_connections {
+                server.disconnect("Connections were paused on the PC.").await;
+                server.event("Connections paused.");
+            } else if !old.accept_connections && new.accept_connections {
+                server.event("Connections turned back on.");
+            }
+            server.bump();
+            if old.use_relays != new.use_relays {
+                // The network setup is fixed at start: restart to apply it.
+                // (systemd starts Homeport again.)
+                server.event("Restarting to apply the network setting.");
+                tokio::spawn(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    std::process::exit(75);
+                });
+            }
+            Reply::Ok
+        }
+        Request::Disconnect => {
+            server.disconnect("Disconnected from the PC.").await;
+            Reply::Ok
+        }
+        Request::SetUpPermission => {
+            server.set_up_permission().await?;
+            Reply::Ok
+        }
+        Request::ResetPermission => {
+            let _ = std::fs::remove_file(server.paths.restore_token());
+            server.live.lock().unwrap().permission_message = None;
+            server.event("The remembered screen permission was cleared.");
+            Reply::Ok
+        }
+    })
+}
+
+pub fn start_pairing(server: &Server) -> Result<(String, u64)> {
+    let mut secret = [0u8; PAIR_SECRET_LEN];
+    rand::rng().fill_bytes(&mut secret);
+    config::save_offer(&server.paths, &secret)?;
+    server.bump();
+    Ok((
+        PairingCode { host_id: server.endpoint.id().to_string(), secret }.encode(),
+        config::PAIRING_OFFER_SECS,
+    ))
+}
+
+pub fn status(server: &Server) -> Result<Status> {
+    let settings = server.settings();
+    let devices = PairedList::load(&server.paths)?
+        .devices
+        .into_iter()
+        .map(|d| Device { id: d.id, name: d.name, paired_at: d.paired_at, last_seen: d.last_seen })
+        .collect();
+    let addr = server.endpoint.addr();
+    let live = server.live.lock().unwrap();
+    Ok(Status {
+        version: env!("CARGO_PKG_VERSION").into(),
+        pc_name: settings.name.clone(),
+        pc_id: server.endpoint.id().to_string(),
+        settings: settings.view(),
+        devices,
+        session: live.session.clone(),
+        pairing_secs_left: config::offer_secs_left(&server.paths),
+        last_paired: live.last_paired.clone(),
+        permission_remembered: server.paths.restore_token().exists(),
+        permission_message: live.permission_message.clone(),
+        network: NetworkView {
+            relay: addr.relay_urls().next().map(|u| u.to_string()),
+            direct_addresses: addr.ip_addrs().map(|a| a.to_string()).collect(),
+        },
+        encoders: live.encoder_labels.clone(),
+        log: live.log.iter().cloned().collect(),
+    })
+}
