@@ -1,0 +1,186 @@
+package app.homeport
+
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.content.Context
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/**
+ * Turns touches into mouse actions, Google-Remote-Desktop style.
+ *
+ * Trackpad mode (default): slide = move cursor, tap = left click,
+ * double-tap-and-drag = drag, two-finger tap = right click,
+ * three-finger tap = middle click, two-finger slide = scroll, pinch = zoom.
+ *
+ * Touch mode: tap = click where you tap, drag = drag there, long press =
+ * right click, two fingers = scroll or zoom as above.
+ */
+class Gestures(context: Context, private val out: Output) {
+    interface Output {
+        fun move(dx: Float, dy: Float)
+        /** Absolute position in view pixels. */
+        fun moveTo(viewX: Float, viewY: Float)
+        fun button(code: Int, pressed: Boolean)
+        fun scroll(dx: Float, dy: Float)
+        /** Pinch: zoom by factor around a view point; pan by dx/dy. */
+        fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float)
+        fun isZoomed(): Boolean
+        fun longPressTimer(start: Boolean)
+    }
+
+    var touchMode = false
+    /** View pixels → PC pixels for trackpad movement. */
+    var speed = 1.5f
+
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val tapTimeout = 220L
+    private val doubleTapWindow = 300L
+
+    private var downTime = 0L
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var maxPointers = 0
+    private var moved = false
+    private var multiMoved = false
+    private var lastTapUpTime = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+    private var dragging = false
+    private var maybeDrag = false
+    private var twoStartDist = 0f
+    private var twoLastDist = 0f
+    private var twoLastCx = 0f
+    private var twoLastCy = 0f
+    private var twoMode = TwoMode.UNDECIDED
+    private var longPressFired = false
+
+    private enum class TwoMode { UNDECIDED, SCROLL, ZOOM }
+
+    fun onTouch(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downTime = e.eventTime
+                downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                maxPointers = 1; moved = false; multiMoved = false; longPressFired = false
+                twoMode = TwoMode.UNDECIDED
+                val nearLastTap = hypot(e.x - lastTapX, e.y - lastTapY) < slop * 4
+                maybeDrag = !touchMode && e.eventTime - lastTapUpTime < doubleTapWindow && nearLastTap
+                if (touchMode) {
+                    out.moveTo(e.x, e.y)
+                    out.longPressTimer(true)
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                maxPointers = max(maxPointers, e.pointerCount)
+                out.longPressTimer(false)
+                if (dragging) { out.button(Core.BTN_LEFT, false); dragging = false }
+                if (e.pointerCount == 2) {
+                    twoStartDist = dist(e); twoLastDist = twoStartDist
+                    twoLastCx = cx(e); twoLastCy = cy(e)
+                    twoMode = TwoMode.UNDECIDED
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (e.pointerCount >= 2) {
+                    onTwoFingerMove(e)
+                } else if (maxPointers == 1) {
+                    val dx = e.x - lastX
+                    val dy = e.y - lastY
+                    if (!moved && hypot(e.x - downX, e.y - downY) > slop) {
+                        moved = true
+                        out.longPressTimer(false)
+                        if (maybeDrag || touchMode) {
+                            out.button(Core.BTN_LEFT, true)
+                            dragging = true
+                        }
+                    }
+                    if (moved) {
+                        if (touchMode) out.moveTo(e.x, e.y) else out.move(accel(dx), accel(dy))
+                    }
+                    lastX = e.x; lastY = e.y
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (e.pointerCount == 2) twoMode = TwoMode.UNDECIDED
+            }
+            MotionEvent.ACTION_UP -> {
+                out.longPressTimer(false)
+                val quick = e.eventTime - downTime < tapTimeout * (if (maxPointers > 1) 2 else 1)
+                if (dragging) {
+                    out.button(Core.BTN_LEFT, false)
+                    dragging = false
+                } else if (longPressFired) {
+                    // Right click already sent.
+                } else if (maxPointers == 1 && !moved && quick) {
+                    out.button(Core.BTN_LEFT, true); out.button(Core.BTN_LEFT, false)
+                    lastTapUpTime = e.eventTime; lastTapX = e.x; lastTapY = e.y
+                } else if (maxPointers == 2 && !multiMoved && quick) {
+                    out.button(Core.BTN_RIGHT, true); out.button(Core.BTN_RIGHT, false)
+                } else if (maxPointers == 3 && !multiMoved && quick) {
+                    out.button(Core.BTN_MIDDLE, true); out.button(Core.BTN_MIDDLE, false)
+                }
+                maybeDrag = false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                out.longPressTimer(false)
+                if (dragging) { out.button(Core.BTN_LEFT, false); dragging = false }
+            }
+        }
+        return true
+    }
+
+    /** Called by the view when the long-press timer fires in touch mode. */
+    fun onLongPress() {
+        if (!moved && maxPointers == 1) {
+            longPressFired = true
+            out.button(Core.BTN_RIGHT, true); out.button(Core.BTN_RIGHT, false)
+        }
+    }
+
+    private fun onTwoFingerMove(e: MotionEvent) {
+        val d = dist(e)
+        val x = cx(e)
+        val y = cy(e)
+        val panX = x - twoLastCx
+        val panY = y - twoLastCy
+        if (twoMode == TwoMode.UNDECIDED) {
+            val pinch = abs(d - twoStartDist)
+            val travel = hypot(x - twoLastCx, y - twoLastCy)
+            if (pinch > slop * 2) { twoMode = TwoMode.ZOOM; multiMoved = true }
+            else if (travel > slop) { twoMode = TwoMode.SCROLL; multiMoved = true }
+            else return
+        }
+        when (twoMode) {
+            TwoMode.ZOOM -> out.zoom(if (twoLastDist > 0) d / twoLastDist else 1f, x, y, panX, panY)
+            TwoMode.SCROLL -> {
+                // When zoomed in, two fingers move the picture; otherwise they scroll the PC.
+                if (out.isZoomed()) out.zoom(1f, x, y, panX, panY)
+                else out.scroll(-panX * speed, -panY * speed)
+            }
+            TwoMode.UNDECIDED -> {}
+        }
+        twoLastDist = d; twoLastCx = x; twoLastCy = y
+    }
+
+    /** Gentle pointer acceleration: slow moves are precise, fast moves go far. */
+    private fun accel(d: Float): Float {
+        val a = abs(d)
+        val gain = 1f + (a / 12f).pow(1.2f).coerceAtMost(3f)
+        return d * speed * gain
+    }
+
+    private fun dist(e: MotionEvent): Float {
+        val dx = e.getX(0) - e.getX(1)
+        val dy = e.getY(0) - e.getY(1)
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    private fun cx(e: MotionEvent) = (e.getX(0) + e.getX(1)) / 2
+    private fun cy(e: MotionEvent) = (e.getY(0) + e.getY(1)) / 2
+}
