@@ -70,6 +70,20 @@ like Google Remote Desktop.
 
 ## Install on the PC
 
+1. Open the newest release on GitHub and download `Homeport-<version>-PC.tar.gz`.
+2. In Dolphin, right-click it and choose **Extract → Extract archive here**.
+3. Open the new `Homeport-<version>` folder and double-click **Install Homeport**.
+   (If KDE asks whether to run it, choose to run it.)
+
+Homeport starts, opens its window, and from then on starts at every login.
+To update, do the same with a newer release. Nothing needs root, and SteamOS
+updates leave it alone (it lives in your home folder).
+
+In the window: click **Allow screen sharing** (KDE asks once; tick
+**remember**), then **Pair a phone** and scan the code with the app.
+
+### From source
+
 Needs the `homeport-build` distrobox (Debian 13 with build tools), because
 SteamOS ships no C compiler:
 
@@ -79,9 +93,11 @@ distrobox enter homeport-build -- sudo apt-get install -y build-essential pkg-co
 tools/install-host.sh
 ```
 
-Then open **Homeport** from the app menu: click **Allow screen sharing** (KDE
-asks once; tick **remember**), then **Pair a phone** and scan the code with
-the app.
+### Making a release
+
+Set the version in `Cargo.toml` and `android/app/build.gradle.kts`, push, then
+on the PC run `tools/release.sh "What changed, in plain words."` It builds the
+PC package and the signed phone app and publishes both on GitHub.
 
 ## Build the Android app
 

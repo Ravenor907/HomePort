@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Homeport
+Comment=Install or update Homeport on this PC
+Icon=system-software-install
+Exec=sh -c "d=\\$(dirname \\"\\$0\\"); [ -x \\"\\$d/install.sh\\" ] || d=\\$(ls -d \\"\\$HOME\\"/Downloads/Homeport-*/ 2>/dev/null | sort -V | tail -n 1); exec \\"\\$d/install.sh\\"" %k
+Terminal=false
