@@ -95,9 +95,10 @@ tools/install-host.sh
 
 ### Making a release
 
-Set the version in `Cargo.toml` and `android/app/build.gradle.kts`, push, then
-on the PC run `tools/release.sh "What changed, in plain words."` It builds the
-PC package and the signed phone app and publishes both on GitHub.
+Set the version in `Cargo.toml` and `android/app/build.gradle.kts`, write
+`RELEASE_NOTES.md`, push, then push a tag like `v0.4`. GitHub builds the PC
+package and the signed phone app and publishes the release
+(`.github/workflows/release.yml`).
 
 ## Build the Android app
 
@@ -107,7 +108,8 @@ tools/build-android.sh             # → android/app/build/outputs/apk/release/ 
 ```
 
 The release is signed with a personal key in `~/.config/homeport/`
-(`android-signing.keystore` + `.pass`). Keep both: updates must be signed
+(`android-signing.keystore` + `.pass`), and a copy is kept as repository
+secrets for releases. Keep both: updates must be signed
 with the same key to install over the app.
 
 ## Commands
