@@ -235,7 +235,7 @@ impl Pipeline {
                 ]);
             }
             Source::TestPattern => {
-                capture.args(["videotestsrc", "is-live=true", "pattern=ball"]);
+                capture.args(["videotestsrc", "is-live=true", "pattern=ball", "background-color=0xff2f6fed"]);
             }
         }
         capture

@@ -34,7 +34,7 @@ class Gestures(context: Context, private val out: Output) {
 
     var touchMode = false
     /** View pixels → PC pixels for trackpad movement. */
-    var speed = 1.5f
+    var speed = 1f
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val tapTimeout = 220L
@@ -171,7 +171,7 @@ class Gestures(context: Context, private val out: Output) {
     /** Gentle pointer acceleration: slow moves are precise, fast moves go far. */
     private fun accel(d: Float): Float {
         val a = abs(d)
-        val gain = 1f + (a / 12f).pow(1.2f).coerceAtMost(3f)
+        val gain = 1f + (a / 25f).pow(1.3f).coerceAtMost(1.5f)
         return d * speed * gain
     }
 

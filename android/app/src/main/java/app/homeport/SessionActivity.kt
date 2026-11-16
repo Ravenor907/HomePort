@@ -147,8 +147,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             d.configure(f.hevc, f.width, f.height, f.fps)
         }
         status.visibility = View.GONE
-        gestures.speed = 1.5f * videoW / max(1, root.width).toFloat()
-        if (gestures.speed <= 0f) gestures.speed = 1.5f
+        updateSpeed()
     }
 
     private fun showError(text: String) {
@@ -188,6 +187,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             video.layoutParams = lp
         }
         video.pivotX = 0f; video.pivotY = 0f
+        updateSpeed(vw)
+    }
+
+    /** Sliding across the picture moves the cursor across the PC screen (before acceleration). */
+    private fun updateSpeed(shownWidth: Int = video.width) {
+        if (shownWidth > 0) gestures.speed = videoW / shownWidth.toFloat()
     }
 
     override fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float) {
@@ -276,6 +281,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 KeyEvent.ACTION_UP -> Core.key(session, sc, false)
             }
             return true
+        }
+        // Keys without a hardware code (some keyboards, accessibility tools).
+        if (session != 0L && event.action == KeyEvent.ACTION_DOWN) {
+            val code = Keys.forAndroid(event.keyCode)
+            if (code != null) { key(code); return true }
+            if (event.unicodeChar != 0) { typed(event.unicodeChar.toChar().toString()); return true }
         }
         return super.dispatchKeyEvent(event)
     }

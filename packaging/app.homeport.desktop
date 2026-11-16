@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Homeport
+Comment=Control this PC from your phone
+Icon=network-connect
+Exec=homeport run
+Terminal=false
+NoDisplay=true
+Categories=Network;RemoteAccess;

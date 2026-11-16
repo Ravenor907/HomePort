@@ -65,7 +65,17 @@ class MainActivity : AppCompatActivity() {
         })
         status = TextView(this).apply { setPadding(0, dp(16), 0, 0) }
         root.addView(status)
-        setContentView(ScrollView(this).apply { addView(root) })
+        val scroller = ScrollView(this).apply { addView(root) }
+        // Keep content clear of the status and navigation bars.
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(scroller) { v, insets ->
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        setContentView(scroller)
+        // A pairing code can also arrive in the launch intent (used by tests and
+        // by "share to Homeport"); it still goes through the normal pairing check.
+        intent.getStringExtra("pairCode")?.let { pair(it) }
     }
 
     override fun onResume() {
