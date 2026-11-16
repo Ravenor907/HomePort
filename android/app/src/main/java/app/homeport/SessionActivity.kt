@@ -93,6 +93,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
     private var sendMenu by mutableStateOf(false)
+    /** Plays the PC's sound (UI thread only). */
+    private var audio: AudioPlayer? = null
     private var showHelp by mutableStateOf(false)
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
@@ -249,6 +251,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                             placePointer()
                         }
                     }
+                    is Event.AudioStart -> runOnUiThread {
+                        if (attempt == my && session == s) {
+                            stopAudio()
+                            audio = AudioPlayer(s, ev.sampleRate, ev.channels).also { it.start() }
+                        }
+                    }
                     is Event.Closed -> {
                         runOnUiThread { if (attempt == my) end(ev.reason) }
                         break
@@ -259,9 +267,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
+    /** Stops the sound; its thread is gone when this returns, so the session can be closed. */
+    private fun stopAudio() {
+        audio?.stop()
+        audio = null
+    }
+
     private fun end(reason: String) {
         val s = session
         session = 0
+        stopAudio()
         if (s != 0L) thread { Core.disconnect(s) }
         phase = Phase.Ended
         placePointer()
@@ -363,6 +378,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         attempt++
         val s = session
         session = 0
+        stopAudio()
         if (s != 0L) thread { Core.disconnect(s) }
         synchronized(decLock) { decoder?.release(); decoder = null }
         super.onDestroy()

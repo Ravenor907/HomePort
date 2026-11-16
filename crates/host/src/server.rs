@@ -1,5 +1,6 @@
 //! Accepts phones, checks they're paired, and runs remote-control sessions.
 
+use crate::audio::{self, Audio};
 use crate::capture::{CursorShape, CursorState};
 use crate::clipboard::Clipboard;
 use crate::config::{self, PairedList, Paths, Settings};
@@ -257,7 +258,7 @@ impl Server {
             .await
             .context("phone didn't say hello")??
             .context("phone left")?;
-        let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor, .. } = hello else {
+        let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor, audio: wants_audio, .. } = hello else {
             anyhow::bail!("phone sent something before hello");
         };
         proto::write_msg(&mut ctl_send, &HostMsg::Welcome { host_name: settings_now.name.clone() }).await?;
@@ -348,6 +349,10 @@ impl Server {
         });
 
         let cursor_apart = screen.as_ref().is_some_and(|s| s.cursor_apart);
+        // The PC's sound, for phones that play it (not with the test picture).
+        let wants_audio = wants_audio && !test_pattern;
+        let mut audio: Option<Audio> = None;
+        let mut audio_tried = std::time::Instant::now();
         let screen = Arc::new(screen);
         let mut video: Option<Video> = None;
         // The pointer, when the phone draws it: the current video's updates, and what the phone has.
@@ -356,6 +361,9 @@ impl Server {
         let result: Result<()> = async {
             video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
             self.update_session_video(&video, &settings);
+            if wants_audio {
+                audio = start_audio(&conn, &mut ctl_send).await?;
+            }
             let mut health = tokio::time::interval(Duration::from_secs(1));
             let mut stop_armed = true;
             // The phone pings every second; this long without a word means it is gone
@@ -404,6 +412,15 @@ impl Server {
                         if last_heard.elapsed() > PHONE_SILENT {
                             tracing::info!("the phone stopped answering");
                             return Ok(());
+                        }
+                        // Sound that stopped (e.g. the PC's sound service restarted) is
+                        // tried again every few seconds.
+                        if wants_audio
+                            && !audio.as_ref().is_some_and(Audio::is_running)
+                            && audio_tried.elapsed() > Duration::from_secs(5)
+                        {
+                            audio_tried = std::time::Instant::now();
+                            audio = start_audio(&conn, &mut ctl_send).await?;
                         }
                         let on_relay = self.update_session_path(&conn);
                         let mut restart = None;
@@ -476,6 +493,7 @@ impl Server {
 
         reader.abort();
         incoming_files.abort();
+        drop(audio);
         drop(clipboard);
         {
             let mut sc = self.session_conn.lock().unwrap();
@@ -758,6 +776,22 @@ async fn start_video(
         }
     });
     Ok(Video { pipeline, sender, encoder: encoder.label.clone(), width: w, height: h })
+}
+
+/// Starts the PC's sound and tells the phone; `None` if it can't (the session goes on silent).
+async fn start_audio(conn: &Connection, ctl: &mut iroh::endpoint::SendStream) -> Result<Option<Audio>> {
+    match Audio::start(conn.clone()) {
+        Ok(a) => {
+            let msg = HostMsg::AudioStart { sample_rate: audio::SAMPLE_RATE, channels: audio::CHANNELS };
+            proto::write_msg(ctl, &msg).await?;
+            tracing::info!("sending the PC's sound");
+            Ok(Some(a))
+        }
+        Err(e) => {
+            tracing::info!("no sound for the phone: {e:#}");
+            Ok(None)
+        }
+    }
 }
 
 /// The pointer as the phone last heard it, so only changes are sent.

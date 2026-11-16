@@ -1,5 +1,6 @@
 //! Homeport for the PC: lets a paired phone see and control this SteamOS PC.
 
+mod audio;
 mod autostart;
 mod capture;
 mod clipboard;

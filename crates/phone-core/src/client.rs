@@ -33,6 +33,8 @@ pub struct ConnectOptions {
     pub cache_dir: PathBuf,
     /// Draw the PC's pointer on the phone (the PC then leaves it out of the picture).
     pub draws_cursor: bool,
+    /// Play the PC's sound on the phone.
+    pub audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +58,37 @@ pub enum Event {
     Cursor { x: f32, y: f32, visible: bool },
     /// What the PC's pointer looks like (see [`HostMsg::CursorShape`]).
     CursorShape { width: u16, height: u16, hot_x: u16, hot_y: u16, screen_width: u32, screen_height: u32, rgba: Vec<u8> },
+    /// The PC's sound starts (or starts again): Opus packets follow, read with [`Session::next_audio`].
+    AudioStart { sample_rate: u32, channels: u8 },
+}
+
+/// Opus packets from the PC, waiting for the app's audio thread. Kept short, so
+/// sound never falls behind: when the app is slow, the oldest packets go.
+#[derive(Default)]
+struct AudioQueue {
+    packets: Mutex<std::collections::VecDeque<Vec<u8>>>,
+    ready: std::sync::Condvar,
+}
+
+/// Most packets kept waiting (10 ms each).
+const AUDIO_QUEUE_MAX: usize = 20;
+
+impl AudioQueue {
+    fn push(&self, p: Vec<u8>) {
+        if let Ok(mut q) = self.packets.lock() {
+            while q.len() >= AUDIO_QUEUE_MAX {
+                q.pop_front();
+            }
+            q.push_back(p);
+        }
+        self.ready.notify_one();
+    }
+
+    fn pop(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let q = self.packets.lock().ok()?;
+        let (mut q, _) = self.ready.wait_timeout_while(q, timeout, |q| q.is_empty()).ok()?;
+        q.pop_front()
+    }
 }
 
 /// The newest pointer position, waiting for the app.
@@ -156,6 +189,7 @@ impl Client {
                 bitrate_kbps: opts.bitrate_kbps,
                 fps: opts.fps,
                 draws_cursor: opts.draws_cursor,
+                audio: opts.audio,
             },
         ))?;
 
@@ -207,6 +241,7 @@ impl Client {
                                 }
                                 Event::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba }
                             }
+                            HostMsg::AudioStart { sample_rate, channels } => Event::AudioStart { sample_rate, channels },
                         };
                         if tx.send(ev).await.is_err() {
                             break String::new();
@@ -271,16 +306,30 @@ impl Client {
             }
         });
 
+        // Sound: one Opus packet per datagram.
+        let audio = Arc::new(AudioQueue::default());
+        let sound = {
+            let (aconn, q) = (conn.clone(), audio.clone());
+            self.rt.spawn(async move {
+                while let Ok(d) = aconn.read_datagram().await {
+                    if let Some((_, opus)) = proto::parse_audio_datagram(&d) {
+                        q.push(opus.to_vec());
+                    }
+                }
+            })
+        };
+
         Ok(Session {
             handle: self.rt.handle().clone(),
             events: Mutex::new(ev_rx),
             ev_tx,
             cursor,
+            audio,
             input: in_tx,
             conn,
             next_id,
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
-            tasks: vec![writer, reader, video, files],
+            tasks: vec![writer, reader, video, files, sound],
         })
     }
 
@@ -300,6 +349,7 @@ impl Client {
             events: Mutex::new(ev_rx),
             ev_tx,
             cursor: Arc::new(LatestCursor::default()),
+            audio: Arc::new(AudioQueue::default()),
             input: in_tx,
             conn,
             next_id: Arc::new(AtomicU32::new(1)),
@@ -386,6 +436,7 @@ pub struct Session {
     events: Mutex<mpsc::Receiver<Event>>,
     ev_tx: mpsc::Sender<Event>,
     cursor: Arc<LatestCursor>,
+    audio: Arc<AudioQueue>,
     input: mpsc::UnboundedSender<ClientMsg>,
     conn: Connection,
     next_id: Arc<AtomicU32>,
@@ -416,6 +467,12 @@ impl Session {
             .ok()
             .flatten()
         })
+    }
+
+    /// Waits up to `timeout` for the next Opus packet of the PC's sound.
+    /// Safe to call from another thread than [`Session::next_event`].
+    pub fn next_audio(&self, timeout: Duration) -> Option<Vec<u8>> {
+        self.audio.pop(timeout)
     }
 
     pub fn send(&self, msg: ClientMsg) {
@@ -471,5 +528,22 @@ impl Session {
         for t in &self.tasks {
             t.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+
+    #[test]
+    fn audio_queue_keeps_only_the_newest() {
+        let q = AudioQueue::default();
+        for i in 0..30u8 {
+            q.push(vec![i]);
+        }
+        assert_eq!(q.pop(Duration::ZERO), Some(vec![10]));
+        assert_eq!(q.packets.lock().unwrap().len(), AUDIO_QUEUE_MAX - 1);
+        let empty = AudioQueue::default();
+        assert_eq!(empty.pop(Duration::from_millis(5)), None);
     }
 }

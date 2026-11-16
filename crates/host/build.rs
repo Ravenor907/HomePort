@@ -1,5 +1,6 @@
 // Builds the PipeWire screen capture (src/capture.c) into the program.
 // Needs PipeWire's development files: libpipewire-0.3-dev on Debian.
+// Also links the sound libraries (see below).
 fn main() {
     println!("cargo:rerun-if-changed=src/capture.c");
     let pw = pkg_config::Config::new()
@@ -12,4 +13,10 @@ fn main() {
         build.include(p);
     }
     build.compile("homeport_capture");
+    // The PC's sound (src/audio.rs): recording through PulseAudio, Opus compression.
+    // Debian: apt install libpulse-dev libopus-dev
+    for lib in ["libpulse-simple", "opus"] {
+        pkg_config::probe_library(lib)
+            .unwrap_or_else(|e| panic!("{lib}'s development files are missing (Debian: libpulse-dev, libopus-dev): {e}"));
+    }
 }

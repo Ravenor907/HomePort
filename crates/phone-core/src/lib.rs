@@ -80,6 +80,11 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.extend_from_slice(&screen_height.to_le_bytes());
             b.extend_from_slice(rgba);
         }
+        Event::AudioStart { sample_rate, channels } => {
+            b.push(12);
+            b.extend_from_slice(&sample_rate.to_le_bytes());
+            b.push(*channels);
+        }
     }
     b
 }
@@ -112,6 +117,10 @@ mod tests {
             detail: "x".into(),
         });
         assert_eq!(d, vec![9, 3, 0, 0, 0, 0, 1, 2, 0, 0, 0, b'a', b'b', b'x']);
+        assert_eq!(
+            encode_event(&Event::AudioStart { sample_rate: 48000, channels: 2 }),
+            vec![12, 0x80, 0xbb, 0, 0, 2]
+        );
         let c = encode_event(&Event::Cursor { x: 0.5, y: 1.0, visible: true });
         assert_eq!(c[0], 10);
         assert_eq!(f32::from_le_bytes(c[1..5].try_into().unwrap()), 0.5);

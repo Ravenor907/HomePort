@@ -131,6 +131,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         codecs,
         cache_dir,
         draws_cursor: true,
+        audio: true,
     };
     match c.connect(&host_id, opts) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,
@@ -204,6 +205,22 @@ pub extern "system" fn Java_app_homeport_Core_nextEvent<'l>(
             .byte_array_from_slice(&crate::encode_event(&ev))
             .map(|a| a.into_raw())
             .unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Next Opus packet of the PC's sound, or null after `timeout_ms`. Called from
+/// the app's audio thread, which must stop before `disconnect`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_nextAudio<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    s: jlong,
+    timeout_ms: jint,
+) -> jbyteArray {
+    let Some(s) = (unsafe { session(s) }) else { return std::ptr::null_mut() };
+    match s.next_audio(Duration::from_millis(timeout_ms.max(0) as u64)) {
+        Some(p) => env.byte_array_from_slice(&p).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     }
 }

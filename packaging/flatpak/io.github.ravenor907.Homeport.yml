@@ -13,6 +13,7 @@ finish-args:
   - --socket=wayland         # the window
   - --socket=fallback-x11
   - --device=dri             # the graphics card compresses the video
+  - --socket=pulseaudio      # recording the PC's sound for the phone
   - --talk-name=org.kde.StatusNotifierWatcher   # the tray icon
   - --talk-name=org.kde.klipper                 # the clipboard
   - --talk-name=org.freedesktop.Notifications   # "a file arrived"

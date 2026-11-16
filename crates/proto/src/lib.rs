@@ -106,6 +106,9 @@ pub enum ClientMsg {
         /// Added in 0.4: older phones don't send it (see [`decode_client_msg`]),
         /// and older PCs ignore it.
         draws_cursor: bool,
+        /// The phone plays the PC's sound ([`HostMsg::AudioStart`], then audio
+        /// datagrams, see [`audio_datagram`]). Added in 0.5.
+        audio: bool,
     },
     Input(InputEvent),
     /// Ask for a new picture setting (quality slider).
@@ -144,25 +147,87 @@ pub enum HostMsg {
         screen_height: u32,
         rgba: Vec<u8>,
     },
+    /// The PC's sound starts: Opus packets of [`AUDIO_FRAME_MS`] each arrive as
+    /// QUIC datagrams (see [`audio_datagram`]). Sent only to phones that asked.
+    AudioStart { sample_rate: u32, channels: u8 },
+}
+
+/// Length of the sound in each audio datagram.
+pub const AUDIO_FRAME_MS: u32 = 10;
+/// First byte of an audio datagram (other kinds may follow later).
+pub const DATAGRAM_AUDIO: u8 = 1;
+
+/// One audio datagram: [`DATAGRAM_AUDIO`], the capture time in µs (u64, little
+/// endian, the PC's clock like video frames), then one Opus packet.
+pub fn audio_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(9 + opus.len());
+    v.push(DATAGRAM_AUDIO);
+    v.extend_from_slice(&pts_us.to_le_bytes());
+    v.extend_from_slice(opus);
+    v
+}
+
+/// Reads an audio datagram: (capture time in µs, Opus packet).
+pub fn parse_audio_datagram(d: &[u8]) -> Option<(u64, &[u8])> {
+    if d.len() < 9 || d[0] != DATAGRAM_AUDIO {
+        return None;
+    }
+    Some((u64::from_le_bytes(d[1..9].try_into().ok()?), &d[9..]))
 }
 
 /// The hello from phones before 0.4, which had no `draws_cursor`.
 #[derive(Deserialize)]
-enum OldClientMsg {
+enum Hello03 {
     Hello { device_name: String, codecs: Vec<Codec>, max_width: u32, max_height: u32, bitrate_kbps: u32, fps: u32 },
 }
 
-/// Decodes a message from the phone, including the shorter hello of phones before 0.4.
+/// The hello from 0.4 phones, which had no `audio`.
+#[derive(Deserialize)]
+enum Hello04 {
+    Hello {
+        device_name: String,
+        codecs: Vec<Codec>,
+        max_width: u32,
+        max_height: u32,
+        bitrate_kbps: u32,
+        fps: u32,
+        draws_cursor: bool,
+    },
+}
+
+/// Decodes a message from the phone, including the shorter hellos of older phones.
 pub fn decode_client_msg(buf: &[u8]) -> anyhow::Result<ClientMsg> {
-    match postcard::from_bytes(buf) {
-        Ok(m) => Ok(m),
-        Err(e) => match postcard::from_bytes::<OldClientMsg>(buf) {
-            Ok(OldClientMsg::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps }) => {
-                Ok(ClientMsg::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor: false })
-            }
-            Err(_) => Err(e.into()),
-        },
+    let e = match postcard::from_bytes(buf) {
+        Ok(m) => return Ok(m),
+        Err(e) => e,
+    };
+    if let Ok(Hello04::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor }) =
+        postcard::from_bytes(buf)
+    {
+        return Ok(ClientMsg::Hello {
+            device_name,
+            codecs,
+            max_width,
+            max_height,
+            bitrate_kbps,
+            fps,
+            draws_cursor,
+            audio: false,
+        });
     }
+    if let Ok(Hello03::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps }) = postcard::from_bytes(buf) {
+        return Ok(ClientMsg::Hello {
+            device_name,
+            codecs,
+            max_width,
+            max_height,
+            bitrate_kbps,
+            fps,
+            draws_cursor: false,
+            audio: false,
+        });
+    }
+    Err(e.into())
 }
 
 // ------------------------------------------------------------------ files --
@@ -500,9 +565,34 @@ mod tests {
             fps: 4,
         })
         .unwrap();
-        let ClientMsg::Hello { draws_cursor, fps, .. } = decode_client_msg(&old).unwrap() else { panic!() };
-        assert!(!draws_cursor);
+        let ClientMsg::Hello { draws_cursor, fps, audio, .. } = decode_client_msg(&old).unwrap() else { panic!() };
+        assert!(!draws_cursor && !audio);
         assert_eq!(fps, 4);
+        #[derive(Serialize)]
+        enum V04 {
+            Hello {
+                device_name: String,
+                codecs: Vec<Codec>,
+                max_width: u32,
+                max_height: u32,
+                bitrate_kbps: u32,
+                fps: u32,
+                draws_cursor: bool,
+            },
+        }
+        let v04 = postcard::to_stdvec(&V04::Hello {
+            device_name: "p".into(),
+            codecs: vec![],
+            max_width: 1,
+            max_height: 2,
+            bitrate_kbps: 3,
+            fps: 5,
+            draws_cursor: true,
+        })
+        .unwrap();
+        let ClientMsg::Hello { draws_cursor, fps, audio, .. } = decode_client_msg(&v04).unwrap() else { panic!() };
+        assert!(draws_cursor && !audio);
+        assert_eq!(fps, 5);
         let new = ClientMsg::Hello {
             device_name: "p".into(),
             codecs: vec![Codec::H264],
@@ -511,6 +601,7 @@ mod tests {
             bitrate_kbps: 3,
             fps: 4,
             draws_cursor: true,
+            audio: true,
         };
         let bytes = postcard::to_stdvec(&new).unwrap();
         assert_eq!(decode_client_msg(&bytes).unwrap(), new);
@@ -522,6 +613,14 @@ mod tests {
         }
         let OldReader::Hello { fps, .. } = postcard::from_bytes::<OldReader>(&bytes).unwrap();
         assert_eq!(fps, 4);
+    }
+
+    #[test]
+    fn audio_datagrams() {
+        let d = audio_datagram(123_456, b"opus");
+        assert_eq!(parse_audio_datagram(&d), Some((123_456, &b"opus"[..])));
+        assert_eq!(parse_audio_datagram(&d[..5]), None);
+        assert_eq!(parse_audio_datagram(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 1]), None);
     }
 
     #[tokio::test]

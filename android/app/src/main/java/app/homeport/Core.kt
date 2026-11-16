@@ -29,6 +29,9 @@ object Core {
     /** Next event (see Event.parse) or null after timeoutMs. */
     @JvmStatic external fun nextEvent(session: Long, timeoutMs: Int): ByteArray?
 
+    /** Next Opus packet of the PC's sound, or null after timeoutMs. Stop calling it before disconnect. */
+    @JvmStatic external fun nextAudio(session: Long, timeoutMs: Int): ByteArray?
+
     @JvmStatic external fun pointerMove(session: Long, dx: Float, dy: Float)
     @JvmStatic external fun pointerTo(session: Long, x: Float, y: Float)
     @JvmStatic external fun button(session: Long, code: Int, pressed: Boolean)
@@ -76,6 +79,9 @@ sealed class Event {
         val screenWidth: Int, val screenHeight: Int, val argb: IntArray,
     ) : Event()
 
+    /** The PC's sound starts (or starts again); packets come from Core.nextAudio. */
+    data class AudioStart(val sampleRate: Int, val channels: Int) : Event()
+
     companion object {
         private fun u32(b: ByteArray, i: Int) =
             (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8) or
@@ -117,6 +123,7 @@ sealed class Event {
                 if (w == 0 || h == 0 || b.size < 17 + w * h * 4) null
                 else CursorShape(w, h, u16(b, 5), u16(b, 7), u32(b, 9), u32(b, 13), argb(b, 17, w * h))
             }
+            12 -> AudioStart(u32(b, 1), b[5].toInt() and 0xff)
             else -> null
         }
     }

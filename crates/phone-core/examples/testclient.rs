@@ -49,9 +49,27 @@ fn main() -> anyhow::Result<()> {
                     cache_dir: std::env::temp_dir().join("homeport-testclient"),
                     // EMBED=1: act like a phone before 0.4 (the pointer stays in the picture).
                     draws_cursor: std::env::var_os("EMBED").is_none(),
+                    // NO_AUDIO=1: don't ask for the PC's sound.
+                    audio: std::env::var_os("NO_AUDIO").is_none(),
                 },
             )?;
             println!("connected after {} ms", start.elapsed().as_millis());
+            // Count the sound on its own thread, as the app does.
+            let s = std::sync::Arc::new(s);
+            let audio_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let audio_counter = {
+                let (s, done) = (s.clone(), audio_done.clone());
+                std::thread::spawn(move || {
+                    let (mut n, mut bytes) = (0u64, 0usize);
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        if let Some(p) = s.next_audio(Duration::from_millis(50)) {
+                            n += 1;
+                            bytes += p.len();
+                        }
+                    }
+                    (n, bytes)
+                })
+            };
             let (mut frames, mut keys, mut bytes, mut cursors) = (0, 0, 0usize, 0u32);
             // QUIET=1: only moves the pointer (in a small circle), no clicks or typing.
             let quiet = std::env::var_os("QUIET").is_some();
@@ -132,7 +150,13 @@ fn main() -> anyhow::Result<()> {
             }
             println!("{frames} frames, {keys} full pictures, {cursors} pointer updates, {:.1} Mbit/s", bytes as f64 * 8.0 / secs as f64 / 1e6);
             println!("longest wait between frames: {} ms, video restarts asked: {restarts}", worst_gap.as_millis());
-            s.disconnect();
+            audio_done.store(true, std::sync::atomic::Ordering::Relaxed);
+            let (n, bytes) = audio_counter.join().unwrap();
+            println!("{n} audio packets, {bytes} bytes");
+            match std::sync::Arc::try_unwrap(s) {
+                Ok(s) => s.disconnect(),
+                Err(_) => println!("session still in use"),
+            }
         }
         Some("send") => {
             let s = c.connect_files(&args[1])?;
