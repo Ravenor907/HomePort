@@ -84,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             unlocked = true // No lock set up on the phone: nothing to check against.
             return
         }
-        BiometricPrompt(this, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 unlocked = true
             }

@@ -358,6 +358,9 @@ impl Server {
             self.update_session_video(&video, &settings);
             let mut health = tokio::time::interval(Duration::from_secs(1));
             let mut stop_armed = true;
+            // The phone pings every second; this long without a word means it is gone
+            // (QUIC alone takes about 30 s to notice).
+            let mut last_heard = std::time::Instant::now();
             loop {
                 if cursor_apart
                     && let Some(rx) = video.as_ref().and_then(|v| v.pipeline.cursor.as_ref())
@@ -398,6 +401,10 @@ impl Server {
                         proto::write_msg(&mut ctl_send, &HostMsg::Clipboard { text }).await?;
                     }
                     _ = health.tick() => {
+                        if last_heard.elapsed() > PHONE_SILENT {
+                            tracing::info!("the phone stopped answering");
+                            return Ok(());
+                        }
                         let on_relay = self.update_session_path(&conn);
                         let mut restart = None;
                         if on_relay != settings.on_relay {
@@ -425,6 +432,7 @@ impl Server {
                     msg = msg_rx.recv() => {
                         let Some(msg) = msg else { return Ok(()) };
                         let msg = msg?;
+                        last_heard = std::time::Instant::now();
                         match msg {
                             ClientMsg::Input(ev) => {
                                 match screen.as_ref() {
@@ -677,6 +685,9 @@ struct StreamSettings {
     on_relay: bool,
 }
 
+/// A phone that sends nothing for this long is treated as gone.
+const PHONE_SILENT: Duration = Duration::from_secs(15);
+
 /// Highest quality used while the connection goes through a relay.
 const RELAY_KBPS: u32 = 2500;
 const RELAY_FPS: u32 = 30;
@@ -757,13 +768,18 @@ struct SentCursor {
 
 impl SentCursor {
     async fn send(&mut self, ctl: &mut iroh::endpoint::SendStream, c: &CursorState) -> Result<()> {
+        // A video that just (re)started knows nothing about the pointer yet; the
+        // phone keeps what it has until it does.
+        if c.shape.is_none() {
+            return Ok(());
+        }
         if let Some(shape) = &c.shape
             && !self.shape.as_ref().is_some_and(|s| Arc::ptr_eq(s, shape) || s == shape)
         {
             proto::write_msg(ctl, &shape_msg(shape)).await?;
             self.shape = Some(shape.clone());
         }
-        let pos = (c.x, c.y, c.visible && c.shape.is_some());
+        let pos = (c.x, c.y, c.visible && c.on_screen && c.shape.is_some());
         if self.pos != Some(pos) {
             proto::write_msg(ctl, &HostMsg::Cursor { x: pos.0, y: pos.1, visible: pos.2 }).await?;
             self.pos = Some(pos);

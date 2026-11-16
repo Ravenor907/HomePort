@@ -50,8 +50,10 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
-      - name: Build the PC programs
-        run: cargo build --release -p homeport-host -p homeport-app
+      - name: Build the PC app (Flatpak)
+        run: |
+          sudo apt-get install -y -q flatpak flatpak-builder
+          tools/build-flatpak.sh
 
       - name: Build the phone core
         run: |
@@ -76,14 +78,8 @@ jobs:
 
       - name: Pack
         run: |
-          pkg="dist/Homeport-$VERSION"
-          mkdir -p "$pkg/icons"
-          cp target/release/homeport target/release/homeport-app packaging/install.sh \
-            "packaging/Install Homeport.desktop" packaging/app.homeport.desktop \
-            'packaging/app-homeport-app.homeport@.service' "$pkg/"
-          cp packaging/icons/*.svg "$pkg/icons/"
-          chmod +x "$pkg/homeport" "$pkg/homeport-app" "$pkg/install.sh" "$pkg/Install Homeport.desktop"
-          tar -C dist -czf "dist/Homeport-$VERSION-PC.tar.gz" "Homeport-$VERSION"
+          mkdir -p dist
+          cp "target/flatpak/Homeport-$VERSION.flatpak" "dist/Homeport-$VERSION.flatpak"
           cp android/app/build/outputs/apk/release/app-release.apk "dist/Homeport-$VERSION.apk"
           ls -l dist
 
@@ -91,7 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=("dist/Homeport-$VERSION-PC.tar.gz" "dist/Homeport-$VERSION.apk")
+          files=("dist/Homeport-$VERSION.flatpak" "dist/Homeport-$VERSION.apk")
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --notes-file RELEASE_NOTES.md

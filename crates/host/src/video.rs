@@ -283,6 +283,9 @@ impl Pipeline {
     }
 
     pub async fn stop(mut self) {
+        if let Some(c) = &self.capture {
+            c.mark_stopped();
+        }
         drop(self.capture.take());
         let _ = self.encode.start_kill();
         let _ = self.encode.wait().await;

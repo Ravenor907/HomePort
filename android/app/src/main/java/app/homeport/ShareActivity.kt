@@ -70,7 +70,7 @@ class ShareActivity : AppCompatActivity() {
             start() // No lock set up on the phone: nothing to check against.
             return
         }
-        BiometricPrompt(this, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = start()
         }).authenticate(
             BiometricPrompt.PromptInfo.Builder()

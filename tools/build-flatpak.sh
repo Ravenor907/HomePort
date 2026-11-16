@@ -16,7 +16,11 @@ echo "== Preparing the sources"
 rm -rf "$src"
 mkdir -p "$src/.cargo"
 cp -r Cargo.toml Cargo.lock crates packaging "$src/"
-distrobox enter homeport-build -- sh -c "cd '$PWD/$src' && ~/.cargo/bin/cargo vendor --locked -q vendor >/dev/null"
+if command -v distrobox >/dev/null; then
+  distrobox enter homeport-build -- sh -c "cd '$PWD/$src' && ~/.cargo/bin/cargo vendor --locked -q vendor >/dev/null"
+else
+  (cd "$src" && cargo vendor --locked -q vendor >/dev/null)
+fi
 cat > "$src/.cargo/config.toml" <<'TOML'
 [source.crates-io]
 replace-with = "vendored-sources"

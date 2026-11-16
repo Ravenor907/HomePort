@@ -141,6 +141,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         keyInput = KeyInput(this, this)
         root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
         root.setOnTouchListener { _, e -> gestures.onTouch(e) }
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = back()
+        })
 
         // The toolbar sits at the top; only its own area takes touches.
         root.addView(ComposeView(this).apply { setContent { HomeportTheme { Toolbar() } } },
@@ -533,20 +536,22 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         ctrl = false; alt = false; meta = false
     }
 
-    /** A hardware keyboard on the phone sends real key codes straight through. */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                when {
-                    showQuality -> { showQuality = false; updateLayers() }
-                    keysVisible -> { keysVisible = false; keyInput.hide(); updateLayers() }
-                    phase != Phase.Live -> finish()
-                    toolbarOpen -> toolbarOpen = false
-                    else -> poke()
-                }
-            }
-            return true
+    /** Back closes what's open first, then the session. */
+    private fun back() {
+        when {
+            showQuality -> { showQuality = false; updateLayers() }
+            keysVisible -> { keysVisible = false; keyInput.hide(); updateLayers() }
+            phase != Phase.Live -> finish()
+            toolbarOpen -> toolbarOpen = false
+            else -> poke()
         }
+    }
+
+    /** A hardware keyboard on the phone sends real key codes straight through. */
+    @android.annotation.SuppressLint("GestureBackNavigation") // Back is only passed on, see below.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Back goes through onBackPressedDispatcher (Android 16 no longer sends it as a key).
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
         val sc = event.scanCode
         if (session != 0L && sc > 0 && event.deviceId > 0 && !event.isVirtualHardKey()) {
             when (event.action) {

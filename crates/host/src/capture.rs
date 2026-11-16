@@ -74,7 +74,10 @@ pub struct CursorShape {
 pub struct CursorState {
     pub x: f32,
     pub y: f32,
+    /// The pointer has a picture (some programs hide it).
     pub visible: bool,
+    /// The pointer is on the shared screen (not on another one).
+    pub on_screen: bool,
     pub shape: Option<Arc<CursorShape>>,
 }
 
@@ -82,7 +85,7 @@ pub struct CursorState {
 struct Callbacks {
     ud: *const c_void,
     frame: extern "C" fn(*const c_void, *const u8, u32, u32, u32, u32),
-    cursor: extern "C" fn(*const c_void, i32, i32),
+    cursor: extern "C" fn(*const c_void, i32, i32, c_int),
     shape: extern "C" fn(*const c_void, *const u8, u32, u32, i32, i32),
     size: extern "C" fn(*const c_void, u32, u32),
     failed: extern "C" fn(*const c_void, *const c_char),
@@ -99,8 +102,6 @@ struct Slot {
     frame: Option<RawFrame>,
     /// A buffer to reuse for the next picture.
     spare: Vec<u8>,
-    /// When the next picture may be taken, to keep to the frame rate.
-    next_due: Option<Instant>,
     /// The first layout seen; the writer is set up for it.
     first: Option<Layout>,
     stopped: bool,
@@ -116,9 +117,15 @@ struct Shared {
     failed: Mutex<Option<String>>,
 }
 
+/// Locks, also after a panic elsewhere (these locks are taken on PipeWire's
+/// thread, where a panic would take the whole program down).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Shared {
     fn fail(&self, why: impl Into<String>) {
-        let mut f = self.failed.lock().unwrap();
+        let mut f = lock(&self.failed);
         if f.is_none() {
             let why = why.into();
             tracing::info!("screen capture stopped: {why}");
@@ -132,19 +139,9 @@ impl Shared {
 extern "C" fn on_frame(ud: *const c_void, data: *const u8, w: u32, h: u32, stride: u32, format: u32) {
     let sh = unsafe { &*(ud as *const Shared) };
     let Some(format) = PixelFormat::from_c(format) else { return };
-    let mut slot = sh.slot.lock().unwrap();
-    // Keep to the frame rate: a picture is taken once its turn has come (2 ms
-    // early is fine, so a screen running at exactly the frame rate isn't halved).
-    let now = Instant::now();
-    if let Some(due) = slot.next_due
-        && now + Duration::from_millis(2) < due
-    {
-        return;
-    }
-    slot.next_due = Some(match slot.next_due {
-        Some(due) if now < due + sh.interval => due + sh.interval,
-        _ => now + sh.interval,
-    });
+    // Every picture is kept (replacing one the writer hasn't taken yet), so the
+    // last change on screen is never lost; the writer keeps to the frame rate.
+    let mut slot = lock(&sh.slot);
     let row = w as usize * 4;
     let mut buf = match slot.frame.take() {
         Some(f) => f.data,
@@ -163,8 +160,12 @@ extern "C" fn on_frame(ud: *const c_void, data: *const u8, w: u32, h: u32, strid
     sh.ready.notify_all();
 }
 
-extern "C" fn on_cursor(ud: *const c_void, x: i32, y: i32) {
+extern "C" fn on_cursor(ud: *const c_void, x: i32, y: i32, on_screen: c_int) {
     let sh = unsafe { &*(ud as *const Shared) };
+    if on_screen == 0 {
+        sh.cursor.send_if_modified(|c| std::mem::replace(&mut c.on_screen, false));
+        return;
+    }
     let size = sh.size.load(Ordering::Relaxed);
     let (w, h) = ((size >> 32) as f32, (size & 0xffff_ffff) as f32);
     if w < 1.0 || h < 1.0 {
@@ -172,9 +173,10 @@ extern "C" fn on_cursor(ud: *const c_void, x: i32, y: i32) {
     }
     let (x, y) = ((x as f32 / w).clamp(0.0, 1.0), (y as f32 / h).clamp(0.0, 1.0));
     sh.cursor.send_if_modified(|c| {
-        let changed = c.x != x || c.y != y;
+        let changed = c.x != x || c.y != y || !c.on_screen;
         c.x = x;
         c.y = y;
+        c.on_screen = true;
         changed
     });
 }
@@ -259,9 +261,15 @@ impl Capture {
         Ok(Self { handle, shared, _callbacks: callbacks })
     }
 
+    /// Tells the writer the end is deliberate (so a closed compressor isn't an error).
+    pub fn mark_stopped(&self) {
+        lock(&self.shared.slot).stopped = true;
+        self.shared.ready.notify_all();
+    }
+
     /// Why it stopped, once it has.
     pub fn failed(&self) -> Option<String> {
-        self.shared.failed.lock().unwrap().clone()
+        lock(&self.shared.failed).clone()
     }
 
     /// The pointer as it changes.
@@ -273,7 +281,7 @@ impl Capture {
     pub async fn first_layout(&self, timeout: Duration) -> Result<Layout> {
         let until = Instant::now() + timeout;
         loop {
-            if let Some(l) = self.shared.slot.lock().unwrap().first {
+            if let Some(l) = lock(&self.shared.slot).first {
                 return Ok(l);
             }
             if let Some(why) = self.failed() {
@@ -293,21 +301,30 @@ impl Capture {
             .name("homeport-frames".into())
             .spawn(move || {
                 let mut last: Option<RawFrame> = None;
+                // When the next picture may go, to keep to the frame rate (2 ms early
+                // is fine, so a screen running at exactly the frame rate isn't halved).
+                let mut next_due = Instant::now();
                 loop {
-                    let mut slot = sh.slot.lock().unwrap();
+                    let mut slot = lock(&sh.slot);
+                    let idle_since = Instant::now();
                     loop {
-                        if slot.stopped || sh.failed.lock().unwrap().is_some() {
+                        if slot.stopped || lock(&sh.failed).is_some() {
                             return;
                         }
-                        if slot.frame.is_some() {
+                        let now = Instant::now();
+                        if slot.frame.is_some() && now + Duration::from_millis(2) >= next_due {
                             break;
                         }
-                        let (s, t) = sh.ready.wait_timeout(slot, Duration::from_secs(1)).unwrap();
-                        slot = s;
-                        if t.timed_out() && last.is_some() && slot.frame.is_none() {
+                        // A still screen: send the last picture again every second.
+                        if slot.frame.is_none() && last.is_some() && now >= idle_since + Duration::from_secs(1) {
                             break;
                         }
+                        let until = if slot.frame.is_some() { next_due } else { idle_since + Duration::from_secs(1) };
+                        let wait = until.saturating_duration_since(now).max(Duration::from_millis(1));
+                        slot = sh.ready.wait_timeout(slot, wait).unwrap_or_else(|e| e.into_inner()).0;
                     }
+                    let now = Instant::now();
+                    next_due = if now < next_due + sh.interval { next_due + sh.interval } else { now + sh.interval };
                     if let Some(f) = slot.frame.take() {
                         if f.layout != layout {
                             drop(slot);
@@ -321,7 +338,9 @@ impl Capture {
                     drop(slot);
                     let Some(f) = last.as_ref() else { continue };
                     if let Err(e) = out.write_all(&f.data) {
-                        sh.fail(format!("the video compressor stopped taking pictures: {e}"));
+                        if !lock(&sh.slot).stopped {
+                            sh.fail(format!("the video compressor stopped taking pictures: {e}"));
+                        }
                         return;
                     }
                 }
@@ -333,7 +352,7 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         unsafe { hp_capture_stop(self.handle) };
-        self.shared.slot.lock().unwrap().stopped = true;
+        lock(&self.shared.slot).stopped = true;
         self.shared.ready.notify_all();
     }
 }

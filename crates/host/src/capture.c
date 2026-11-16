@@ -8,6 +8,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,8 +27,9 @@ struct hp_callbacks {
 	void *ud;
 	/* A whole picture: `w`×`h` pixels of 4 bytes, rows `stride` bytes apart. */
 	void (*frame)(void *ud, const uint8_t *data, uint32_t w, uint32_t h, uint32_t stride, uint32_t format);
-	/* The pointer's tip moved to (x, y) picture pixels. */
-	void (*cursor)(void *ud, int32_t x, int32_t y);
+	/* The pointer's tip moved to (x, y) picture pixels; on_screen = 0 when it
+	 * is on another screen. */
+	void (*cursor)(void *ud, int32_t x, int32_t y, int on_screen);
 	/* The pointer's look: RGBA pixels (straight alpha), or w = h = 0 when it is hidden. */
 	void (*shape)(void *ud, const uint8_t *rgba, uint32_t w, uint32_t h, int32_t hot_x, int32_t hot_y);
 	/* The picture size, known before any picture or pointer arrives. */
@@ -60,50 +62,66 @@ static void fail(struct hp_capture *c, const char *why)
 		c->cb.failed(c->cb.ud, why);
 }
 
-static void handle_cursor(struct hp_capture *c, struct spa_buffer *buf)
+/* Converts and sends the pointer picture in `bm`, which lies inside `size`
+ * bytes starting at `base`. Anything that doesn't fit is ignored. */
+static void handle_bitmap(struct hp_capture *c, struct spa_meta_cursor *mc, const uint8_t *base, uint64_t size)
 {
-	struct spa_meta_cursor *mc =
-		spa_buffer_find_meta_data(buf, SPA_META_Cursor, sizeof(*mc));
-	if (mc == NULL || !spa_meta_cursor_is_valid(mc))
+	uint64_t at = mc->bitmap_offset;
+	if (at < sizeof(*mc) || at + sizeof(struct spa_meta_bitmap) > size)
 		return;
-	if (mc->bitmap_offset >= sizeof(*mc)) {
-		struct spa_meta_bitmap *bm = SPA_PTROFF(mc, mc->bitmap_offset, struct spa_meta_bitmap);
-		if (spa_meta_bitmap_is_valid(bm)) {
-			uint32_t w = bm->size.width, h = bm->size.height;
-			if (bm->offset < sizeof(*bm) || w == 0 || h == 0 || w > 1024 || h > 1024) {
-				c->cb.shape(c->cb.ud, NULL, 0, 0, 0, 0);
-			} else {
-				const uint8_t *src = SPA_PTROFF(bm, bm->offset, uint8_t);
-				int32_t stride = bm->stride ? bm->stride : (int32_t)w * 4;
-				/* Byte positions of R, G, B, A in each source pixel. */
-				int r, g, b, a;
-				switch (bm->format) {
-				case SPA_VIDEO_FORMAT_RGBA: r = 0; g = 1; b = 2; a = 3; break;
-				case SPA_VIDEO_FORMAT_BGRA: r = 2; g = 1; b = 0; a = 3; break;
-				case SPA_VIDEO_FORMAT_ARGB: r = 1; g = 2; b = 3; a = 0; break;
-				case SPA_VIDEO_FORMAT_ABGR: r = 3; g = 2; b = 1; a = 0; break;
-				default: return; /* a format we don't know: keep the last picture */
-				}
-				size_t need = (size_t)w * h * 4;
-				if (need > c->rgba_len) {
-					uint8_t *n = realloc(c->rgba, need);
-					if (n == NULL)
-						return;
-					c->rgba = n;
-					c->rgba_len = need;
-				}
-				for (uint32_t y = 0; y < h; y++) {
-					const uint8_t *s = src + (ptrdiff_t)y * stride;
-					uint8_t *d = c->rgba + (size_t)y * w * 4;
-					for (uint32_t x = 0; x < w; x++, s += 4, d += 4) {
-						d[0] = s[r]; d[1] = s[g]; d[2] = s[b]; d[3] = s[a];
-					}
-				}
-				c->cb.shape(c->cb.ud, c->rgba, w, h, mc->hotspot.x, mc->hotspot.y);
-			}
+	struct spa_meta_bitmap *bm = SPA_PTROFF(mc, at, struct spa_meta_bitmap);
+	if (!spa_meta_bitmap_is_valid(bm))
+		return; /* no new picture */
+	uint32_t w = bm->size.width, h = bm->size.height;
+	if (bm->offset < sizeof(*bm) || w == 0 || h == 0) {
+		c->cb.shape(c->cb.ud, NULL, 0, 0, 0, 0); /* hidden */
+		return;
+	}
+	int64_t stride = bm->stride ? bm->stride : (int64_t)w * 4;
+	if (w > 1024 || h > 1024 || stride < (int64_t)w * 4 ||
+	    at + bm->offset + (uint64_t)stride * (h - 1) + (uint64_t)w * 4 > size)
+		return;
+	/* Byte positions of R, G, B, A in each source pixel. */
+	int r, g, b, a;
+	switch (bm->format) {
+	case SPA_VIDEO_FORMAT_RGBA: r = 0; g = 1; b = 2; a = 3; break;
+	case SPA_VIDEO_FORMAT_BGRA: r = 2; g = 1; b = 0; a = 3; break;
+	case SPA_VIDEO_FORMAT_ARGB: r = 1; g = 2; b = 3; a = 0; break;
+	case SPA_VIDEO_FORMAT_ABGR: r = 3; g = 2; b = 1; a = 0; break;
+	default: return; /* a format we don't know: keep the last picture */
+	}
+	size_t need = (size_t)w * h * 4;
+	if (need > c->rgba_len) {
+		uint8_t *n = realloc(c->rgba, need);
+		if (n == NULL)
+			return;
+		c->rgba = n;
+		c->rgba_len = need;
+	}
+	const uint8_t *src = base + at + bm->offset;
+	for (uint32_t y = 0; y < h; y++) {
+		const uint8_t *s = src + (uint64_t)y * stride;
+		uint8_t *d = c->rgba + (size_t)y * w * 4;
+		for (uint32_t x = 0; x < w; x++, s += 4, d += 4) {
+			d[0] = s[r]; d[1] = s[g]; d[2] = s[b]; d[3] = s[a];
 		}
 	}
-	c->cb.cursor(c->cb.ud, mc->position.x, mc->position.y);
+	c->cb.shape(c->cb.ud, c->rgba, w, h, mc->hotspot.x, mc->hotspot.y);
+}
+
+static void handle_cursor(struct hp_capture *c, struct spa_buffer *buf)
+{
+	struct spa_meta *m = spa_buffer_find_meta(buf, SPA_META_Cursor);
+	if (m == NULL || m->data == NULL || m->size < sizeof(struct spa_meta_cursor))
+		return;
+	struct spa_meta_cursor *mc = m->data;
+	if (!spa_meta_cursor_is_valid(mc)) {
+		/* KDE sends this while the pointer is on another screen. */
+		c->cb.cursor(c->cb.ud, 0, 0, 0);
+		return;
+	}
+	handle_bitmap(c, mc, m->data, m->size);
+	c->cb.cursor(c->cb.ud, mc->position.x, mc->position.y, 1);
 }
 
 static int has_picture(struct spa_buffer *buf)
@@ -184,7 +202,7 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
 		SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Cursor),
 		SPA_PARAM_META_size, SPA_POD_CHOICE_RANGE_Int(
-			CURSOR_META_SIZE(64, 64), CURSOR_META_SIZE(1, 1), CURSOR_META_SIZE(1024, 1024)));
+			CURSOR_META_SIZE(256, 256), CURSOR_META_SIZE(1, 1), CURSOR_META_SIZE(1024, 1024)));
 	pw_stream_update_params(c->stream, params, 3);
 }
 
@@ -224,6 +242,11 @@ void hp_capture_stop(struct hp_capture *c);
  * duplicated, so the caller keeps its own). Returns NULL on failure. */
 struct hp_capture *hp_capture_start(int fd, uint32_t node_id, uint32_t fps, const struct hp_callbacks *cb)
 {
+	/* Pictures are large (15 MB at 1440p) and every video restart allocates
+	 * new ones. glibc otherwise starts keeping such blocks in its heap after
+	 * the first is freed, and the program grew by ~100 MB per session in
+	 * tests. A fixed threshold returns them to the system. */
+	mallopt(M_MMAP_THRESHOLD, 1 << 20);
 	pw_init(NULL, NULL);
 	struct hp_capture *c = calloc(1, sizeof(*c));
 	if (c == NULL)

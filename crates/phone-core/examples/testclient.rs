@@ -30,16 +30,22 @@ fn main() -> anyhow::Result<()> {
         }
         Some("stream") => {
             let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let size: (u32, u32) = std::env::var("SIZE")
+                .ok()
+                .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+                .unwrap_or((1280, 720));
             let start = Instant::now();
             let s = c.connect(
                 &args[1],
                 ConnectOptions {
                     device_name: "Test client".into(),
-                    max_width: 1280,
-                    max_height: 720,
+                    // SIZE=WxH: the largest picture asked for (default 1280x720).
+                    max_width: size.0,
+                    max_height: size.1,
                     bitrate_kbps: 8000,
                     fps: 60,
-                    codecs: vec![Codec::Hevc, Codec::H264],
+                    // CODEC=h264: as a phone without HEVC.
+                    codecs: if std::env::var("CODEC").as_deref() == Ok("h264") { vec![Codec::H264] } else { vec![Codec::Hevc, Codec::H264] },
                     cache_dir: std::env::temp_dir().join("homeport-testclient"),
                     // EMBED=1: act like a phone before 0.4 (the pointer stays in the picture).
                     draws_cursor: std::env::var_os("EMBED").is_none(),
@@ -49,6 +55,10 @@ fn main() -> anyhow::Result<()> {
             let (mut frames, mut keys, mut bytes, mut cursors) = (0, 0, 0usize, 0u32);
             // QUIET=1: only moves the pointer (in a small circle), no clicks or typing.
             let quiet = std::env::var_os("QUIET").is_some();
+            let mut last_visible = true;
+            // STRESS=1: also change the quality and ask for full pictures every 0.7 s.
+            let stress = std::env::var_os("STRESS").is_some();
+            let (mut last_frame, mut worst_gap, mut restarts, mut next_poke) = (None::<Instant>, Duration::ZERO, 0u32, 1u32);
             let t0 = Instant::now();
             let mut sent_input = false;
             let mut dump = std::env::var("DUMP").ok().map(|p| std::fs::File::create(p).unwrap());
@@ -62,6 +72,10 @@ fn main() -> anyhow::Result<()> {
                         if frames == 0 {
                             println!("first frame after {} ms", start.elapsed().as_millis());
                         }
+                        if let Some(l) = last_frame {
+                            worst_gap = worst_gap.max(l.elapsed());
+                        }
+                        last_frame = Some(Instant::now());
                         frames += 1;
                         keys += keyframe as u32;
                         bytes += data.len();
@@ -75,13 +89,28 @@ fn main() -> anyhow::Result<()> {
                             println!("first pointer position: {x:.3}, {y:.3} visible={visible}");
                         }
                         cursors += 1;
+                        if visible != last_visible {
+                            println!("pointer visible={visible} after {cursors} updates");
+                            last_visible = visible;
+                        }
                     }
                     Some(Event::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba }) => {
                         let opaque = rgba.chunks(4).filter(|p| p[3] > 0).count();
                         println!("pointer shape {width}x{height}, tip {hot_x},{hot_y}, screen {screen_width}x{screen_height}, {opaque} visible pixels");
                     }
+                    Some(Event::Latency { .. }) => {}
                     Some(e) => println!("event: {e:?}"),
                     None => {}
+                }
+                if stress && t0.elapsed() > Duration::from_millis(700 * next_poke as u64) && t0.elapsed() + Duration::from_secs(2) < Duration::from_secs(secs) {
+                    next_poke += 1;
+                    restarts += 1;
+                    if next_poke % 2 == 0 {
+                        let (kbps, fps) = [(3000, 30), (20000, 60), (8000, 120), (500, 10)][next_poke as usize / 2 % 4];
+                        s.send(homeport_proto::ClientMsg::SetQuality { bitrate_kbps: kbps, fps });
+                    } else {
+                        s.send(homeport_proto::ClientMsg::RequestKeyframe);
+                    }
                 }
                 if quiet {
                     let t = t0.elapsed().as_secs_f32();
@@ -102,6 +131,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             println!("{frames} frames, {keys} full pictures, {cursors} pointer updates, {:.1} Mbit/s", bytes as f64 * 8.0 / secs as f64 / 1e6);
+            println!("longest wait between frames: {} ms, video restarts asked: {restarts}", worst_gap.as_millis());
             s.disconnect();
         }
         Some("send") => {

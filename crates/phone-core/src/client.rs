@@ -180,6 +180,7 @@ impl Client {
         let tx = ev_tx.clone();
         let cursor = Arc::new(LatestCursor::default());
         let latest = cursor.clone();
+        let rconn = conn.clone();
         let reader = self.rt.spawn(async move {
             let reason = loop {
                 match proto::read_msg::<_, HostMsg>(&mut ctl_recv).await {
@@ -212,7 +213,14 @@ impl Client {
                         }
                     }
                     Ok(None) => break "The PC ended the session.".into(),
-                    Err(e) => break format!("Connection lost: {e}"),
+                    Err(e) => {
+                        break match rconn.close_reason() {
+                            Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"not paired" => {
+                                "This PC doesn't know this phone any more (it was unpaired on the PC). Pair it again.".into()
+                            }
+                            _ => format!("Connection lost: {e}"),
+                        };
+                    }
                 }
             };
             let _ = tx.send(Event::Closed(reason)).await;
