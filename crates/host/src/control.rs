@@ -105,6 +105,30 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
             server.set_up_permission().await?;
             Reply::Ok
         }
+        Request::SendFiles { paths } => {
+            anyhow::ensure!(server.has_session(), "No phone is connected.");
+            let server = server.clone();
+            // Picking and sending can take a while: reply now, report in the activity list.
+            tokio::spawn(async move {
+                let paths = if paths.is_empty() {
+                    match crate::files::pick().await {
+                        Ok(p) => p,
+                        Err(e) => {
+                            server.event(format!("Couldn't open the file picker: {e:#}"));
+                            return;
+                        }
+                    }
+                } else {
+                    paths.into_iter().map(std::path::PathBuf::from).collect()
+                };
+                if !paths.is_empty()
+                    && let Err(e) = server.send_files(paths).await
+                {
+                    server.event(format!("Couldn't send files: {e:#}"));
+                }
+            });
+            Reply::Ok
+        }
         Request::ResetPermission => {
             let _ = std::fs::remove_file(server.paths.restore_token());
             server.live.lock().unwrap().permission_message = None;
@@ -151,5 +175,6 @@ pub fn status(server: &Server) -> Result<Status> {
         },
         encoders: live.encoder_labels.clone(),
         log: live.log.iter().cloned().collect(),
+        transfers: live.transfers.clone(),
     })
 }

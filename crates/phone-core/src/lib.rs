@@ -43,6 +43,27 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.push(6);
             b.extend_from_slice(host_name.as_bytes());
         }
+        Event::Clipboard(t) => {
+            b.push(7);
+            b.extend_from_slice(t.as_bytes());
+        }
+        Event::Transfer { id, incoming, name, done, total } => {
+            b.push(8);
+            b.extend_from_slice(&id.to_le_bytes());
+            b.push(*incoming as u8);
+            b.extend_from_slice(&done.to_le_bytes());
+            b.extend_from_slice(&total.to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+        }
+        Event::TransferDone { id, incoming, name, ok, detail } => {
+            b.push(9);
+            b.extend_from_slice(&id.to_le_bytes());
+            b.push(*incoming as u8);
+            b.push(*ok as u8);
+            b.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+            b.extend_from_slice(detail.as_bytes());
+        }
     }
     b
 }
@@ -64,5 +85,16 @@ mod tests {
         assert_eq!(v[0..2], [2, 1]);
         assert_eq!(u32::from_le_bytes(v[2..6].try_into().unwrap()), 1920);
         assert_eq!(encode_event(&Event::Closed("x".into())), vec![4, b'x']);
+        assert_eq!(encode_event(&Event::Clipboard("hi".into())), vec![7, b'h', b'i']);
+        let t = encode_event(&Event::Transfer { id: 3, incoming: true, name: "a".into(), done: 5, total: 9 });
+        assert_eq!(t, vec![8, 3, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, b'a']);
+        let d = encode_event(&Event::TransferDone {
+            id: 3,
+            incoming: false,
+            name: "ab".into(),
+            ok: true,
+            detail: "x".into(),
+        });
+        assert_eq!(d, vec![9, 3, 0, 0, 0, 0, 1, 2, 0, 0, 0, b'a', b'b', b'x']);
     }
 }

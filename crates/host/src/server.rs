@@ -1,14 +1,17 @@
 //! Accepts phones, checks they're paired, and runs remote-control sessions.
 
+use crate::clipboard::Clipboard;
 use crate::config::{self, PairedList, Paths, Settings};
+use crate::files;
 use crate::portal::ScreenSession;
 use crate::video::{self, Encoder, Frame, Pipeline, PipelineConfig};
 use anyhow::{Context, Result};
-use homeport_proto::{self as proto, ClientMsg, HostMsg, PairRequest, PairResponse};
+use homeport_proto::{self as proto, ClientMsg, FileOffer, FileReply, HostMsg, PairRequest, PairResponse};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
-use homeport_control::{LogLine, SessionView};
+use homeport_control::{LogLine, SessionView, TransferView};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -21,6 +24,9 @@ pub struct Server {
     /// The running session: its number, phone id, and a way to end it with a reason.
     current: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<String>)>>,
     next_session: std::sync::atomic::AtomicU64,
+    /// The running session's number, connection and phone name (for sending files).
+    session_conn: std::sync::Mutex<Option<(u64, Connection, String)>>,
+    next_transfer: std::sync::atomic::AtomicU64,
     pub live: std::sync::Mutex<Live>,
     /// Bumped on every change, so the tray and window can refresh.
     pub changed: watch::Sender<u64>,
@@ -33,11 +39,12 @@ pub struct Live {
     pub last_paired: Option<(String, u64)>,
     pub permission_message: Option<String>,
     pub encoder_labels: Vec<String>,
+    pub transfers: Vec<TransferView>,
 }
 
 pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
     let key = config::load_or_create_host_key(&paths)?;
-    let alpns = vec![proto::ALPN_SESSION.to_vec(), proto::ALPN_PAIR.to_vec()];
+    let alpns = vec![proto::ALPN_SESSION.to_vec(), proto::ALPN_PAIR.to_vec(), proto::ALPN_FILES.to_vec()];
     let builder = if settings.use_relays {
         Endpoint::builder(iroh::endpoint::presets::N0)
     } else {
@@ -56,6 +63,8 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
         encoders: Mutex::new(vec![]),
         current: Mutex::new(None),
         next_session: std::sync::atomic::AtomicU64::new(1),
+        session_conn: std::sync::Mutex::new(None),
+        next_transfer: std::sync::atomic::AtomicU64::new(1),
         live: std::sync::Mutex::new(Live::default()),
         changed: watch::channel(0).0,
     }))
@@ -140,6 +149,8 @@ impl Server {
                     me.handle_pair(conn).await
                 } else if alpn == proto::ALPN_SESSION {
                     me.handle_session(conn).await
+                } else if alpn == proto::ALPN_FILES {
+                    me.handle_files(conn).await
                 } else {
                     Ok(())
                 };
@@ -201,7 +212,7 @@ impl Server {
 
     // ------------------------------------------------------------ session --
 
-    async fn handle_session(&self, conn: Connection) -> Result<()> {
+    async fn handle_session(self: &Arc<Self>, conn: Connection) -> Result<()> {
         let phone = conn.remote_id();
         let list = PairedList::load(&self.paths)?;
         let Some(device) = list.find(&phone.to_string()).cloned() else {
@@ -270,6 +281,35 @@ impl Server {
         };
         self.event(format!("{} connected.", device.name));
         self.notify(&format!("{} is controlling this PC.", device.name));
+        *self.session_conn.lock().unwrap() = Some((session_no, conn.clone(), device.name.clone()));
+
+        // Clipboard: text copied on either side goes to the other.
+        let (clipboard, mut clip_rx) = if test_pattern {
+            (None, None)
+        } else {
+            match Clipboard::start().await {
+                Ok((c, rx)) => (Some(c), Some(rx)),
+                Err(e) => {
+                    self.event(format!("Clipboard sharing is off: {e:#}"));
+                    (None, None)
+                }
+            }
+        };
+
+        // Files from the phone arrive on new two-way streams.
+        let incoming_files = {
+            let (me, conn, name) = (self.clone(), conn.clone(), device.name.clone());
+            tokio::spawn(async move {
+                while let Ok((s, r)) = conn.accept_bi().await {
+                    let (me, name) = (me.clone(), name.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = me.receive_file(&name, s, r).await {
+                            tracing::debug!("file not received: {e:#}");
+                        }
+                    });
+                }
+            })
+        };
 
         let encoders = self.refresh_encoders().await;
         let mut settings = StreamSettings {
@@ -324,6 +364,14 @@ impl Server {
                         let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason }).await;
                         return Ok(());
                     }
+                    Some(text) = async {
+                        match clip_rx.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        proto::write_msg(&mut ctl_send, &HostMsg::Clipboard { text }).await?;
+                    }
                     _ = health.tick() => {
                         let on_relay = self.update_session_path(&conn);
                         let mut restart = None;
@@ -377,7 +425,13 @@ impl Server {
                                 if let Some(v) = video.take() { v.stop().await; }
                                 video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
                             }
-                            ClientMsg::Clipboard { .. } => {}
+                            ClientMsg::Clipboard { text } => {
+                                if let Some(c) = &clipboard
+                                    && let Err(e) = c.set(&text).await
+                                {
+                                    tracing::info!("couldn't set the clipboard: {e:#}");
+                                }
+                            }
                             ClientMsg::Hello { .. } => {}
                             ClientMsg::Bye => return Ok(()),
                         }
@@ -388,6 +442,14 @@ impl Server {
         .await;
 
         reader.abort();
+        incoming_files.abort();
+        drop(clipboard);
+        {
+            let mut sc = self.session_conn.lock().unwrap();
+            if sc.as_ref().is_some_and(|(n, _, _)| *n == session_no) {
+                *sc = None;
+            }
+        }
         if let Some(v) = video {
             v.stop().await;
         }
@@ -405,6 +467,145 @@ impl Server {
         self.notify(&format!("{} stopped controlling this PC.", device.name));
         conn.close(0u32.into(), b"bye");
         result
+    }
+
+    // -------------------------------------------------------------- files --
+
+    /// A phone sending files from its Share menu, without a remote session.
+    async fn handle_files(self: &Arc<Self>, conn: Connection) -> Result<()> {
+        let phone = conn.remote_id();
+        let Some(device) = PairedList::load(&self.paths)?.find(&phone.to_string()).cloned() else {
+            self.event(format!("Refused files from a phone that isn't paired ({}).", phone.fmt_short()));
+            conn.close(1u32.into(), b"not paired");
+            return Ok(());
+        };
+        while let Ok((s, r)) = conn.accept_bi().await {
+            if let Err(e) = self.receive_file(&device.name, s, r).await {
+                tracing::debug!("file not received: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Receives one file into the Downloads folder.
+    async fn receive_file(
+        &self,
+        device: &str,
+        mut send: iroh::endpoint::SendStream,
+        mut recv: iroh::endpoint::RecvStream,
+    ) -> Result<()> {
+        let offer: FileOffer = tokio::time::timeout(Duration::from_secs(20), proto::read_msg(&mut recv))
+            .await
+            .context("the phone didn't say which file")??
+            .context("the phone left")?;
+        let name = proto::clean_file_name(&offer.name);
+        if !self.settings().accept_connections {
+            let reason = "Connections are paused on the PC. Turn them back on in Homeport.".to_string();
+            proto::write_msg(&mut send, &FileReply::Refused { reason }).await?;
+            send.finish()?;
+            self.event(format!("{device} tried to send {name} while connections are paused."));
+            return Ok(());
+        }
+        let dir = files::downloads_dir();
+        let id = self.transfer_start(&name, device, true, offer.size);
+        let part = dir.join(format!(".homeport-{id}.part"));
+        let saved = async {
+            tokio::fs::create_dir_all(&dir).await?;
+            let mut f = tokio::fs::File::create(&part).await?;
+            proto::copy_exact(&mut recv, &mut f, offer.size, |d| self.transfer_progress(id, d)).await?;
+            f.sync_all().await?;
+            let dest = files::unique_path(&dir, &name);
+            tokio::fs::rename(&part, &dest).await?;
+            Ok::<_, anyhow::Error>(dest)
+        }
+        .await;
+        self.transfer_end(id);
+        match saved {
+            Ok(dest) => {
+                let saved = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+                let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                proto::write_msg(&mut send, &FileReply::Saved { name: saved.clone() }).await?;
+                send.finish()?;
+                self.event(format!("Received {saved} from {device}."));
+                self.notify(&format!("{device} sent {saved}. It's in your {folder} folder."));
+                Ok(())
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                let reason = format!("The PC couldn't save {name}: {e:#}");
+                let _ = proto::write_msg(&mut send, &FileReply::Refused { reason }).await;
+                let _ = send.finish();
+                self.event(format!("Couldn't receive {name} from {device}: {e:#}"));
+                Err(e)
+            }
+        }
+    }
+
+    /// True while a phone is connected (files can be sent to it).
+    pub fn has_session(&self) -> bool {
+        self.session_conn.lock().unwrap().is_some()
+    }
+
+    /// Sends files to the connected phone, one after another.
+    pub async fn send_files(&self, paths: Vec<PathBuf>) -> Result<()> {
+        let (_, conn, device) = self.session_conn.lock().unwrap().clone().context("No phone is connected.")?;
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            let r = async {
+                let mut f = tokio::fs::File::open(&path).await?;
+                let meta = f.metadata().await?;
+                anyhow::ensure!(meta.is_file(), "it isn't a file");
+                let (mut s, mut r) = conn.open_bi().await?;
+                let id = self.transfer_start(&name, &device, false, meta.len());
+                let res = proto::send_file(
+                    &mut s,
+                    &mut r,
+                    |s: &mut iroh::endpoint::SendStream| Ok(s.finish()?),
+                    &name,
+                    meta.len(),
+                    &mut f,
+                    |d| self.transfer_progress(id, d),
+                )
+                .await;
+                self.transfer_end(id);
+                res
+            }
+            .await;
+            match r {
+                Ok(_) => self.event(format!("Sent {name} to {device}.")),
+                Err(e) => {
+                    self.event(format!("Couldn't send {name} to {device}: {e:#}"));
+                    self.notify(&format!("Couldn't send {name} to {device}: {e:#}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn transfer_start(&self, name: &str, device: &str, incoming: bool, total: u64) -> u64 {
+        let id = self.next_transfer.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.live.lock().unwrap().transfers.push(TransferView {
+            id,
+            name: name.to_string(),
+            device_name: device.to_string(),
+            incoming,
+            done: 0,
+            total,
+        });
+        self.bump();
+        id
+    }
+
+    /// The window asks for status often, so progress needs no change signal.
+    fn transfer_progress(&self, id: u64, done: u64) {
+        if let Some(t) = self.live.lock().unwrap().transfers.iter_mut().find(|t| t.id == id) {
+            t.done = done;
+        }
+    }
+
+    fn transfer_end(&self, id: u64) {
+        self.live.lock().unwrap().transfers.retain(|t| t.id != id);
+        self.bump();
     }
 
     fn update_session_video(&self, video: &Option<Video>, s: &StreamSettings) {

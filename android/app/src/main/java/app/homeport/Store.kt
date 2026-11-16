@@ -76,6 +76,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("gestureHelpSeen", false)
         set(v) = prefs.edit().putBoolean("gestureHelpSeen", v).apply()
 
+    /** Time of the phone clipboard entry last shared with a PC (either way), so it isn't sent twice. */
+    var clipSyncedAt: Long
+        get() = prefs.getLong("clipSyncedAt", 0)
+        set(v) = prefs.edit().putLong("clipSyncedAt", v).apply()
+
     var showLatency: Boolean
         get() = prefs.getBoolean("showLatency", true)
         set(v) = prefs.edit().putBoolean("showLatency", v).apply()

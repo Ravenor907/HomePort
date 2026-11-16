@@ -1,5 +1,7 @@
 package app.homeport
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Color as AColor
 import android.os.Bundle
 import android.os.Handler
@@ -12,6 +14,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -37,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -89,6 +94,28 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
     private var meta by mutableStateOf(false)
+    /** Files on their way, by transfer id. */
+    private val transfers = mutableStateMapOf<Int, Event.Transfer>()
+    /** The file picker is open: leaving for it must not end the session. */
+    private var picking = false
+    private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
+
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        picking = false
+        val s = session
+        if (s == 0L || uris.isEmpty()) return@registerForActivityResult
+        val app = applicationContext
+        thread {
+            val files = uris.map { Files.open(app, it) }
+            runOnUiThread {
+                if (files.any { it == null }) toast("Couldn't open a file to send.")
+                for (f in files.filterNotNull()) {
+                    // Only hand files to the session they were picked for.
+                    if (session == s) Core.sendFile(s, f.fd, f.name, f.size) else Files.discard(f)
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -176,7 +203,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val maxH = min(dm.widthPixels, dm.heightPixels)
         thread(name = "homeport-session") {
             val s = try {
-                Core.connect(Core.client(store), id, deviceName(), maxW, maxH, store.kbps, store.fps, Decoder.hasHardwareHevc())
+                Core.connect(
+                    Core.client(store), id, deviceName(), maxW, maxH, store.kbps, store.fps,
+                    Decoder.hasHardwareHevc(), cacheDir.absolutePath,
+                )
             } catch (e: Exception) {
                 runOnUiThread { if (attempt == my) end(e.message ?: "Couldn't reach the PC.") }
                 return@thread
@@ -195,6 +225,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     is Event.Connected -> runOnUiThread { pcName = ev.hostName; message = "Waiting for the picture…" }
                     is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
                     is Event.Notice -> runOnUiThread { message = ev.text }
+                    is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
+                    is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
+                    is Event.TransferDone -> runOnUiThread { transferDone(ev) }
                     is Event.Closed -> {
                         runOnUiThread { if (attempt == my) end(ev.reason) }
                         break
@@ -227,15 +260,65 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             phase = Phase.Live
             poke()
             updateLayers()
+            clipboardToPc()
         }
         updateSpeed()
     }
 
     override fun onStop() {
         super.onStop()
-        // Leaving the app ends the session, so the PC is never left open.
-        if (!isChangingConfigurations) finish()
+        // Leaving the app ends the session, so the PC is never left open
+        // (except for the file picker, which comes straight back).
+        if (!isChangingConfigurations && !picking) finish()
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) clipboardToPc()
+    }
+
+    // ---------------------------------------------------- clipboard, files --
+
+    private fun clipboardFromPc(text: String) {
+        clipboard.setPrimaryClip(ClipData.newPlainText("Copied on $pcName", text))
+        store.clipSyncedAt = clipboard.primaryClipDescription?.timestamp ?: System.currentTimeMillis()
+    }
+
+    /** Sends text copied on the phone since the last exchange. Android only allows this while Homeport is in front. */
+    private fun clipboardToPc() {
+        if (session == 0L || phase != Phase.Live) return
+        val desc = clipboard.primaryClipDescription ?: return
+        val synced = store.clipSyncedAt
+        if (desc.timestamp <= synced) return
+        store.clipSyncedAt = desc.timestamp
+        // The very first time, don't push whatever old text happens to be there.
+        if (synced == 0L) return
+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (!text.isNullOrBlank()) Core.clipboard(session, text)
+    }
+
+    private fun sendFiles() {
+        picking = true
+        pickFiles.launch(arrayOf("*/*"))
+    }
+
+    private fun transferDone(ev: Event.TransferDone) {
+        transfers.remove(ev.id)
+        val app = applicationContext
+        when {
+            !ev.ok && ev.incoming -> toast("Couldn't receive ${ev.name}: ${ev.detail}")
+            !ev.ok -> toast("Couldn't send ${ev.name}: ${ev.detail}")
+            ev.incoming -> thread {
+                val r = runCatching { Files.saveToDownloads(app, ev.detail, ev.name) }
+                runOnUiThread {
+                    toast(r.fold({ "Saved ${ev.name} in $it." }, { "Couldn't save ${ev.name}: ${it.message}" }))
+                }
+            }
+            else -> toast("Sent ${ev.name} to $pcName.")
+        }
+    }
+
+    private fun toast(text: String) = Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
         attempt++
@@ -407,6 +490,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                     ToolButton(Icons.Default.FitScreen, "Fit", false) { resetZoom(); poke() }
                     ToolButton(Icons.Default.HighQuality, "Quality", false) { showQuality = true; updateLayers() }
+                    ToolButton(Icons.Default.UploadFile, "Send file", false) { sendFiles() }
                     ToolButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", false) { showHelp = true; updateLayers() }
                     if (store.showLatency) LatencyChip()
                     ToolButton(Icons.Default.Close, "End", false, tint = Color(0xFFFF8A80)) { finish() }
@@ -421,6 +505,24 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Icon(Icons.Default.KeyboardArrowDown, "Show toolbar", tint = Color.White)
                 }
             }
+            transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
+        }
+    }
+
+    @Composable
+    private fun TransferPill(t: Event.Transfer, more: Int) {
+        val pct = if (t.total > 0) (t.done * 100 / t.total).toInt() else 0
+        Row(
+            Modifier.padding(top = 6.dp).widthIn(max = 360.dp).clip(RoundedCornerShape(16.dp)).background(glass)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (t.incoming) Icons.Default.Download else Icons.Default.Upload, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${t.name} · $pct%" + if (more > 0) " (+$more)" else "",
+                color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 

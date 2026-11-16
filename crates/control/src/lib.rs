@@ -35,6 +35,8 @@ pub enum Request {
     SetUpPermission,
     /// Forgets the remembered permission (KDE will ask again).
     ResetPermission,
+    /// Sends files to the connected phone. With no paths, KDE's file picker opens.
+    SendFiles { paths: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -68,6 +70,20 @@ pub struct Status {
     pub encoders: Vec<String>,
     /// Recent events, newest last (plain words).
     pub log: Vec<LogLine>,
+    /// Files being sent or received right now.
+    #[serde(default)]
+    pub transfers: Vec<TransferView>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TransferView {
+    pub id: u64,
+    pub name: String,
+    pub device_name: String,
+    /// True when the phone is sending to the PC.
+    pub incoming: bool,
+    pub done: u64,
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -140,6 +156,7 @@ mod tests {
         for r in [
             Request::Status,
             Request::Forget { id: "abc".into() },
+            Request::SendFiles { paths: vec!["/home/deck/a b.jpg".into()] },
             Request::SetSettings { settings: SettingsView { name: "PC".into(), max_kbps: 9, ..Default::default() } },
         ] {
             let s = serde_json::to_string(&r).unwrap();

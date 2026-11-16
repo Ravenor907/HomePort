@@ -11,11 +11,17 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const ALPN_SESSION: &[u8] = b"homeport/session/1";
 /// QUIC protocol name for first-time pairing.
 pub const ALPN_PAIR: &[u8] = b"homeport/pair/1";
+/// QUIC protocol name for sending files to the PC without a remote-control
+/// session (the phone's Share menu).
+pub const ALPN_FILES: &[u8] = b"homeport/files/1";
 
 /// Largest control message accepted. Video does not use this path.
 pub const MAX_CONTROL_MSG: u32 = 64 * 1024;
 /// Largest single encoded video frame accepted.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
+
+/// Largest clipboard text sent either way (it travels as a control message).
+pub const MAX_CLIPBOARD: usize = 60 * 1024;
 
 /// Bytes in a one-time pairing secret.
 pub const PAIR_SECRET_LEN: usize = 32;
@@ -118,6 +124,107 @@ pub enum HostMsg {
     /// Something the user should see (plain words).
     Notice { text: String },
     Bye { reason: String },
+}
+
+// ------------------------------------------------------------------ files --
+//
+// Each file travels on its own two-way stream, opened by the sender:
+// sender → receiver: a [`FileOffer`], then exactly `size` bytes, then the end
+// of the stream; receiver → sender: one [`FileReply`] once the file is stored.
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FileOffer {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum FileReply {
+    /// Stored under this name (it may differ if the name was taken).
+    Saved { name: String },
+    Refused { reason: String },
+}
+
+/// Makes a received file name safe to save: no folders, no hidden or empty
+/// names, no control characters, at most 120 characters (keeping the extension).
+pub fn clean_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut n: String = base.chars().filter(|c| !c.is_control()).collect();
+    n = n.trim().trim_start_matches('.').trim().to_string();
+    if n.is_empty() {
+        return "file".into();
+    }
+    if n.chars().count() > 120 {
+        let (stem, ext) = match n.rfind('.') {
+            Some(i) if n.len() - i <= 16 => (n[..i].to_string(), n[i..].to_string()),
+            _ => (n.clone(), String::new()),
+        };
+        let keep = 120 - ext.chars().count();
+        n = stem.chars().take(keep).collect::<String>() + &ext;
+    }
+    n
+}
+
+/// Copies exactly `len` bytes, calling `progress` with the running total.
+pub async fn copy_exact<R, W, F>(r: &mut R, w: &mut W, len: u64, mut progress: F) -> anyhow::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: FnMut(u64),
+{
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut done = 0u64;
+    while done < len {
+        let want = (len - done).min(buf.len() as u64) as usize;
+        let n = r.read(&mut buf[..want]).await?;
+        anyhow::ensure!(n > 0, "the file ended early");
+        w.write_all(&buf[..n]).await?;
+        done += n as u64;
+        progress(done);
+    }
+    w.flush().await?;
+    Ok(())
+}
+
+/// Sends one file on a fresh stream (offer, bytes, then waits for the reply).
+/// `finish` ends the sending side once all bytes are written.
+/// Returns the name the other side saved it under.
+pub async fn send_file<S, R, D, F, E>(
+    send: &mut S,
+    recv: &mut R,
+    finish: E,
+    name: &str,
+    size: u64,
+    data: &mut D,
+    progress: F,
+) -> anyhow::Result<String>
+where
+    S: AsyncWrite + Unpin,
+    R: AsyncRead + Unpin,
+    D: AsyncRead + Unpin,
+    F: FnMut(u64),
+    E: FnOnce(&mut S) -> anyhow::Result<()>,
+{
+    let sent = async {
+        write_msg(send, &FileOffer { name: name.to_string(), size }).await?;
+        copy_exact(data, send, size, progress).await?;
+        finish(send)
+    }
+    .await;
+    // The reply explains a refusal even when sending was cut short.
+    let wait = if sent.is_ok() { 600 } else { 3 };
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(wait), read_msg::<_, FileReply>(recv)).await;
+    match reply {
+        Ok(Ok(Some(FileReply::Saved { name }))) => {
+            sent?;
+            Ok(name)
+        }
+        Ok(Ok(Some(FileReply::Refused { reason }))) => anyhow::bail!(reason),
+        _ => {
+            sent?;
+            anyhow::bail!("the other side didn't confirm the file")
+        }
+    }
 }
 
 /// Mouse buttons use Linux evdev codes so the PC can pass them straight through.
@@ -261,6 +368,66 @@ mod tests {
     fn frame_header_round_trip() {
         let h = FrameHeader { len: 1234, pts_us: 99_000_000, keyframe: true };
         assert_eq!(FrameHeader::from_bytes(&h.to_bytes()), h);
+    }
+
+    #[test]
+    fn file_names_are_cleaned() {
+        assert_eq!(clean_file_name("photo.jpg"), "photo.jpg");
+        assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(clean_file_name("C:\\Users\\x\\a b.txt"), "a b.txt");
+        assert_eq!(clean_file_name(".bashrc"), "bashrc");
+        assert_eq!(clean_file_name("  \u{7}  "), "file");
+        assert_eq!(clean_file_name("dir/"), "file");
+        let long = format!("{}.tar.gz", "a".repeat(300));
+        let c = clean_file_name(&long);
+        assert_eq!(c.chars().count(), 120);
+        assert!(c.ends_with(".gz"));
+    }
+
+    #[tokio::test]
+    async fn file_round_trip() {
+        // Two pipes stand in for the two directions of a stream.
+        let (mut to_rx, mut rx_in) = tokio::io::duplex(1 << 16);
+        let (mut rx_out, mut from_rx) = tokio::io::duplex(1 << 16);
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let expect = body.clone();
+        let receiver = tokio::spawn(async move {
+            let offer: FileOffer = read_msg(&mut rx_in).await.unwrap().unwrap();
+            let mut got = Vec::new();
+            copy_exact(&mut rx_in, &mut got, offer.size, |_| {}).await.unwrap();
+            write_msg(&mut rx_out, &FileReply::Saved { name: format!("{} (1)", offer.name) }).await.unwrap();
+            got
+        });
+        let mut last = 0;
+        let saved = send_file(
+            &mut to_rx,
+            &mut from_rx,
+            |_| Ok(()),
+            "a.bin",
+            body.len() as u64,
+            &mut body.as_slice(),
+            |d| last = d,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved, "a.bin (1)");
+        assert_eq!(last, expect.len() as u64);
+        assert_eq!(receiver.await.unwrap(), expect);
+    }
+
+    #[tokio::test]
+    async fn refused_file_reports_the_reason() {
+        let (mut to_rx, _rx_in) = tokio::io::duplex(1 << 16);
+        let (mut rx_out, mut from_rx) = tokio::io::duplex(1 << 16);
+        write_msg(&mut rx_out, &FileReply::Refused { reason: "paused".into() }).await.unwrap();
+        let e = send_file(&mut to_rx, &mut from_rx, |_| Ok(()), "a", 3, &mut &b"abc"[..], |_| {}).await.unwrap_err();
+        assert_eq!(e.to_string(), "paused");
+    }
+
+    #[tokio::test]
+    async fn short_file_is_an_error() {
+        let mut out = Vec::new();
+        assert!(copy_exact(&mut &b"ab"[..], &mut out, 5, |_| {}).await.is_err());
     }
 
     #[tokio::test]

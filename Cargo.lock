@@ -1817,6 +1817,7 @@ dependencies = [
  "ashpd",
  "blake3",
  "data-encoding",
+ "futures-util",
  "homeport-control",
  "homeport-proto",
  "iroh",
@@ -1830,6 +1831,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zbus 6.3.0",
 ]
 
 [[package]]

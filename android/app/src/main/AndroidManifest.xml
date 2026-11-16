@@ -29,6 +29,24 @@
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.Homeport.Fullscreen" />
 
+        <!-- Homeport in the Share menu: send files to a paired PC. -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="Homeport"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="fullSensor"

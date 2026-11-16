@@ -6,6 +6,7 @@ use homeport_proto::{ClientMsg, Codec, InputEvent};
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
+use std::os::fd::FromRawFd;
 use std::time::Duration;
 
 fn throw(env: &mut JNIEnv, msg: impl std::fmt::Display) {
@@ -108,8 +109,10 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
     kbps: jint,
     fps: jint,
     hevc: jboolean,
+    cache_dir: JString<'l>,
 ) -> jlong {
     let (host_id, name) = (string(&mut env, &host_id), string(&mut env, &name));
+    let cache_dir = std::path::PathBuf::from(string(&mut env, &cache_dir));
     let Some(c) = (unsafe { client(h) }) else {
         throw(&mut env, "not started");
         return 0;
@@ -126,6 +129,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         bitrate_kbps: kbps.max(500) as u32,
         fps: fps.clamp(10, 120) as u32,
         codecs,
+        cache_dir,
     };
     match c.connect(&host_id, opts) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,
@@ -133,6 +137,55 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
             throw(&mut env, format!("{e:#}"));
             0
         }
+    }
+}
+
+/// Opens a files-only connection (the Share menu). Returns a session handle.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_connectFiles<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    host_id: JString<'l>,
+) -> jlong {
+    let host_id = string(&mut env, &host_id);
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return 0;
+    };
+    match c.connect_files(&host_id) {
+        Ok(s) => Box::into_raw(Box::new(s)) as jlong,
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            0
+        }
+    }
+}
+
+/// Sends a file to the PC. Takes ownership of `fd` (the app detaches it).
+/// Returns the transfer id, or 0 if there is no session.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_sendFile<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    s: jlong,
+    fd: jint,
+    name: JString<'l>,
+    size: jlong,
+) -> jint {
+    let name = string(&mut env, &name);
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    match unsafe { session(s) } {
+        Some(s) => s.send_file(file, &name, size.max(0) as u64) as jint,
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_clipboard<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, s: jlong, text: JString<'l>) {
+    let text = string(&mut env, &text);
+    if let Some(s) = unsafe { session(s) } {
+        s.clipboard(text);
     }
 }
 

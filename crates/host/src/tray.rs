@@ -98,6 +98,20 @@ impl ksni::Tray for HomeportTray {
         if let Some(s) = &self.status.session {
             items.push(
                 StandardItem {
+                    label: format!("Send files to {}…", s.device_name),
+                    icon_name: "document-send".into(),
+                    activate: Box::new(|t: &mut Self| {
+                        let server = t.server.clone();
+                        t.rt.spawn(async move {
+                            let _ = crate::control::handle(&server, homeport_control::Request::SendFiles { paths: vec![] }).await;
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            items.push(
+                StandardItem {
                     label: format!("Disconnect {}", s.device_name),
                     icon_name: "network-disconnect".into(),
                     activate: Box::new(|t: &mut Self| {

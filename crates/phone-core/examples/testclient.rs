@@ -1,6 +1,7 @@
 //! PC stand-in for the phone, for end-to-end tests.
 //!   testclient pair <code>       pair, saving a key in ./testclient.key
 //!   testclient stream <pc-id> N  connect, receive N seconds of video, send some input
+//!   testclient send <pc-id> <file>...  send files the Share-menu way (no session)
 use homeport_phone_core::{Client, ConnectOptions, Event};
 use homeport_proto::{Codec, InputEvent};
 use std::time::{Duration, Instant};
@@ -18,6 +19,10 @@ fn main() -> anyhow::Result<()> {
     };
     let c = Client::new(key)?;
     println!("my id: {}", c.id());
+    // HOMEPORT_PC=<pc-id>@<ip:port> skips the online address lookup (offline tests).
+    if let Some((id, addr)) = std::env::var("HOMEPORT_PC").ok().as_deref().and_then(|v| v.split_once('@')) {
+        c.add_pc_address(id, addr.parse()?)?;
+    }
     match args.first().map(String::as_str) {
         Some("pair") => {
             let (id, name) = c.pair(&args[1], "Test client")?;
@@ -35,6 +40,7 @@ fn main() -> anyhow::Result<()> {
                     bitrate_kbps: 8000,
                     fps: 60,
                     codecs: vec![Codec::Hevc, Codec::H264],
+                    cache_dir: std::env::temp_dir().join("homeport-testclient"),
                 },
             )?;
             println!("connected after {} ms", start.elapsed().as_millis());
@@ -68,13 +74,40 @@ fn main() -> anyhow::Result<()> {
                     s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: true });
                     s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: false });
                     s.input(InputEvent::Text { text: "hi".into() });
+                    s.clipboard("copied on the test client".into());
+                    // SEND=<file> also sends a file during the session.
+                    if let Ok(f) = std::env::var("SEND") {
+                        s.send_file(std::fs::File::open(&f)?, &f, 0);
+                    }
                     sent_input = true;
                 }
             }
             println!("{frames} frames, {keys} full pictures, {:.1} Mbit/s", bytes as f64 * 8.0 / secs as f64 / 1e6);
             s.disconnect();
         }
-        _ => println!("usage: testclient pair <code> | testclient stream <pc-id> [seconds]"),
+        Some("send") => {
+            let s = c.connect_files(&args[1])?;
+            let files = &args[2..];
+            for f in files {
+                s.send_file(std::fs::File::open(f)?, f, 0);
+            }
+            let mut left = files.len();
+            while left > 0 {
+                match s.next_event(Duration::from_secs(30)) {
+                    Some(Event::TransferDone { name, ok, detail, .. }) => {
+                        println!("{name}: {} {detail}", if ok { "saved as" } else { "failed:" });
+                        left -= 1;
+                    }
+                    Some(Event::Transfer { .. }) => {}
+                    other => {
+                        println!("stopped: {other:?}");
+                        break;
+                    }
+                }
+            }
+            s.disconnect();
+        }
+        _ => println!("usage: testclient pair <code> | stream <pc-id> [seconds] | send <pc-id> <file>..."),
     }
     Ok(())
 }

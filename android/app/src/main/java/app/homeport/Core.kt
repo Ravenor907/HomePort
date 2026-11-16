@@ -16,8 +16,15 @@ object Core {
 
     @JvmStatic external fun connect(
         handle: Long, hostId: String, deviceName: String,
-        maxWidth: Int, maxHeight: Int, kbps: Int, fps: Int, hevc: Boolean,
+        maxWidth: Int, maxHeight: Int, kbps: Int, fps: Int, hevc: Boolean, cacheDir: String,
     ): Long
+
+    /** A connection only for sending files (Share menu); use sendFile, nextEvent and disconnect on it. */
+    @JvmStatic external fun connectFiles(handle: Long, hostId: String): Long
+
+    /** Sends a file; the core takes over `fd`. Returns the transfer id (see Event.Transfer). */
+    @JvmStatic external fun sendFile(session: Long, fd: Int, name: String, size: Long): Int
+    @JvmStatic external fun clipboard(session: Long, text: String)
 
     /** Next event (see Event.parse) or null after timeoutMs. */
     @JvmStatic external fun nextEvent(session: Long, timeoutMs: Int): ByteArray?
@@ -53,6 +60,11 @@ sealed class Event {
     data class Closed(val reason: String) : Event()
     data class Latency(val rttMs: Int) : Event()
     data class Connected(val hostName: String) : Event()
+    data class Clipboard(val text: String) : Event()
+    /** A file on its way; `incoming` means PC → phone. */
+    data class Transfer(val id: Int, val incoming: Boolean, val name: String, val done: Long, val total: Long) : Event()
+    /** When ok: an incoming file's temporary path, or the name the PC saved an outgoing one under. Else the reason. */
+    data class TransferDone(val id: Int, val incoming: Boolean, val name: String, val ok: Boolean, val detail: String) : Event()
 
     companion object {
         private fun u32(b: ByteArray, i: Int) =
@@ -72,6 +84,12 @@ sealed class Event {
             4 -> Closed(String(b, 1, b.size - 1))
             5 -> Latency(u32(b, 1))
             6 -> Connected(String(b, 1, b.size - 1))
+            7 -> Clipboard(String(b, 1, b.size - 1))
+            8 -> Transfer(u32(b, 1), b[5].toInt() != 0, String(b, 22, b.size - 22), u64(b, 6), u64(b, 14))
+            9 -> {
+                val n = u32(b, 7)
+                TransferDone(u32(b, 1), b[5].toInt() != 0, String(b, 11, n), b[6].toInt() != 0, String(b, 11 + n, b.size - 11 - n))
+            }
             else -> null
         }
     }

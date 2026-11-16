@@ -40,6 +40,20 @@ like Google Remote Desktop.
 | ⌨ Keyboard | Phone keyboard, plus Esc, Tab, Ctrl, Alt, Super, arrows, F-keys |
 | Phone Back button | Show or hide the toolbar |
 
+## Clipboard and files
+
+- **Clipboard (text):** text copied on the PC goes to the phone's clipboard
+  while it's connected. Text copied on the phone goes to the PC when the phone
+  connects (Android only lets apps read the clipboard while they're in front).
+  The PC side uses KDE's clipboard service (the Clipboard item in the tray).
+- **Phone → PC:** "Send file" in the phone's toolbar, or share from any app and
+  pick Homeport (no remote session needed). Files land in the PC's Downloads
+  folder.
+- **PC → phone:** "Send files…" on Home or in the tray menu while a phone is
+  connected. Files land in the phone's Downloads.
+- Only paired phones can send files, names are cleaned (no folders), and a
+  name that's taken gets a number, e.g. `photo (1).jpg`.
+
 ## Security
 
 - **Pairing:** `homeport pair` shows a QR code holding the PC's public key and

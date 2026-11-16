@@ -1,7 +1,9 @@
 //! Homeport for the PC: lets a paired phone see and control this SteamOS PC.
 
+mod clipboard;
 mod config;
 mod control;
+mod files;
 mod portal;
 mod server;
 mod tray;

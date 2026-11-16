@@ -471,6 +471,10 @@ class MainActivity : AppCompatActivity() {
                 items(GESTURES) { (icon, a, b) ->
                     ListItem(headlineContent = { Text(a) }, supportingContent = { Text(b) }, leadingContent = { Icon(icon, null) })
                 }
+                item { SectionTitle("Clipboard and files") }
+                items(CLIP_FILES) { t ->
+                    ListItem(headlineContent = { Text(t.first) }, supportingContent = { Text(t.second) })
+                }
                 item { SectionTitle("If something doesn't work") }
                 items(TROUBLE) { t ->
                     ListItem(headlineContent = { Text(t.first) }, supportingContent = { Text(t.second) })
@@ -489,6 +493,12 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
     Triple(Icons.Default.SwapVert, "Two-finger slide", "Scroll"),
     Triple(Icons.Default.ZoomIn, "Pinch", "Zoom in; then two fingers move the picture"),
     Triple(Icons.Default.Keyboard, "Keyboard button", "Type, with Esc, Ctrl, Alt, arrows and F-keys above the keyboard"),
+)
+
+private val CLIP_FILES = listOf(
+    "Copy and paste" to "Text you copy on the PC goes straight to the phone's clipboard. Text you copy on the phone goes to the PC when you connect.",
+    "Send files to the PC" to "Tap \"Send file\" in the toolbar, or share from any app and pick Homeport. They land in the PC's Downloads folder.",
+    "Get files from the PC" to "While connected, choose \"Send files\" in Homeport on the PC or its tray icon. They land in the phone's Downloads.",
 )
 
 private val TROUBLE = listOf(

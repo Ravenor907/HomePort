@@ -300,9 +300,14 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(10.0);
-                if ui.add(big_button("Disconnect", DANGER)).clicked() {
-                    self.act(&ctx, Request::Disconnect, "Disconnected.");
-                }
+                ui.horizontal(|ui| {
+                    if ui.add(big_button("Send files…", ACCENT)).clicked() {
+                        self.act(&ctx, Request::SendFiles { paths: vec![] }, "Choose the files to send.");
+                    }
+                    if ui.add(big_button("Disconnect", DANGER)).clicked() {
+                        self.act(&ctx, Request::Disconnect, "Disconnected.");
+                    }
+                });
             } else if !st.settings.accept_connections {
                 if ui.add(big_button("Allow connections", ACCENT)).clicked() {
                     let mut v = st.settings.clone();
@@ -313,6 +318,24 @@ impl App {
                 self.open_pairing(st);
             }
         });
+
+        // Files on their way.
+        if !st.transfers.is_empty() {
+            ui.add_space(12.0);
+            card(ui, |ui| {
+                ui.label(RichText::new("Files").size(17.0).strong());
+                for t in &st.transfers {
+                    let what = if t.incoming {
+                        format!("Receiving {} from {}", t.name, t.device_name)
+                    } else {
+                        format!("Sending {} to {}", t.name, t.device_name)
+                    };
+                    ui.label(what);
+                    let frac = if t.total > 0 { t.done as f32 / t.total as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(frac).show_percentage());
+                }
+            });
+        }
 
         // Setup checklist.
         ui.add_space(12.0);
@@ -704,6 +727,18 @@ fn help(ui: &mut egui::Ui) {
                 ui.end_row();
             }
         });
+    });
+    ui.add_space(10.0);
+    card(ui, |ui| {
+        ui.label(RichText::new("Clipboard and files").size(17.0).strong());
+        for t in [
+            "Text copied on the PC goes straight to the phone's clipboard while it's connected.",
+            "Text copied on the phone comes to the PC when the phone connects.",
+            "Send files to the phone with \"Send files…\" on Home or in the tray menu, while it's connected.",
+            "Files from the phone land in your Downloads folder. The phone can send them from its toolbar or from Android's Share menu.",
+        ] {
+            ui.label(format!("• {t}"));
+        }
     });
     ui.add_space(10.0);
     card(ui, |ui| {

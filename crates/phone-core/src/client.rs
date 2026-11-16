@@ -2,10 +2,16 @@
 //! `jni.rs` wraps it for the Android app.
 
 use anyhow::{Context, Result};
-use homeport_proto::{self as proto, ClientMsg, Codec, HostMsg, InputEvent, PairRequest, PairResponse, PairingCode};
+use homeport_proto::{
+    self as proto, ClientMsg, Codec, FileOffer, FileReply, HostMsg, InputEvent, PairRequest, PairResponse, PairingCode,
+};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, SecretKey};
+use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -23,6 +29,8 @@ pub struct ConnectOptions {
     pub bitrate_kbps: u32,
     pub fps: u32,
     pub codecs: Vec<Codec>,
+    /// Where files from the PC are stored until the app moves them to Downloads.
+    pub cache_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +41,13 @@ pub enum Event {
     Notice(String),
     /// Round-trip time to the PC.
     Latency { rtt_ms: u32 },
+    /// Text copied on the PC.
+    Clipboard(String),
+    /// A file is on its way (`incoming`: PC → phone).
+    Transfer { id: u32, incoming: bool, name: String, done: u64, total: u64 },
+    /// A file finished. When `ok`, `detail` is where an incoming file was
+    /// stored, or the name the PC saved an outgoing one under; otherwise the reason.
+    TransferDone { id: u32, incoming: bool, name: String, ok: bool, detail: String },
     Closed(String),
 }
 
@@ -57,6 +72,17 @@ impl Client {
 
     pub fn id(&self) -> String {
         self.endpoint.id().to_string()
+    }
+
+    /// Test aid for machines without internet: tells the client where a PC is
+    /// instead of looking it up.
+    #[doc(hidden)]
+    pub fn add_pc_address(&self, host_id: &str, addr: std::net::SocketAddr) -> Result<()> {
+        let id = EndpointId::from_str(host_id).context("bad PC id")?;
+        let book = iroh::address_lookup::MemoryLookup::new();
+        book.add_endpoint_info(iroh::EndpointAddr::new(id).with_ip_addr(addr));
+        self.endpoint.address_lookup()?.add(book);
+        Ok(())
     }
 
     /// Pairs with a PC using the code from its QR. Returns (PC id, PC name).
@@ -138,7 +164,7 @@ impl Client {
                                 Event::Latency { rtt_ms: (now.saturating_sub(client_time_us) / 1000) as u32 }
                             }
                             HostMsg::Notice { text } => Event::Notice(text),
-                            HostMsg::Clipboard { .. } => continue,
+                            HostMsg::Clipboard { text } => Event::Clipboard(text),
                             HostMsg::Bye { reason } => break reason,
                         };
                         if tx.send(ev).await.is_err() {
@@ -152,8 +178,21 @@ impl Client {
             let _ = tx.send(Event::Closed(reason)).await;
         });
 
+        // Files from the PC arrive on new two-way streams.
+        let next_id = Arc::new(AtomicU32::new(1));
+        let files = {
+            let (fconn, tx, ids) = (conn.clone(), ev_tx.clone(), next_id.clone());
+            let dir = opts.cache_dir.join("incoming");
+            self.rt.spawn(async move {
+                while let Ok((s, r)) = fconn.accept_bi().await {
+                    let id = ids.fetch_add(1, Ordering::Relaxed);
+                    tokio::spawn(receive_file(id, s, r, dir.clone(), tx.clone()));
+                }
+            })
+        };
+
         // Video: each new one-way stream from the PC replaces the previous one.
-        let tx = ev_tx;
+        let tx = ev_tx.clone();
         let vconn = conn.clone();
         let video = self.rt.spawn(async move {
             let mut current: Option<tokio::task::JoinHandle<()>> = None;
@@ -187,11 +226,100 @@ impl Client {
         Ok(Session {
             handle: self.rt.handle().clone(),
             events: Mutex::new(ev_rx),
+            ev_tx,
             input: in_tx,
             conn,
-            tasks: vec![writer, reader, video],
+            next_id,
+            send_turn: Arc::new(tokio::sync::Mutex::new(())),
+            tasks: vec![writer, reader, video, files],
         })
     }
+
+    /// Connects only to send files (the Share menu): no picture, no control.
+    pub fn connect_files(&self, host_id: &str) -> Result<Session> {
+        let host = EndpointId::from_str(host_id).context("bad PC id")?;
+        let conn = self.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_FILES))
+                .await
+                .context("couldn't reach the PC (is it on, and is Homeport running?)")?
+                .context("the PC refused the connection")
+        })?;
+        let (ev_tx, ev_rx) = mpsc::channel::<Event>(32);
+        let (in_tx, _) = mpsc::unbounded_channel::<ClientMsg>();
+        Ok(Session {
+            handle: self.rt.handle().clone(),
+            events: Mutex::new(ev_rx),
+            ev_tx,
+            input: in_tx,
+            conn,
+            next_id: Arc::new(AtomicU32::new(1)),
+            send_turn: Arc::new(tokio::sync::Mutex::new(())),
+            tasks: vec![],
+        })
+    }
+}
+
+/// Reports a transfer's progress a few times a second.
+struct Progress {
+    tx: mpsc::Sender<Event>,
+    id: u32,
+    incoming: bool,
+    name: String,
+    total: u64,
+    last: Option<Instant>,
+}
+
+impl Progress {
+    fn new(tx: &mpsc::Sender<Event>, id: u32, incoming: bool, name: &str, total: u64) -> Self {
+        Self { tx: tx.clone(), id, incoming, name: name.to_string(), total, last: None }
+    }
+
+    fn update(&mut self, done: u64) {
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(200)) && done < self.total {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let (id, incoming, name, total) = (self.id, self.incoming, self.name.clone(), self.total);
+        let _ = self.tx.try_send(Event::Transfer { id, incoming, name, done, total });
+    }
+
+    async fn finish(self, r: Result<String>) {
+        let (ok, detail) = match r {
+            Ok(d) => (true, d),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        let _ = self.tx.send(Event::TransferDone { id: self.id, incoming: self.incoming, name: self.name, ok, detail }).await;
+    }
+}
+
+/// Stores one file from the PC in `dir` (the app then moves it to Downloads).
+async fn receive_file(id: u32, mut send: SendStream, mut recv: RecvStream, dir: PathBuf, tx: mpsc::Sender<Event>) {
+    let offer = match tokio::time::timeout(Duration::from_secs(20), proto::read_msg::<_, FileOffer>(&mut recv)).await {
+        Ok(Ok(Some(o))) => o,
+        _ => return,
+    };
+    let name = proto::clean_file_name(&offer.name);
+    let path = dir.join(id.to_string());
+    let mut progress = Progress::new(&tx, id, true, &name, offer.size);
+    progress.update(0);
+    let r = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        let mut f = tokio::fs::File::create(&path).await?;
+        proto::copy_exact(&mut recv, &mut f, offer.size, |d| progress.update(d)).await?;
+        f.sync_all().await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let reply = match &r {
+        Ok(()) => FileReply::Saved { name: name.clone() },
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            FileReply::Refused { reason: format!("The phone couldn't save {name}: {e:#}") }
+        }
+    };
+    let _ = proto::write_msg(&mut send, &reply).await;
+    let _ = send.finish();
+    progress.finish(r.map(|()| path.to_string_lossy().into_owned())).await;
 }
 
 impl Drop for Client {
@@ -206,8 +334,12 @@ impl Drop for Client {
 pub struct Session {
     handle: tokio::runtime::Handle,
     events: Mutex<mpsc::Receiver<Event>>,
+    ev_tx: mpsc::Sender<Event>,
     input: mpsc::UnboundedSender<ClientMsg>,
-    conn: iroh::endpoint::Connection,
+    conn: Connection,
+    next_id: Arc<AtomicU32>,
+    /// Outgoing files go one at a time, in the order they were chosen.
+    send_turn: Arc<tokio::sync::Mutex<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -224,6 +356,41 @@ impl Session {
 
     pub fn input(&self, ev: InputEvent) {
         self.send(ClientMsg::Input(ev));
+    }
+
+    /// Text copied on the phone, for the PC's clipboard.
+    pub fn clipboard(&self, text: String) {
+        if !text.trim().is_empty() && text.len() <= proto::MAX_CLIPBOARD {
+            self.send(ClientMsg::Clipboard { text });
+        }
+    }
+
+    /// Sends a file to the PC (queued behind earlier ones). `size` is used when
+    /// the file's own size can't be read. Returns the transfer's id.
+    pub fn send_file(&self, file: std::fs::File, name: &str, size: u64) -> u32 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (conn, tx, turn) = (self.conn.clone(), self.ev_tx.clone(), self.send_turn.clone());
+        let name = proto::clean_file_name(name);
+        let size = match file.metadata() {
+            Ok(m) if m.is_file() => m.len(),
+            _ => size,
+        };
+        self.handle.spawn(async move {
+            let mut progress = Progress::new(&tx, id, false, &name, size);
+            progress.update(0);
+            let _turn = turn.lock().await;
+            let mut f = tokio::fs::File::from_std(file);
+            let r = async {
+                let (mut s, mut r) = conn.open_bi().await?;
+                proto::send_file(&mut s, &mut r, |s: &mut SendStream| Ok(s.finish()?), &name, size, &mut f, |d| {
+                    progress.update(d)
+                })
+                .await
+            }
+            .await;
+            progress.finish(r).await;
+        });
+        id
     }
 
     pub fn disconnect(self) {
