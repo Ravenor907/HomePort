@@ -61,7 +61,6 @@ impl ksni::Tray for HomeportTray {
         } else {
             homeport_control::app_id()
         }
-        .into()
     }
 
     fn tool_tip(&self) -> ToolTip {

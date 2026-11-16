@@ -41,10 +41,14 @@ fn main() -> anyhow::Result<()> {
                     fps: 60,
                     codecs: vec![Codec::Hevc, Codec::H264],
                     cache_dir: std::env::temp_dir().join("homeport-testclient"),
+                    // EMBED=1: act like a phone before 0.4 (the pointer stays in the picture).
+                    draws_cursor: std::env::var_os("EMBED").is_none(),
                 },
             )?;
             println!("connected after {} ms", start.elapsed().as_millis());
-            let (mut frames, mut keys, mut bytes) = (0, 0, 0usize);
+            let (mut frames, mut keys, mut bytes, mut cursors) = (0, 0, 0usize, 0u32);
+            // QUIET=1: only moves the pointer (in a small circle), no clicks or typing.
+            let quiet = std::env::var_os("QUIET").is_some();
             let t0 = Instant::now();
             let mut sent_input = false;
             let mut dump = std::env::var("DUMP").ok().map(|p| std::fs::File::create(p).unwrap());
@@ -66,10 +70,25 @@ fn main() -> anyhow::Result<()> {
                         println!("closed: {r}");
                         break;
                     }
+                    Some(Event::Cursor { x, y, visible }) => {
+                        if cursors == 0 {
+                            println!("first pointer position: {x:.3}, {y:.3} visible={visible}");
+                        }
+                        cursors += 1;
+                    }
+                    Some(Event::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba }) => {
+                        let opaque = rgba.chunks(4).filter(|p| p[3] > 0).count();
+                        println!("pointer shape {width}x{height}, tip {hot_x},{hot_y}, screen {screen_width}x{screen_height}, {opaque} visible pixels");
+                    }
                     Some(e) => println!("event: {e:?}"),
                     None => {}
                 }
-                if !sent_input && t0.elapsed() > Duration::from_secs(1) {
+                if quiet {
+                    let t = t0.elapsed().as_secs_f32();
+                    if t > 1.0 && t < secs as f32 - 1.0 {
+                        s.input(InputEvent::PointerTo { x: 0.5 + 0.05 * (t * 3.0).cos(), y: 0.5 + 0.05 * (t * 3.0).sin() });
+                    }
+                } else if !sent_input && t0.elapsed() > Duration::from_secs(1) {
                     s.input(InputEvent::PointerMove { dx: 5.0, dy: 3.0 });
                     s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: true });
                     s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: false });
@@ -82,7 +101,7 @@ fn main() -> anyhow::Result<()> {
                     sent_input = true;
                 }
             }
-            println!("{frames} frames, {keys} full pictures, {:.1} Mbit/s", bytes as f64 * 8.0 / secs as f64 / 1e6);
+            println!("{frames} frames, {keys} full pictures, {cursors} pointer updates, {:.1} Mbit/s", bytes as f64 * 8.0 / secs as f64 / 1e6);
             s.disconnect();
         }
         Some("send") => {

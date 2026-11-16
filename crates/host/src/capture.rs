@@ -1,0 +1,339 @@
+//! The shared screen, read straight from PipeWire (see `capture.c`): whole
+//! pictures for the video compressor, and the mouse pointer on its own, so
+//! phones that draw the pointer themselves can show it without video delay.
+
+use anyhow::{Context, Result};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::io::Write;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+
+/// How the screen's pixels are laid out (4 bytes each).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    Bgrx,
+    Bgra,
+    Rgbx,
+    Rgba,
+}
+
+impl PixelFormat {
+    fn from_c(v: u32) -> Option<Self> {
+        Some(match v {
+            0 => Self::Bgrx,
+            1 => Self::Bgra,
+            2 => Self::Rgbx,
+            3 => Self::Rgba,
+            _ => return None,
+        })
+    }
+
+    /// ffmpeg's name for it.
+    pub fn ffmpeg(self) -> &'static str {
+        match self {
+            Self::Bgrx => "bgr0",
+            Self::Bgra => "bgra",
+            Self::Rgbx => "rgb0",
+            Self::Rgba => "rgba",
+        }
+    }
+}
+
+/// Size and layout of the pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+}
+
+struct RawFrame {
+    layout: Layout,
+    /// Rows packed with no gaps.
+    data: Vec<u8>,
+}
+
+/// The pointer's picture (RGBA, straight alpha) and its tip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorShape {
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: i32,
+    pub hot_y: i32,
+    pub rgba: Vec<u8>,
+    /// Width and height of the screen picture the pointer is drawn on.
+    pub screen_width: u32,
+    pub screen_height: u32,
+}
+
+/// Where the pointer is (0–1 of the picture), and what it looks like.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CursorState {
+    pub x: f32,
+    pub y: f32,
+    pub visible: bool,
+    pub shape: Option<Arc<CursorShape>>,
+}
+
+#[repr(C)]
+struct Callbacks {
+    ud: *const c_void,
+    frame: extern "C" fn(*const c_void, *const u8, u32, u32, u32, u32),
+    cursor: extern "C" fn(*const c_void, i32, i32),
+    shape: extern "C" fn(*const c_void, *const u8, u32, u32, i32, i32),
+    size: extern "C" fn(*const c_void, u32, u32),
+    failed: extern "C" fn(*const c_void, *const c_char),
+}
+
+unsafe extern "C" {
+    fn hp_capture_start(fd: c_int, node_id: u32, fps: u32, cb: *const Callbacks) -> *mut c_void;
+    fn hp_capture_stop(c: *mut c_void);
+}
+
+#[derive(Default)]
+struct Slot {
+    /// The newest picture the writer hasn't taken yet.
+    frame: Option<RawFrame>,
+    /// A buffer to reuse for the next picture.
+    spare: Vec<u8>,
+    /// When the next picture may be taken, to keep to the frame rate.
+    next_due: Option<Instant>,
+    /// The first layout seen; the writer is set up for it.
+    first: Option<Layout>,
+    stopped: bool,
+}
+
+struct Shared {
+    slot: Mutex<Slot>,
+    ready: Condvar,
+    interval: Duration,
+    /// Picture size (width << 32 | height), for placing the pointer.
+    size: AtomicU64,
+    cursor: watch::Sender<CursorState>,
+    failed: Mutex<Option<String>>,
+}
+
+impl Shared {
+    fn fail(&self, why: impl Into<String>) {
+        let mut f = self.failed.lock().unwrap();
+        if f.is_none() {
+            let why = why.into();
+            tracing::info!("screen capture stopped: {why}");
+            *f = Some(why);
+        }
+        drop(f);
+        self.ready.notify_all();
+    }
+}
+
+extern "C" fn on_frame(ud: *const c_void, data: *const u8, w: u32, h: u32, stride: u32, format: u32) {
+    let sh = unsafe { &*(ud as *const Shared) };
+    let Some(format) = PixelFormat::from_c(format) else { return };
+    let mut slot = sh.slot.lock().unwrap();
+    // Keep to the frame rate: a picture is taken once its turn has come (2 ms
+    // early is fine, so a screen running at exactly the frame rate isn't halved).
+    let now = Instant::now();
+    if let Some(due) = slot.next_due
+        && now + Duration::from_millis(2) < due
+    {
+        return;
+    }
+    slot.next_due = Some(match slot.next_due {
+        Some(due) if now < due + sh.interval => due + sh.interval,
+        _ => now + sh.interval,
+    });
+    let row = w as usize * 4;
+    let mut buf = match slot.frame.take() {
+        Some(f) => f.data,
+        None => std::mem::take(&mut slot.spare),
+    };
+    buf.clear();
+    buf.reserve(row * h as usize);
+    for y in 0..h as usize {
+        let src = unsafe { std::slice::from_raw_parts(data.add(y * stride as usize), row) };
+        buf.extend_from_slice(src);
+    }
+    let layout = Layout { width: w, height: h, format };
+    slot.first.get_or_insert(layout);
+    slot.frame = Some(RawFrame { layout, data: buf });
+    drop(slot);
+    sh.ready.notify_all();
+}
+
+extern "C" fn on_cursor(ud: *const c_void, x: i32, y: i32) {
+    let sh = unsafe { &*(ud as *const Shared) };
+    let size = sh.size.load(Ordering::Relaxed);
+    let (w, h) = ((size >> 32) as f32, (size & 0xffff_ffff) as f32);
+    if w < 1.0 || h < 1.0 {
+        return;
+    }
+    let (x, y) = ((x as f32 / w).clamp(0.0, 1.0), (y as f32 / h).clamp(0.0, 1.0));
+    sh.cursor.send_if_modified(|c| {
+        let changed = c.x != x || c.y != y;
+        c.x = x;
+        c.y = y;
+        changed
+    });
+}
+
+extern "C" fn on_shape(ud: *const c_void, rgba: *const u8, w: u32, h: u32, hot_x: i32, hot_y: i32) {
+    let sh = unsafe { &*(ud as *const Shared) };
+    if rgba.is_null() || w == 0 || h == 0 {
+        sh.cursor.send_if_modified(|c| std::mem::replace(&mut c.visible, false));
+        return;
+    }
+    let size = sh.size.load(Ordering::Relaxed);
+    if size == 0 {
+        return;
+    }
+    let shape = CursorShape {
+        width: w,
+        height: h,
+        hot_x,
+        hot_y,
+        rgba: unsafe { std::slice::from_raw_parts(rgba, w as usize * h as usize * 4) }.to_vec(),
+        screen_width: (size >> 32) as u32,
+        screen_height: (size & 0xffff_ffff) as u32,
+    };
+    sh.cursor.send_if_modified(|c| {
+        let same = c.visible && c.shape.as_deref() == Some(&shape);
+        if !same {
+            c.visible = true;
+            c.shape = Some(Arc::new(shape));
+        }
+        !same
+    });
+}
+
+extern "C" fn on_size(ud: *const c_void, w: u32, h: u32) {
+    let sh = unsafe { &*(ud as *const Shared) };
+    sh.size.store(((w as u64) << 32) | h as u64, Ordering::Relaxed);
+}
+
+extern "C" fn on_failed(ud: *const c_void, why: *const c_char) {
+    let sh = unsafe { &*(ud as *const Shared) };
+    let why = if why.is_null() {
+        "the screen stream stopped".to_string()
+    } else {
+        unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned()
+    };
+    sh.fail(why);
+}
+
+/// A running capture. Dropping it stops it.
+pub struct Capture {
+    handle: *mut c_void,
+    shared: Arc<Shared>,
+    _callbacks: Box<Callbacks>,
+}
+
+// The handle is only used to stop the capture, which PipeWire allows from any thread.
+unsafe impl Send for Capture {}
+unsafe impl Sync for Capture {}
+
+impl Capture {
+    /// Starts reading `node_id` over the portal's PipeWire connection `fd`.
+    pub fn start(fd: &OwnedFd, node_id: u32, fps: u32) -> Result<Self> {
+        let (cursor, _) = watch::channel(CursorState::default());
+        let shared = Arc::new(Shared {
+            slot: Mutex::new(Slot::default()),
+            ready: Condvar::new(),
+            interval: Duration::from_secs_f64(1.0 / fps.max(1) as f64),
+            size: AtomicU64::new(0),
+            cursor,
+            failed: Mutex::new(None),
+        });
+        let callbacks = Box::new(Callbacks {
+            ud: Arc::as_ptr(&shared) as *const c_void,
+            frame: on_frame,
+            cursor: on_cursor,
+            shape: on_shape,
+            size: on_size,
+            failed: on_failed,
+        });
+        let handle = unsafe { hp_capture_start(fd.as_raw_fd(), node_id, fps, &*callbacks) };
+        anyhow::ensure!(!handle.is_null(), "couldn't connect to the shared screen (PipeWire)");
+        Ok(Self { handle, shared, _callbacks: callbacks })
+    }
+
+    /// Why it stopped, once it has.
+    pub fn failed(&self) -> Option<String> {
+        self.shared.failed.lock().unwrap().clone()
+    }
+
+    /// The pointer as it changes.
+    pub fn cursor(&self) -> watch::Receiver<CursorState> {
+        self.shared.cursor.subscribe()
+    }
+
+    /// Waits for the first picture and returns its layout.
+    pub async fn first_layout(&self, timeout: Duration) -> Result<Layout> {
+        let until = Instant::now() + timeout;
+        loop {
+            if let Some(l) = self.shared.slot.lock().unwrap().first {
+                return Ok(l);
+            }
+            if let Some(why) = self.failed() {
+                anyhow::bail!(why);
+            }
+            anyhow::ensure!(Instant::now() < until, "the shared screen sent no picture");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Writes each new picture to `out` (the compressor's input) on a thread of
+    /// its own, repeating the last one every second while the screen is still.
+    /// Stops when the capture stops, the picture size changes, or `out` closes.
+    pub fn spawn_writer(&self, mut out: std::fs::File, layout: Layout) -> Result<std::thread::JoinHandle<()>> {
+        let sh = self.shared.clone();
+        std::thread::Builder::new()
+            .name("homeport-frames".into())
+            .spawn(move || {
+                let mut last: Option<RawFrame> = None;
+                loop {
+                    let mut slot = sh.slot.lock().unwrap();
+                    loop {
+                        if slot.stopped || sh.failed.lock().unwrap().is_some() {
+                            return;
+                        }
+                        if slot.frame.is_some() {
+                            break;
+                        }
+                        let (s, t) = sh.ready.wait_timeout(slot, Duration::from_secs(1)).unwrap();
+                        slot = s;
+                        if t.timed_out() && last.is_some() && slot.frame.is_none() {
+                            break;
+                        }
+                    }
+                    if let Some(f) = slot.frame.take() {
+                        if f.layout != layout {
+                            drop(slot);
+                            sh.fail("the screen's size changed");
+                            return;
+                        }
+                        if let Some(old) = last.replace(f) {
+                            slot.spare = old.data;
+                        }
+                    }
+                    drop(slot);
+                    let Some(f) = last.as_ref() else { continue };
+                    if let Err(e) = out.write_all(&f.data) {
+                        sh.fail(format!("the video compressor stopped taking pictures: {e}"));
+                        return;
+                    }
+                }
+            })
+            .context("couldn't start the picture writer")
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        unsafe { hp_capture_stop(self.handle) };
+        self.shared.slot.lock().unwrap().stopped = true;
+        self.shared.ready.notify_all();
+    }
+}

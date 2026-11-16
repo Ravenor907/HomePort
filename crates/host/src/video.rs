@@ -1,19 +1,20 @@
 //! Screen video: PipeWire frames → hardware compression → H.264/HEVC frames.
 //!
-//! Two helper programs that ship with SteamOS do the heavy lifting:
-//! `gst-launch-1.0` reads the shared screen from PipeWire and converts it to
-//! NV12, and `ffmpeg` compresses it on the best chip that works (Radeon, then
-//! Intel, then the CPU). Homeport reads the compressed stream and cuts it into
-//! frames.
+//! Homeport reads the shared screen from PipeWire itself (`capture`), with the
+//! mouse pointer kept apart when the phone draws it, and hands the pictures to
+//! `ffmpeg`, which scales and compresses them on the best chip that works
+//! (Radeon, then Intel, then the CPU). Homeport reads the compressed stream and
+//! cuts it into frames.
 
 use anyhow::{Context, Result};
 use homeport_proto::Codec;
-use std::os::fd::{AsRawFd, OwnedFd};
+use crate::capture::{Capture, CursorState};
+use std::os::fd::OwnedFd;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoder {
@@ -46,13 +47,24 @@ impl Encoder {
         }
     }
 
-    /// ffmpeg arguments for the compressor, tuned for low delay.
-    fn output_args(&self, bitrate_kbps: u32) -> Vec<String> {
-        let b = format!("{bitrate_kbps}k");
-        let mut a: Vec<String> = vec![];
+    /// ffmpeg filter that turns `input` pictures (an ffmpeg pixel format) into
+    /// `w`×`h` pictures the compressor takes. Radeon and Intel scale and convert
+    /// on the graphics chip.
+    fn filter(&self, input: &str, w: u32, h: u32) -> String {
         match &self.kind {
             EncoderKind::Vaapi { .. } => {
-                a.extend(["-vf", "format=nv12,hwupload"].map(String::from));
+                format!("format={input},hwupload,scale_vaapi=w={w}:h={h}:format=nv12:out_range=limited")
+            }
+            EncoderKind::X264 => format!("scale={w}:{h}:flags=bilinear,format=nv12"),
+        }
+    }
+
+    /// ffmpeg arguments for the compressor, tuned for low delay.
+    fn output_args(&self, bitrate_kbps: u32, filter: &str) -> Vec<String> {
+        let b = format!("{bitrate_kbps}k");
+        let mut a: Vec<String> = vec!["-vf".into(), filter.into()];
+        match &self.kind {
+            EncoderKind::Vaapi { .. } => {
                 a.extend(["-c:v", self.ffmpeg_codec()].map(String::from));
                 a.extend(["-bf", "0", "-async_depth", "1", "-rc_mode", "VBR"].map(String::from));
             }
@@ -142,7 +154,7 @@ async fn probe_one(enc: &Encoder) -> Result<()> {
     cmd.args(["-hide_banner", "-loglevel", "error"]);
     cmd.args(enc.input_args());
     cmd.args(["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-t", "1"]);
-    let mut out = enc.output_args(4000);
+    let mut out = enc.output_args(4000, &enc.filter("bgr0", 1280, 720));
     out.truncate(out.len() - 1);
     out.push("-".into());
     cmd.args(out);
@@ -183,9 +195,12 @@ pub struct Frame {
 }
 
 pub struct Pipeline {
-    capture: Child,
+    capture: Option<Capture>,
+    writer: Option<std::thread::JoinHandle<()>>,
     encode: Child,
     reader: tokio::task::JoinHandle<()>,
+    /// The mouse pointer, apart from the picture (only from the shared screen).
+    pub cursor: Option<watch::Receiver<CursorState>>,
 }
 
 /// Where frames come from.
@@ -214,59 +229,42 @@ pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 }
 
 impl Pipeline {
-    pub fn start(cfg: &PipelineConfig<'_>, out: mpsc::Sender<Frame>) -> Result<Self> {
-        let caps = format!("video/x-raw,format=NV12,width={},height={}", cfg.width, cfg.height);
-        let mut capture = Command::new("gst-launch-1.0");
-        capture.arg("-q");
-        let mut restore_flags = None;
-        match &cfg.source {
-            Source::PipeWire { fd, node_id } => {
-                // Let the capture helper inherit the PipeWire connection.
-                let flags = rustix::io::fcntl_getfd(fd)?;
-                rustix::io::fcntl_setfd(fd, flags - rustix::io::FdFlags::CLOEXEC)?;
-                restore_flags = Some((*fd, flags));
-                capture.args([
-                    "pipewiresrc".to_string(),
-                    format!("fd={}", fd.as_raw_fd()),
-                    format!("path={node_id}"),
-                    "do-timestamp=true".into(),
-                    "keepalive-time=1000".into(),
-                    "always-copy=true".into(),
-                ]);
-            }
-            Source::TestPattern => {
-                capture.args(["videotestsrc", "is-live=true", "pattern=ball", "background-color=0xff2f6fed"]);
-            }
-        }
-        capture
-            .args(["!", "videorate", "drop-only=true", &format!("max-rate={}", cfg.fps)])
-            .args(["!", "videoconvert", "n-threads=4"])
-            .args(["!", "videoscale", "n-threads=4"])
-            .args(["!", caps.as_str()])
-            .args(["!", "fdsink", "fd=1", "sync=false"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true);
-        let spawned = capture.spawn();
-        if let Some((fd, flags)) = restore_flags {
-            rustix::io::fcntl_setfd(fd, flags)?;
-        }
-        let mut capture = spawned.context("couldn't start gst-launch-1.0 (screen capture)")?;
-        let raw: Stdio = capture.stdout.take().context("no capture output")?.try_into()?;
-
+    pub async fn start(cfg: &PipelineConfig<'_>, out: mpsc::Sender<Frame>) -> Result<Self> {
         let mut encode = Command::new("ffmpeg");
         encode.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
         encode.args(cfg.encoder.input_args());
-        encode.args(["-use_wallclock_as_timestamps", "1", "-f", "rawvideo", "-pix_fmt", "nv12"]);
-        encode.args(["-s".into(), format!("{}x{}", cfg.width, cfg.height)]);
-        encode.args(["-r".into(), cfg.fps.to_string(), "-i".into(), "pipe:0".into()]);
-        encode.args(cfg.encoder.output_args(cfg.bitrate_kbps));
+        let mut capture = None;
+        let filter = match &cfg.source {
+            Source::PipeWire { fd, node_id } => {
+                let c = Capture::start(fd, *node_id, cfg.fps)?;
+                let l = c.first_layout(Duration::from_secs(10)).await?;
+                encode.args(["-use_wallclock_as_timestamps", "1", "-f", "rawvideo", "-pix_fmt", l.format.ffmpeg()]);
+                encode.args(["-s".into(), format!("{}x{}", l.width, l.height)]);
+                encode.args(["-r".into(), cfg.fps.to_string(), "-i".into(), "pipe:0".into()]);
+                capture = Some((c, l));
+                cfg.encoder.filter(l.format.ffmpeg(), cfg.width, cfg.height)
+            }
+            Source::TestPattern => {
+                encode.args(["-re", "-f", "lavfi", "-i"]);
+                encode.arg(format!("testsrc2=size={}x{}:rate={}", cfg.width, cfg.height, cfg.fps));
+                cfg.encoder.filter("bgr0", cfg.width, cfg.height)
+            }
+        };
+        encode.args(cfg.encoder.output_args(cfg.bitrate_kbps, &filter));
         for (k, v) in cfg.encoder.env() {
             encode.env(k, v);
         }
-        encode.stdin(raw).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+        let stdin = if capture.is_some() { Stdio::piped() } else { Stdio::null() };
+        encode.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         let mut encode = encode.spawn().context("couldn't start ffmpeg (video compression)")?;
+        let mut writer = None;
+        let mut cursor = None;
+        if let Some((c, layout)) = &capture {
+            let stdin = encode.stdin.take().context("no encoder input")?;
+            let file = std::fs::File::from(stdin.into_owned_fd()?);
+            writer = Some(c.spawn_writer(file, *layout)?);
+            cursor = Some(c.cursor());
+        }
         let stdout = encode.stdout.take().context("no encoder output")?;
         let codec = cfg.encoder.codec;
         let reader = tokio::spawn(async move {
@@ -274,19 +272,23 @@ impl Pipeline {
                 tracing::warn!("video reader stopped: {e:#}");
             }
         });
-        Ok(Self { capture, encode, reader })
+        Ok(Self { capture: capture.map(|(c, _)| c), writer, encode, reader, cursor })
     }
 
-    /// True while both helpers are still running.
+    /// True while the capture and the compressor are still running.
     pub fn is_running(&mut self) -> bool {
-        matches!(self.capture.try_wait(), Ok(None)) && matches!(self.encode.try_wait(), Ok(None))
+        matches!(self.encode.try_wait(), Ok(None))
+            && self.capture.as_ref().is_none_or(|c| c.failed().is_none())
+            && self.writer.as_ref().is_none_or(|w| !w.is_finished())
     }
 
     pub async fn stop(mut self) {
-        let _ = self.capture.start_kill();
+        drop(self.capture.take());
         let _ = self.encode.start_kill();
-        let _ = self.capture.wait().await;
         let _ = self.encode.wait().await;
+        if let Some(w) = self.writer.take() {
+            let _ = tokio::task::spawn_blocking(move || w.join()).await;
+        }
         self.reader.abort();
     }
 }
@@ -481,7 +483,7 @@ mod tests {
         let working = vec![hw_hevc.clone(), hw.clone(), x264.clone()];
         assert_eq!(choose(&working, &[Codec::H264]).unwrap(), hw);
         assert_eq!(choose(&working, &[Codec::Hevc, Codec::H264]).unwrap(), hw_hevc);
-        assert_eq!(choose(&[x264.clone()], &[Codec::Hevc, Codec::H264]).unwrap(), x264);
+        assert_eq!(choose(std::slice::from_ref(&x264), &[Codec::Hevc, Codec::H264]).unwrap(), x264);
         assert!(choose(&[x264], &[Codec::Hevc]).is_none());
     }
 }

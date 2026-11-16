@@ -1,6 +1,7 @@
 //! Homeport for the PC: lets a paired phone see and control this SteamOS PC.
 
 mod autostart;
+mod capture;
 mod clipboard;
 mod config;
 mod control;
@@ -137,13 +138,6 @@ async fn doctor(paths: &Paths) -> Result<()> {
             .map(|o| o.status.success())
             .unwrap_or(false)
     };
-    println!("{} gst-launch-1.0 (screen capture)", ok(have("gst-launch-1.0")));
-    let pw = std::process::Command::new("gst-inspect-1.0")
-        .arg("pipewiresrc")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    println!("{} GStreamer PipeWire plugin", ok(pw));
     println!("{} ffmpeg (video compression)", ok(have("ffmpeg")));
     println!("{} notify-send (PC notifications)", ok(have("notify-send")));
     println!("\nVideo encoders:");
@@ -182,7 +176,8 @@ async fn selftest() -> Result<()> {
                 encoder: enc,
             },
             tx,
-        )?;
+        )
+        .await?;
         let start = Instant::now();
         let (mut frames, mut keys, mut bytes, mut first) = (0u32, 0u32, 0usize, None);
         while start.elapsed() < Duration::from_secs(3) {

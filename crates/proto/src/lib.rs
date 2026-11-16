@@ -101,6 +101,11 @@ pub enum ClientMsg {
         max_height: u32,
         bitrate_kbps: u32,
         fps: u32,
+        /// The phone draws the mouse pointer itself from [`HostMsg::Cursor`] and
+        /// [`HostMsg::CursorShape`], so the PC leaves it out of the picture.
+        /// Added in 0.4: older phones don't send it (see [`decode_client_msg`]),
+        /// and older PCs ignore it.
+        draws_cursor: bool,
     },
     Input(InputEvent),
     /// Ask for a new picture setting (quality slider).
@@ -124,6 +129,40 @@ pub enum HostMsg {
     /// Something the user should see (plain words).
     Notice { text: String },
     Bye { reason: String },
+    /// Where the mouse pointer's tip is, as a fraction of the picture (0–1).
+    /// Sent only to phones that draw the pointer, whenever it moves.
+    Cursor { x: f32, y: f32, visible: bool },
+    /// What the mouse pointer looks like: `width`×`height` RGBA pixels (not
+    /// premultiplied), tip at (`hot_x`, `hot_y`). The pointer is drawn at
+    /// `width / screen_width` of the picture's width.
+    CursorShape {
+        width: u16,
+        height: u16,
+        hot_x: u16,
+        hot_y: u16,
+        screen_width: u32,
+        screen_height: u32,
+        rgba: Vec<u8>,
+    },
+}
+
+/// The hello from phones before 0.4, which had no `draws_cursor`.
+#[derive(Deserialize)]
+enum OldClientMsg {
+    Hello { device_name: String, codecs: Vec<Codec>, max_width: u32, max_height: u32, bitrate_kbps: u32, fps: u32 },
+}
+
+/// Decodes a message from the phone, including the shorter hello of phones before 0.4.
+pub fn decode_client_msg(buf: &[u8]) -> anyhow::Result<ClientMsg> {
+    match postcard::from_bytes(buf) {
+        Ok(m) => Ok(m),
+        Err(e) => match postcard::from_bytes::<OldClientMsg>(buf) {
+            Ok(OldClientMsg::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps }) => {
+                Ok(ClientMsg::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor: false })
+            }
+            Err(_) => Err(e.into()),
+        },
+    }
 }
 
 // ------------------------------------------------------------------ files --
@@ -300,6 +339,22 @@ where
     R: AsyncRead + Unpin,
     T: for<'de> Deserialize<'de>,
 {
+    match read_raw(r).await? {
+        Some(buf) => Ok(Some(postcard::from_bytes(&buf)?)),
+        None => Ok(None),
+    }
+}
+
+/// Reads one message from the phone (see [`decode_client_msg`]).
+pub async fn read_client_msg<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<Option<ClientMsg>> {
+    match read_raw(r).await? {
+        Some(buf) => Ok(Some(decode_client_msg(&buf)?)),
+        None => Ok(None),
+    }
+}
+
+/// Reads one message's bytes.
+async fn read_raw<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len).await {
         Ok(_) => {}
@@ -310,7 +365,7 @@ where
     anyhow::ensure!(len <= MAX_CONTROL_MSG, "message too large ({len} bytes)");
     let mut buf = vec![0u8; len as usize];
     r.read_exact(&mut buf).await?;
-    Ok(Some(postcard::from_bytes(&buf)?))
+    Ok(Some(buf))
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(
@@ -428,6 +483,45 @@ mod tests {
     async fn short_file_is_an_error() {
         let mut out = Vec::new();
         assert!(copy_exact(&mut &b"ab"[..], &mut out, 5, |_| {}).await.is_err());
+    }
+
+    #[test]
+    fn old_and_new_hellos() {
+        #[derive(Serialize)]
+        enum Old {
+            Hello { device_name: String, codecs: Vec<Codec>, max_width: u32, max_height: u32, bitrate_kbps: u32, fps: u32 },
+        }
+        let old = postcard::to_stdvec(&Old::Hello {
+            device_name: "p".into(),
+            codecs: vec![Codec::Hevc],
+            max_width: 1,
+            max_height: 2,
+            bitrate_kbps: 3,
+            fps: 4,
+        })
+        .unwrap();
+        let ClientMsg::Hello { draws_cursor, fps, .. } = decode_client_msg(&old).unwrap() else { panic!() };
+        assert!(!draws_cursor);
+        assert_eq!(fps, 4);
+        let new = ClientMsg::Hello {
+            device_name: "p".into(),
+            codecs: vec![Codec::H264],
+            max_width: 1,
+            max_height: 2,
+            bitrate_kbps: 3,
+            fps: 4,
+            draws_cursor: true,
+        };
+        let bytes = postcard::to_stdvec(&new).unwrap();
+        assert_eq!(decode_client_msg(&bytes).unwrap(), new);
+        // A PC before 0.4 reads the new hello as the old one (the extra byte is ignored).
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        enum OldReader {
+            Hello { device_name: String, codecs: Vec<Codec>, max_width: u32, max_height: u32, bitrate_kbps: u32, fps: u32 },
+        }
+        let OldReader::Hello { fps, .. } = postcard::from_bytes::<OldReader>(&bytes).unwrap();
+        assert_eq!(fps, 4);
     }
 
     #[tokio::test]

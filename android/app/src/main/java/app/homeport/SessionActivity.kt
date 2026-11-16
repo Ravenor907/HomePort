@@ -2,11 +2,11 @@ package app.homeport
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.graphics.Bitmap
 import android.graphics.Color as AColor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -62,6 +62,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private lateinit var store: Store
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
+    private lateinit var pointer: PointerView
     private lateinit var keyInput: KeyInput
     private lateinit var gestures: Gestures
     private lateinit var overlayView: ComposeView
@@ -135,6 +136,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         root = FrameLayout(this).apply { setBackgroundColor(AColor.BLACK) }
         video = SurfaceView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        pointer = PointerView(this)
+        root.addView(pointer, FrameLayout.LayoutParams(-1, -1))
         keyInput = KeyInput(this, this)
         root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
         root.setOnTouchListener { _, e -> gestures.onTouch(e) }
@@ -196,6 +199,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun connect() {
         val id = intent.getStringExtra("id") ?: return finish()
         val my = ++attempt
+        // A new connection may be to a PC that draws its own pointer.
+        pointer.clear()
+        pcCursorKnown = false
         phase = Phase.Connecting
         message = "Connecting to $pcName…"
         updateLayers()
@@ -229,6 +235,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
                     is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
                     is Event.TransferDone -> runOnUiThread { transferDone(ev) }
+                    is Event.Cursor -> runOnUiThread { if (attempt == my) pcCursor(ev) }
+                    is Event.CursorShape -> {
+                        val b = Bitmap.createBitmap(ev.argb, ev.width, ev.height, Bitmap.Config.ARGB_8888)
+                        runOnUiThread {
+                            if (attempt != my) { b.recycle(); return@runOnUiThread }
+                            pointerScreenW = ev.screenWidth
+                            pointer.setShape(b, ev.hotX, ev.hotY)
+                            placePointer()
+                        }
+                    }
                     is Event.Closed -> {
                         runOnUiThread { if (attempt == my) end(ev.reason) }
                         break
@@ -244,6 +260,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         session = 0
         if (s != 0L) thread { Core.disconnect(s) }
         phase = Phase.Ended
+        placePointer()
         message = reason
         keyInput.hide()
         updateLayers()
@@ -346,6 +363,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
         video.pivotX = 0f; video.pivotY = 0f
         updateSpeed(vw)
+        // The video's new size is only known after layout.
+        root.post { if (following) applyCamera() else placePointer() }
     }
 
     /** Sliding across the picture moves the cursor across the PC screen, times the speed setting. */
@@ -358,12 +377,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (!touchMode && video.width > 0) {
             if (newZoom <= 1.01f) { resetZoom(); return }
             if (!following) {
-                // Zooming in starts here: the phone doesn't know where the PC's cursor is,
-                // so it puts the cursor on the spot between the fingers and tracks it from now on.
-                cursorX = ((focusX - video.left - video.translationX) / (zoom * video.width)).coerceIn(0f, 1f)
-                cursorY = ((focusY - video.top - video.translationY) / (zoom * video.height)).coerceIn(0f, 1f)
-                camX = cursorX; camY = cursorY
-                trail.clear()
+                // Zooming in starts at the PC's pointer when the PC tells the phone where it is.
+                // An older PC doesn't, so the pointer goes to the spot between the fingers.
+                if (pcCursorKnown) {
+                    cursorX = pcX; cursorY = pcY
+                } else {
+                    cursorX = ((focusX - video.left - video.translationX) / (zoom * video.width)).coerceIn(0f, 1f)
+                    cursorY = ((focusY - video.top - video.translationY) / (zoom * video.height)).coerceIn(0f, 1f)
+                }
                 following = true
             }
             zoom = newZoom
@@ -381,93 +402,76 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         zoom = newZoom
         video.scaleX = zoom; video.scaleY = zoom
         video.translationX = tx; video.translationY = ty
+        placePointer()
     }
 
     /**
      * Trackpad mode while zoomed in: the phone tracks the cursor itself (0–1 across the PC
      * screen), sends its exact position, and keeps it in the middle of the phone screen by
-     * moving the picture. Near the edges of the PC screen the picture stops and the cursor
-     * moves instead.
+     * moving the picture in the same frame as the finger. Near the edges of the PC screen the
+     * picture stops and the cursor moves instead. A PC from 0.4 on leaves its pointer out of
+     * the video, so the phone draws it, right where it is now, and nothing lags behind.
      */
     private var following = false
     private var cursorX = 0.5f
     private var cursorY = 0.5f
+    /** When the finger last moved the cursor (uptime ms). */
+    private var lastLocalMove = 0L
+
+    /** Where the PC says its pointer is (only PCs from 0.4 on say). */
+    private var pcCursorKnown = false
+    private var pcX = 0.5f
+    private var pcY = 0.5f
+    private var pcVisible = true
+    /** The PC screen's width in pointer pixels, to size the pointer against the picture. */
+    private var pointerScreenW = 0
 
     private fun moveCursor(dx: Float, dy: Float) {
         cursorX = (cursorX + dx).coerceIn(0f, 1f)
         cursorY = (cursorY + dy).coerceIn(0f, 1f)
+        lastLocalMove = android.os.SystemClock.uptimeMillis()
         if (session != 0L) Core.pointerTo(session, cursorX, cursorY)
-        trail.addLast(Spot(System.nanoTime(), cursorX, cursorY))
-        startCamera()
+        applyCamera()
     }
 
-    /*
-     * The camera: where the picture is centred. The cursor is drawn into the video, which
-     * reaches the phone a little after the move was sent. If the picture moved at once, the
-     * cursor would trail behind and catch up on every frame, which looks jumpy. So the camera
-     * follows the cursor's path delayed by about the video's delay, and glides between
-     * screen refreshes; the cursor in the picture then stays still in the middle.
-     */
-    private class Spot(val t: Long, val x: Float, val y: Float)
-    private val trail = ArrayDeque<Spot>()
-    private var camX = 0.5f
-    private var camY = 0.5f
-    private var camTime = 0L
-    private var cameraRunning = false
-
-    /** How far behind the cursor the picture runs: the video's delay, estimated from the ping. */
-    private fun videoDelayNs(): Long {
-        val ms = ((rtt ?: 40) / 2 + 35).coerceIn(30, 250)
-        return ms * 1_000_000L
-    }
-
-    private val cameraFrame = object : Choreographer.FrameCallback {
-        override fun doFrame(now: Long) {
-            if (!following) { cameraRunning = false; return }
-            val at = now - videoDelayNs()
-            // Where the cursor was at `at`, between the two recorded positions around it.
-            while (trail.size >= 2 && trail[1].t <= at) trail.removeFirst()
-            var tx = camX; var ty = camY
-            if (trail.isNotEmpty()) {
-                val a = trail[0]
-                if (trail.size >= 2 && at > a.t) {
-                    val b = trail[1]
-                    val f = ((at - a.t).toFloat() / (b.t - a.t).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    tx = a.x + (b.x - a.x) * f; ty = a.y + (b.y - a.y) * f
-                } else if (at >= a.t) { tx = a.x; ty = a.y }
-            }
-            // A light glide on top smooths the uneven timing of touches and video frames.
-            val dt = if (camTime == 0L) 0.016f else ((now - camTime) / 1e9f).coerceIn(0f, 0.1f)
-            camTime = now
-            val k = 1f - kotlin.math.exp(-dt / 0.03f)
-            camX += (tx - camX) * k; camY += (ty - camY) * k
+    private fun pcCursor(c: Event.Cursor) {
+        pcCursorKnown = true
+        pcX = c.x.coerceIn(0f, 1f); pcY = c.y.coerceIn(0f, 1f); pcVisible = c.visible
+        // The PC's word only counts once the finger has rested, so it never fights the finger
+        // (its reports run a little behind). Then a mouse moved at the PC moves the view too.
+        if (following && android.os.SystemClock.uptimeMillis() - lastLocalMove > 300) {
+            cursorX = pcX; cursorY = pcY
             applyCamera()
-            val settled = trail.size <= 1 && kotlin.math.abs(camX - cursorX) < 1e-5f && kotlin.math.abs(camY - cursorY) < 1e-5f
-            if (settled) { camX = cursorX; camY = cursorY; applyCamera(); cameraRunning = false; camTime = 0L }
-            else Choreographer.getInstance().postFrameCallback(this)
-        }
+        } else placePointer()
     }
 
-    private fun startCamera() {
-        if (cameraRunning) return
-        cameraRunning = true; camTime = 0L
-        Choreographer.getInstance().postFrameCallback(cameraFrame)
-    }
-
+    /** Centres the picture on the cursor. */
     private fun applyCamera() {
-        val tx = root.width / 2f - video.left - zoom * camX * video.width
-        val ty = root.height / 2f - video.top - zoom * camY * video.height
+        val tx = root.width / 2f - video.left - zoom * cursorX * video.width
+        val ty = root.height / 2f - video.top - zoom * cursorY * video.height
         video.scaleX = zoom; video.scaleY = zoom
         video.translationX = tx.coerceIn(video.width * (1 - zoom), 0f)
         video.translationY = ty.coerceIn(video.height * (1 - zoom), 0f)
+        placePointer()
+    }
+
+    /** Draws the PC's pointer where it is in the picture as it is shown now. */
+    private fun placePointer() {
+        if (!pointer.hasShape || video.width == 0 || pointerScreenW <= 0) return
+        val x = if (following) cursorX else pcX
+        val y = if (following) cursorY else pcY
+        val sx = video.left + video.translationX + zoom * x * video.width
+        val sy = video.top + video.translationY + zoom * y * video.height
+        val scale = zoom * video.width / pointerScreenW.toFloat()
+        pointer.place(sx, sy, scale, pcVisible && (pcCursorKnown || following) && phase == Phase.Live)
     }
 
     private fun resetZoom() {
         following = false
-        trail.clear()
         zoom = 1f
         video.scaleX = 1f; video.scaleY = 1f
         video.translationX = 0f; video.translationY = 0f
+        placePointer()
     }
 
     override fun isZoomed() = zoom > 1.01f
@@ -485,6 +489,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val x = (viewX - video.left - video.translationX) / (zoom * video.width)
         val y = (viewY - video.top - video.translationY) / (zoom * video.height)
         Core.pointerTo(session, x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+        // Show the pointer there at once; the PC's own report follows.
+        if (pcCursorKnown) { pcX = x.coerceIn(0f, 1f); pcY = y.coerceIn(0f, 1f); placePointer() }
     }
 
     override fun button(code: Int, pressed: Boolean) {
@@ -587,6 +593,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         touchMode = !touchMode
                         gestures.touchMode = touchMode
                         following = false
+                        placePointer()
                         store.touchMode = touchMode
                         poke()
                     }

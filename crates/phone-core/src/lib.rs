@@ -64,6 +64,22 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.extend_from_slice(name.as_bytes());
             b.extend_from_slice(detail.as_bytes());
         }
+        Event::Cursor { x, y, visible } => {
+            b.push(10);
+            b.extend_from_slice(&x.to_le_bytes());
+            b.extend_from_slice(&y.to_le_bytes());
+            b.push(*visible as u8);
+        }
+        Event::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba } => {
+            b.reserve(17 + rgba.len());
+            b.push(11);
+            for v in [width, height, hot_x, hot_y] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.extend_from_slice(&screen_width.to_le_bytes());
+            b.extend_from_slice(&screen_height.to_le_bytes());
+            b.extend_from_slice(rgba);
+        }
     }
     b
 }
@@ -96,5 +112,23 @@ mod tests {
             detail: "x".into(),
         });
         assert_eq!(d, vec![9, 3, 0, 0, 0, 0, 1, 2, 0, 0, 0, b'a', b'b', b'x']);
+        let c = encode_event(&Event::Cursor { x: 0.5, y: 1.0, visible: true });
+        assert_eq!(c[0], 10);
+        assert_eq!(f32::from_le_bytes(c[1..5].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(c[5..9].try_into().unwrap()), 1.0);
+        assert_eq!(c[9..], [1]);
+        let s = encode_event(&Event::CursorShape {
+            width: 1,
+            height: 2,
+            hot_x: 3,
+            hot_y: 4,
+            screen_width: 2560,
+            screen_height: 1440,
+            rgba: vec![7; 8],
+        });
+        assert_eq!(s[..9], [11, 1, 0, 2, 0, 3, 0, 4, 0]);
+        assert_eq!(u32::from_le_bytes(s[9..13].try_into().unwrap()), 2560);
+        assert_eq!(u32::from_le_bytes(s[13..17].try_into().unwrap()), 1440);
+        assert_eq!(s[17..], [7; 8]);
     }
 }

@@ -28,10 +28,14 @@ pub struct ScreenSession {
     pub height: u32,
     /// PipeWire connection that carries the screen frames.
     pub pipewire_fd: Option<OwnedFd>,
+    /// The pointer travels apart from the picture (the phone draws it).
+    pub cursor_apart: bool,
 }
 
 impl ScreenSession {
-    pub async fn start(paths: &Paths) -> Result<Self> {
+    /// `cursor_apart`: leave the mouse pointer out of the picture and send it
+    /// separately, if KDE can.
+    pub async fn start(paths: &Paths, cursor_apart: bool) -> Result<Self> {
         let rd = RemoteDesktop::new()
             .await
             .context("KDE's remote desktop service isn't available")?;
@@ -51,10 +55,12 @@ impl ScreenSession {
         .await
         .context("couldn't ask for keyboard and mouse access")?;
 
+        let cursor_apart =
+            cursor_apart && sc.available_cursor_modes().await.is_ok_and(|m| m.contains(CursorMode::METADATA));
         sc.select_sources(
             &session,
             SelectSourcesOptions::default()
-                .set_cursor_mode(CursorMode::EMBEDDED)
+                .set_cursor_mode(if cursor_apart { CursorMode::METADATA } else { CursorMode::EMBEDDED })
                 .set_sources(SourceType::MONITOR)
                 .set_multiple(false),
         )
@@ -100,6 +106,7 @@ impl ScreenSession {
             width: w.max(1) as u32,
             height: h.max(1) as u32,
             pipewire_fd: Some(fd),
+            cursor_apart,
         })
     }
 

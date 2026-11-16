@@ -31,6 +31,8 @@ pub struct ConnectOptions {
     pub codecs: Vec<Codec>,
     /// Where files from the PC are stored until the app moves them to Downloads.
     pub cache_dir: PathBuf,
+    /// Draw the PC's pointer on the phone (the PC then leaves it out of the picture).
+    pub draws_cursor: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +51,31 @@ pub enum Event {
     /// stored, or the name the PC saved an outgoing one under; otherwise the reason.
     TransferDone { id: u32, incoming: bool, name: String, ok: bool, detail: String },
     Closed(String),
+    /// Where the PC's pointer tip is (0–1 across the picture). Only the latest
+    /// one waits for the app, so a busy app never falls behind on these.
+    Cursor { x: f32, y: f32, visible: bool },
+    /// What the PC's pointer looks like (see [`HostMsg::CursorShape`]).
+    CursorShape { width: u16, height: u16, hot_x: u16, hot_y: u16, screen_width: u32, screen_height: u32, rgba: Vec<u8> },
+}
+
+/// The newest pointer position, waiting for the app.
+#[derive(Default)]
+struct LatestCursor {
+    slot: Mutex<Option<Event>>,
+    ready: tokio::sync::Notify,
+}
+
+impl LatestCursor {
+    fn put(&self, ev: Event) {
+        if let Ok(mut s) = self.slot.lock() {
+            *s = Some(ev);
+        }
+        self.ready.notify_one();
+    }
+
+    fn take(&self) -> Option<Event> {
+        self.slot.lock().ok()?.take()
+    }
 }
 
 pub fn generate_key() -> [u8; 32] {
@@ -128,6 +155,7 @@ impl Client {
                 max_height: opts.max_height,
                 bitrate_kbps: opts.bitrate_kbps,
                 fps: opts.fps,
+                draws_cursor: opts.draws_cursor,
             },
         ))?;
 
@@ -150,6 +178,8 @@ impl Client {
 
         // Reader: messages from the PC.
         let tx = ev_tx.clone();
+        let cursor = Arc::new(LatestCursor::default());
+        let latest = cursor.clone();
         let reader = self.rt.spawn(async move {
             let reason = loop {
                 match proto::read_msg::<_, HostMsg>(&mut ctl_recv).await {
@@ -166,6 +196,16 @@ impl Client {
                             HostMsg::Notice { text } => Event::Notice(text),
                             HostMsg::Clipboard { text } => Event::Clipboard(text),
                             HostMsg::Bye { reason } => break reason,
+                            HostMsg::Cursor { x, y, visible } => {
+                                latest.put(Event::Cursor { x, y, visible });
+                                continue;
+                            }
+                            HostMsg::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba } => {
+                                if rgba.len() != width as usize * height as usize * 4 {
+                                    continue;
+                                }
+                                Event::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba }
+                            }
                         };
                         if tx.send(ev).await.is_err() {
                             break String::new();
@@ -227,6 +267,7 @@ impl Client {
             handle: self.rt.handle().clone(),
             events: Mutex::new(ev_rx),
             ev_tx,
+            cursor,
             input: in_tx,
             conn,
             next_id,
@@ -250,6 +291,7 @@ impl Client {
             handle: self.rt.handle().clone(),
             events: Mutex::new(ev_rx),
             ev_tx,
+            cursor: Arc::new(LatestCursor::default()),
             input: in_tx,
             conn,
             next_id: Arc::new(AtomicU32::new(1)),
@@ -335,6 +377,7 @@ pub struct Session {
     handle: tokio::runtime::Handle,
     events: Mutex<mpsc::Receiver<Event>>,
     ev_tx: mpsc::Sender<Event>,
+    cursor: Arc<LatestCursor>,
     input: mpsc::UnboundedSender<ClientMsg>,
     conn: Connection,
     next_id: Arc<AtomicU32>,
@@ -347,7 +390,24 @@ impl Session {
     /// Waits up to `timeout` for the next event.
     pub fn next_event(&self, timeout: Duration) -> Option<Event> {
         let mut rx = self.events.lock().ok()?;
-        self.handle.block_on(async { tokio::time::timeout(timeout, rx.recv()).await.ok().flatten() })
+        let cursor = &self.cursor;
+        self.handle.block_on(async {
+            tokio::time::timeout(timeout, async {
+                loop {
+                    if let Some(ev) = cursor.take() {
+                        return Some(ev);
+                    }
+                    tokio::select! {
+                        biased;
+                        ev = rx.recv() => return ev,
+                        _ = cursor.ready.notified() => {}
+                    }
+                }
+            })
+            .await
+            .ok()
+            .flatten()
+        })
     }
 
     pub fn send(&self, msg: ClientMsg) {

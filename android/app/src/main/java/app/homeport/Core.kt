@@ -65,11 +65,32 @@ sealed class Event {
     data class Transfer(val id: Int, val incoming: Boolean, val name: String, val done: Long, val total: Long) : Event()
     /** When ok: an incoming file's temporary path, or the name the PC saved an outgoing one under. Else the reason. */
     data class TransferDone(val id: Int, val incoming: Boolean, val name: String, val ok: Boolean, val detail: String) : Event()
+    /** Where the PC's pointer tip is, 0–1 across the picture (only from PCs that leave it out of the video). */
+    data class Cursor(val x: Float, val y: Float, val visible: Boolean) : Event()
+    /**
+     * What the PC's pointer looks like: `width`×`height` pixels as ARGB ints (for Bitmap.createBitmap),
+     * tip at (hotX, hotY), drawn at width/screenWidth of the picture's width.
+     */
+    class CursorShape(
+        val width: Int, val height: Int, val hotX: Int, val hotY: Int,
+        val screenWidth: Int, val screenHeight: Int, val argb: IntArray,
+    ) : Event()
 
     companion object {
         private fun u32(b: ByteArray, i: Int) =
             (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8) or
                 ((b[i + 2].toInt() and 0xff) shl 16) or ((b[i + 3].toInt() and 0xff) shl 24)
+
+        private fun u16(b: ByteArray, i: Int) = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
+
+        private fun f32(b: ByteArray, i: Int) = java.lang.Float.intBitsToFloat(u32(b, i))
+
+        /** RGBA bytes (not premultiplied) to ARGB ints. */
+        private fun argb(b: ByteArray, from: Int, n: Int) = IntArray(n) { k ->
+            val i = from + k * 4
+            ((b[i + 3].toInt() and 0xff) shl 24) or ((b[i].toInt() and 0xff) shl 16) or
+                ((b[i + 1].toInt() and 0xff) shl 8) or (b[i + 2].toInt() and 0xff)
+        }
 
         private fun u64(b: ByteArray, i: Int): Long {
             var v = 0L
@@ -89,6 +110,12 @@ sealed class Event {
             9 -> {
                 val n = u32(b, 7)
                 TransferDone(u32(b, 1), b[5].toInt() != 0, String(b, 11, n), b[6].toInt() != 0, String(b, 11 + n, b.size - 11 - n))
+            }
+            10 -> Cursor(f32(b, 1), f32(b, 5), b[9].toInt() != 0)
+            11 -> {
+                val w = u16(b, 1); val h = u16(b, 3)
+                if (w == 0 || h == 0 || b.size < 17 + w * h * 4) null
+                else CursorShape(w, h, u16(b, 5), u16(b, 7), u32(b, 9), u32(b, 13), argb(b, 17, w * h))
             }
             else -> null
         }

@@ -130,6 +130,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         fps: fps.clamp(10, 120) as u32,
         codecs,
         cache_dir,
+        draws_cursor: true,
     };
     match c.connect(&host_id, opts) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,

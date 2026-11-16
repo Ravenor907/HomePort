@@ -1,5 +1,6 @@
 //! Accepts phones, checks they're paired, and runs remote-control sessions.
 
+use crate::capture::{CursorShape, CursorState};
 use crate::clipboard::Clipboard;
 use crate::config::{self, PairedList, Paths, Settings};
 use crate::files;
@@ -119,7 +120,7 @@ impl Server {
 
     /// Asks KDE for screen and input permission now (someone is at the PC).
     pub async fn set_up_permission(&self) -> Result<()> {
-        let r = ScreenSession::start(&self.paths).await;
+        let r = ScreenSession::start(&self.paths, false).await;
         let msg = match &r {
             Ok(_) => "Screen sharing is allowed and remembered.".to_string(),
             Err(e) => format!("Not allowed: {e:#}"),
@@ -252,11 +253,11 @@ impl Server {
         }
 
         let (mut ctl_send, mut ctl_recv) = conn.accept_bi().await?;
-        let hello: ClientMsg = tokio::time::timeout(Duration::from_secs(10), proto::read_msg(&mut ctl_recv))
+        let hello: ClientMsg = tokio::time::timeout(Duration::from_secs(10), proto::read_client_msg(&mut ctl_recv))
             .await
             .context("phone didn't say hello")??
             .context("phone left")?;
-        let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, .. } = hello else {
+        let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor, .. } = hello else {
             anyhow::bail!("phone sent something before hello");
         };
         proto::write_msg(&mut ctl_send, &HostMsg::Welcome { host_name: settings_now.name.clone() }).await?;
@@ -267,7 +268,7 @@ impl Server {
         let screen = if test_pattern {
             None
         } else {
-            match ScreenSession::start(&self.paths).await {
+            match ScreenSession::start(&self.paths, draws_cursor).await {
                 Ok(s) => Some(s),
                 Err(e) => {
                     let text = format!(
@@ -333,7 +334,7 @@ impl Server {
         let (msg_tx, mut msg_rx) = mpsc::channel::<Result<ClientMsg>>(256);
         let reader = tokio::spawn(async move {
             loop {
-                let m = proto::read_msg::<_, ClientMsg>(&mut ctl_recv).await;
+                let m = proto::read_client_msg(&mut ctl_recv).await;
                 let done = !matches!(m, Ok(Some(_)));
                 let item = match m {
                     Ok(Some(m)) => Ok(m),
@@ -346,15 +347,39 @@ impl Server {
             }
         });
 
+        let cursor_apart = screen.as_ref().is_some_and(|s| s.cursor_apart);
         let screen = Arc::new(screen);
-        let mut video = None;
+        let mut video: Option<Video> = None;
+        // The pointer, when the phone draws it: the current video's updates, and what the phone has.
+        let mut cursor_rx: Option<watch::Receiver<CursorState>> = None;
+        let mut sent_cursor = SentCursor::default();
         let result: Result<()> = async {
             video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
             self.update_session_video(&video, &settings);
             let mut health = tokio::time::interval(Duration::from_secs(1));
             let mut stop_armed = true;
             loop {
+                if cursor_apart
+                    && let Some(rx) = video.as_ref().and_then(|v| v.pipeline.cursor.as_ref())
+                    && !cursor_rx.as_ref().is_some_and(|c| c.same_channel(rx))
+                {
+                    let mut rx = rx.clone();
+                    rx.mark_changed();
+                    cursor_rx = Some(rx);
+                }
                 tokio::select! {
+                    Some(state) = async {
+                        match cursor_rx.as_mut() {
+                            Some(rx) => match rx.changed().await {
+                                Ok(()) => Some(rx.borrow_and_update().clone()),
+                                // This video ended; wait for the next one.
+                                Err(_) => std::future::pending().await,
+                            },
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        sent_cursor.send(&mut ctl_send, &state).await?;
+                    }
                     reason = &mut stop_rx, if stop_armed => {
                         let Ok(reason) = reason else {
                             // Only a deliberate stop ends a session; a dropped handle doesn't.
@@ -712,7 +737,8 @@ async fn start_video(
             encoder: &encoder,
         },
         tx,
-    )?;
+    )
+    .await?;
     let mut stream = conn.open_uni().await?;
     let sender = tokio::spawn(async move {
         if let Err(e) = send_video(&mut stream, rx).await {
@@ -720,6 +746,57 @@ async fn start_video(
         }
     });
     Ok(Video { pipeline, sender, encoder: encoder.label.clone(), width: w, height: h })
+}
+
+/// The pointer as the phone last heard it, so only changes are sent.
+#[derive(Default)]
+struct SentCursor {
+    pos: Option<(f32, f32, bool)>,
+    shape: Option<Arc<CursorShape>>,
+}
+
+impl SentCursor {
+    async fn send(&mut self, ctl: &mut iroh::endpoint::SendStream, c: &CursorState) -> Result<()> {
+        if let Some(shape) = &c.shape
+            && !self.shape.as_ref().is_some_and(|s| Arc::ptr_eq(s, shape) || s == shape)
+        {
+            proto::write_msg(ctl, &shape_msg(shape)).await?;
+            self.shape = Some(shape.clone());
+        }
+        let pos = (c.x, c.y, c.visible && c.shape.is_some());
+        if self.pos != Some(pos) {
+            proto::write_msg(ctl, &HostMsg::Cursor { x: pos.0, y: pos.1, visible: pos.2 }).await?;
+            self.pos = Some(pos);
+        }
+        Ok(())
+    }
+}
+
+/// The pointer's picture as a message, halved until it fits in one.
+fn shape_msg(s: &CursorShape) -> HostMsg {
+    let (mut w, mut h, mut rgba) = (s.width as usize, s.height as usize, s.rgba.clone());
+    let (mut hx, mut hy, mut sw, mut sh) = (s.hot_x.max(0) as usize, s.hot_y.max(0) as usize, s.screen_width, s.screen_height);
+    while w * h * 4 > 48 * 1024 || w > u16::MAX as usize || h > u16::MAX as usize {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = Vec::with_capacity(nw * nh * 4);
+        for y in 0..nh {
+            for x in 0..nw {
+                let i = ((y * 2).min(h - 1) * w + (x * 2).min(w - 1)) * 4;
+                out.extend_from_slice(&rgba[i..i + 4]);
+            }
+        }
+        (w, h, rgba) = (nw, nh, out);
+        (hx, hy, sw, sh) = (hx / 2, hy / 2, (sw / 2).max(1), (sh / 2).max(1));
+    }
+    HostMsg::CursorShape {
+        width: w as u16,
+        height: h as u16,
+        hot_x: hx.min(w.saturating_sub(1)) as u16,
+        hot_y: hy.min(h.saturating_sub(1)) as u16,
+        screen_width: sw,
+        screen_height: sh,
+        rgba,
+    }
 }
 
 /// Sends frames, skipping ahead to the next full picture if the network falls behind.
