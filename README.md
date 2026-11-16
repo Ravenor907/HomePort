@@ -3,13 +3,23 @@
 Control your SteamOS PC from your Android phone, from anywhere, with controls
 like Google Remote Desktop.
 
+- **PC window** (`crates/app`): the Homeport app in your app menu and tray:
+  status, QR pairing, paired phones (rename, remove), settings (pause
+  connections, quality limit, relays, notifications, start at login),
+  activity log and help. It talks to the background program over a private
+  socket (`crates/control`).
 - **PC side** (`crates/host`): a small background program. It shares the screen
   and takes remote input through KDE's official RemoteDesktop permission
   (asked once, then remembered), compresses video on the best working chip
   (Radeon, then Intel, then the CPU), and only answers paired phones.
-- **Phone side** (`android/` + `crates/phone-core`): an Android app. Hardware
-  video decoding in low-delay mode, trackpad and touch modes, phone keyboard
-  with a special-keys bar.
+- **Phone side** (`android/` + `crates/phone-core`): an Android app in
+  Material 3 style. Guided pairing, PC list, a floating toolbar that hides
+  itself, connecting and error screens with "Try again", first-time gesture
+  guide, settings (pointer speed, quality, app lock with fingerprint).
+  Hardware video decoding in low-delay mode.
+- **Relays:** when the connection has to go through a relay, quality drops
+  automatically (2.5 Mbit/s, 30 fps) and comes back once a direct path forms;
+  a backed-up video stream is dropped and restarted instead of freezing.
 - **Between them**: an encrypted QUIC connection by public key (iroh). Direct
   when possible, otherwise through a relay that can't read the traffic. No open
   router ports, no accounts.
@@ -53,18 +63,24 @@ SteamOS ships no C compiler:
 distrobox create --image docker.io/library/debian:13 --name homeport-build --yes
 distrobox enter homeport-build -- sudo apt-get install -y build-essential pkg-config clang
 tools/install-host.sh
-homeport pair
 ```
 
-The first time a phone connects, KDE asks on the PC screen to allow screen
-sharing and remote control. Tick **remember** and click **Allow**; after that
-it starts on its own.
+Then open **Homeport** from the app menu: click **Allow screen sharing** (KDE
+asks once; tick **remember**), then **Pair a phone** and scan the code with
+the app.
 
 ## Build the Android app
 
 ```sh
 tools/setup-android-toolchain.sh   # Java, Android SDK and NDK into ~/.local/share/homeport-toolchain
-tools/build-android.sh             # → android/app/build/outputs/apk/
+tools/build-android.sh             # → android/app/build/outputs/apk/release/ (signed)
+```
+
+The release is signed with a personal key in `~/.config/homeport/`
+(`android-signing.keystore` + `.pass`). Keep both: updates must be signed
+with the same key to install over the app.
+
+```
 ```
 
 ## Commands

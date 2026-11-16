@@ -41,9 +41,14 @@ fn main() -> anyhow::Result<()> {
             let (mut frames, mut keys, mut bytes) = (0, 0, 0usize);
             let t0 = Instant::now();
             let mut sent_input = false;
+            let mut dump = std::env::var("DUMP").ok().map(|p| std::fs::File::create(p).unwrap());
             while t0.elapsed() < Duration::from_secs(secs) {
                 match s.next_event(Duration::from_millis(200)) {
                     Some(Event::Frame { keyframe, data, .. }) => {
+                        if let Some(f) = dump.as_mut() {
+                            use std::io::Write;
+                            f.write_all(&data).unwrap();
+                        }
                         if frames == 0 {
                             println!("first frame after {} ms", start.elapsed().as_millis());
                         }

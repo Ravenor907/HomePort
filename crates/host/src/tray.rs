@@ -134,6 +134,9 @@ impl ksni::Tray for HomeportTray {
 /// Shows the tray icon and keeps it up to date. Returns quietly if there is
 /// no tray (for example in Game Mode).
 pub async fn run(server: Arc<Server>) {
+    if std::env::var_os("HOMEPORT_NO_TRAY").is_some() {
+        return;
+    }
     let status = crate::control::status(&server).unwrap_or_default();
     let tray = HomeportTray { server: server.clone(), rt: tokio::runtime::Handle::current(), status };
     let handle = match tray.spawn().await {

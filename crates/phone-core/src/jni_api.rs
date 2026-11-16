@@ -67,7 +67,7 @@ pub extern "system" fn Java_app_homeport_Core_destroy<'l>(_: JNIEnv<'l>, _: JCla
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_homeport_Core_myId<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, h: jlong) -> jstring {
+pub extern "system" fn Java_app_homeport_Core_myId<'l>(env: JNIEnv<'l>, _: JClass<'l>, h: jlong) -> jstring {
     let id = unsafe { client(h) }.map(|c| c.id()).unwrap_or_default();
     env.new_string(id).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
@@ -139,7 +139,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
 /// Next event as bytes (see `encode_event`), or null after `timeout_ms`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_nextEvent<'l>(
-    mut env: JNIEnv<'l>,
+    env: JNIEnv<'l>,
     _: JClass<'l>,
     s: jlong,
     timeout_ms: jint,

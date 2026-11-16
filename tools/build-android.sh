@@ -14,5 +14,12 @@ echo "== Building the app"
 export JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk"
 cd android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
-./gradlew assembleDebug -q --console=plain
+PASS_FILE="$HOME/.config/homeport/android-signing.pass"
+if [ -f "$PASS_FILE" ]; then
+  export HOMEPORT_KEYSTORE_PASSWORD="$(cat "$PASS_FILE")"
+  ./gradlew assembleRelease -q --console=plain
+else
+  echo "No signing key yet: building a debug app only."
+  ./gradlew assembleDebug -q --console=plain
+fi
 ls -1 app/build/outputs/apk/*/*.apk

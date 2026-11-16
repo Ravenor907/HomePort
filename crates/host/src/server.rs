@@ -18,8 +18,9 @@ pub struct Server {
     pub paths: Paths,
     pub settings: std::sync::RwLock<Settings>,
     encoders: Mutex<Vec<Encoder>>,
-    /// The running session: phone id, and a way to end it with a reason.
-    current: Mutex<Option<(String, tokio::sync::oneshot::Sender<String>)>>,
+    /// The running session: its number, phone id, and a way to end it with a reason.
+    current: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<String>)>>,
+    next_session: std::sync::atomic::AtomicU64,
     pub live: std::sync::Mutex<Live>,
     /// Bumped on every change, so the tray and window can refresh.
     pub changed: watch::Sender<u64>,
@@ -54,6 +55,7 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
         settings: std::sync::RwLock::new(settings),
         encoders: Mutex::new(vec![]),
         current: Mutex::new(None),
+        next_session: std::sync::atomic::AtomicU64::new(1),
         live: std::sync::Mutex::new(Live::default()),
         changed: watch::channel(0).0,
     }))
@@ -91,7 +93,7 @@ impl Server {
     /// Ends the running session from the PC.
     pub async fn disconnect(&self, reason: &str) -> bool {
         match self.current.lock().await.take() {
-            Some((_, stop)) => stop.send(reason.to_string()).is_ok(),
+            Some((_, _, stop)) => stop.send(reason.to_string()).is_ok(),
             None => false,
         }
     }
@@ -99,8 +101,8 @@ impl Server {
     /// Ends the session of one phone, if it is the one connected.
     pub async fn disconnect_device(&self, id: &str, reason: &str) {
         let mut cur = self.current.lock().await;
-        if cur.as_ref().is_some_and(|(d, _)| d == id)
-            && let Some((_, stop)) = cur.take()
+        if cur.as_ref().is_some_and(|(_, d, _)| d == id)
+            && let Some((_, _, stop)) = cur.take()
         {
             let _ = stop.send(reason.to_string());
         }
@@ -223,8 +225,14 @@ impl Server {
 
         // One session at a time: a new connection from a paired phone takes over.
         let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<String>();
-        if let Some((_, old)) = self.current.lock().await.replace((device.id.clone(), stop_tx)) {
-            let _ = old.send("Another phone took over.".into());
+        let session_no = self.next_session.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some((_, old_dev, old)) = self.current.lock().await.replace((session_no, device.id.clone(), stop_tx)) {
+            let reason = if old_dev == device.id {
+                "This phone connected again."
+            } else {
+                "Another phone took over."
+            };
+            let _ = old.send(reason.into());
         }
         {
             let mut l = PairedList::load(&self.paths)?;
@@ -270,6 +278,7 @@ impl Server {
             max_height,
             bitrate_kbps: bitrate_kbps.clamp(500, settings_now.max_kbps.max(500)),
             fps: fps.clamp(10, 120),
+            on_relay: false,
         };
         self.live.lock().unwrap().session = Some(SessionView {
             device_id: device.id.clone(),
@@ -303,21 +312,41 @@ impl Server {
             video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
             self.update_session_video(&video, &settings);
             let mut health = tokio::time::interval(Duration::from_secs(1));
+            let mut stop_armed = true;
             loop {
                 tokio::select! {
-                    reason = &mut stop_rx => {
-                        let reason = reason.unwrap_or_else(|_| "Disconnected from the PC.".into());
+                    reason = &mut stop_rx, if stop_armed => {
+                        let Ok(reason) = reason else {
+                            // Only a deliberate stop ends a session; a dropped handle doesn't.
+                            stop_armed = false;
+                            continue;
+                        };
                         let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason }).await;
                         return Ok(());
                     }
                     _ = health.tick() => {
-                        self.update_session_path(&conn);
-                        if let Some(v) = video.as_mut()
-                            && !v.pipeline.is_running()
-                        {
-                            tracing::warn!("video stopped; restarting it");
-                            video.take().unwrap().stop().await;
+                        let on_relay = self.update_session_path(&conn);
+                        let mut restart = None;
+                        if on_relay != settings.on_relay {
+                            settings.on_relay = on_relay;
+                            restart = Some(if on_relay {
+                                "connection is going through a relay: lowering quality"
+                            } else {
+                                "direct connection: restoring quality"
+                            });
+                        }
+                        if let Some(v) = video.as_mut() {
+                            if !v.pipeline.is_running() {
+                                restart = Some("video stopped; restarting it");
+                            } else if v.sender.is_finished() {
+                                restart = Some("network fell behind; starting the picture fresh");
+                            }
+                        }
+                        if let Some(why) = restart {
+                            tracing::info!("{why}");
+                            if let Some(v) = video.take() { v.stop().await; }
                             video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
+                            self.update_session_video(&video, &settings);
                         }
                     }
                     msg = msg_rx.recv() => {
@@ -367,14 +396,9 @@ impl Server {
         }
         {
             let mut cur = self.current.lock().await;
-            if cur.as_ref().is_some_and(|(d, _)| *d == device.id) {
+            if cur.as_ref().is_some_and(|(n, _, _)| *n == session_no) {
                 *cur = None;
-            }
-        }
-        {
-            let mut live = self.live.lock().unwrap();
-            if live.session.as_ref().is_some_and(|s| s.device_id == device.id) {
-                live.session = None;
+                self.live.lock().unwrap().session = None;
             }
         }
         self.event(format!("{} disconnected.", device.name));
@@ -390,16 +414,18 @@ impl Server {
                 sess.encoder = v.encoder.clone();
                 sess.width = v.width;
                 sess.height = v.height;
-                sess.kbps = s.bitrate_kbps;
-                sess.fps = s.fps;
+                sess.kbps = s.kbps();
+                sess.fps = s.fps();
             }
         }
         self.bump();
     }
 
-    fn update_session_path(&self, conn: &Connection) {
+    /// Records the connection path for the window; returns true when it's a relay.
+    fn update_session_path(&self, conn: &Connection) -> bool {
         let paths = conn.paths();
-        let Some(p) = paths.iter().find(|p| p.is_selected()) else { return };
+        let Some(p) = paths.iter().find(|p| p.is_selected()) else { return false };
+        let on_relay = p.is_relay();
         let path = if p.is_relay() { "relay" } else { "direct" }.to_string();
         let rtt = p.rtt().as_millis() as u32;
         let mut changed = false;
@@ -411,6 +437,7 @@ impl Server {
         if changed {
             self.bump();
         }
+        on_relay
     }
 }
 
@@ -420,6 +447,21 @@ struct StreamSettings {
     max_height: u32,
     bitrate_kbps: u32,
     fps: u32,
+    /// Relays are shared and limited, so video through one is kept small.
+    on_relay: bool,
+}
+
+/// Highest quality used while the connection goes through a relay.
+const RELAY_KBPS: u32 = 2500;
+const RELAY_FPS: u32 = 30;
+
+impl StreamSettings {
+    fn kbps(&self) -> u32 {
+        if self.on_relay { self.bitrate_kbps.min(RELAY_KBPS) } else { self.bitrate_kbps }
+    }
+    fn fps(&self) -> u32 {
+        if self.on_relay { self.fps.min(RELAY_FPS) } else { self.fps }
+    }
 }
 
 struct Video {
@@ -448,8 +490,8 @@ async fn start_video(
         .context("no video encoder works for this phone's video formats")?;
     let (sw, sh) = screen.as_ref().map(|x| (x.width, x.height)).unwrap_or((1920, 1080));
     let (w, h) = video::fit(sw, sh, s.max_width, s.max_height);
-    tracing::info!(encoder = %encoder.label, width = w, height = h, kbps = s.bitrate_kbps, "starting video");
-    proto::write_msg(ctl, &HostMsg::VideoFormat { codec: encoder.codec, width: w, height: h, fps: s.fps }).await?;
+    tracing::info!(encoder = %encoder.label, width = w, height = h, kbps = s.kbps(), relay = s.on_relay, "starting video");
+    proto::write_msg(ctl, &HostMsg::VideoFormat { codec: encoder.codec, width: w, height: h, fps: s.fps() }).await?;
 
     let (tx, rx) = mpsc::channel::<Frame>(3);
     let source = match screen {
@@ -464,8 +506,8 @@ async fn start_video(
             source,
             width: w,
             height: h,
-            bitrate_kbps: s.bitrate_kbps,
-            fps: s.fps,
+            bitrate_kbps: s.kbps(),
+            fps: s.fps(),
             encoder: &encoder,
         },
         tx,
@@ -501,7 +543,16 @@ async fn send_video(stream: &mut iroh::endpoint::SendStream, mut rx: mpsc::Recei
         if need_key {
             continue;
         }
-        proto::write_frame(stream, f.pts_us, f.keyframe, &f.data).await?;
+        // A frame that can't be sent within 2 s means the network is far behind.
+        // Give up on this stream (dropping everything queued in it); the session
+        // then starts a fresh stream with a full picture.
+        match tokio::time::timeout(Duration::from_secs(2), proto::write_frame(stream, f.pts_us, f.keyframe, &f.data)).await {
+            Ok(r) => r?,
+            Err(_) => {
+                let _ = stream.reset(0u32.into());
+                anyhow::bail!("video stream fell behind");
+            }
+        }
     }
     Ok(())
 }

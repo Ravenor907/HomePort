@@ -1,11 +1,9 @@
 package app.homeport
 
-import android.app.AlertDialog
-import android.graphics.Color
+import android.graphics.Color as AColor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -14,51 +12,90 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import app.homeport.ui.GoodGreen
+import app.homeport.ui.HomeportTheme
+import app.homeport.ui.WarnAmber
 import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
 
-/** The remote-control screen: the PC's picture, touch controls and a toolbar. */
+/** The remote-control screen: the PC's picture, touch controls and a floating toolbar. */
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
+    private enum class Phase { Connecting, Live, Ended }
+
     private lateinit var store: Store
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
-    private lateinit var status: TextView
-    private lateinit var toolbar: LinearLayout
-    private lateinit var keysBar: HorizontalScrollView
-    private lateinit var latency: TextView
-    private lateinit var modeButton: TextView
     private lateinit var keyInput: KeyInput
     private lateinit var gestures: Gestures
+    private lateinit var overlayView: ComposeView
+    private lateinit var keysView: ComposeView
 
     @Volatile private var session = 0L
-    @Volatile private var running = true
+    /** Each connection attempt gets a number; an old attempt's thread stops when it changes. */
+    @Volatile private var attempt = 0
     private var decoder: Decoder? = null
     /** All decoder calls hold this: the session thread decodes, the UI thread creates and frees. */
     private val decLock = Any()
-    private var pendingFormat: Event.VideoFormat? = null
+    /** The current video format, kept so a new surface (after rotation) can be set up again. */
+    private var format: Event.VideoFormat? = null
     private var videoW = 1920
     private var videoH = 1080
     private var zoom = 1f
     private val ui = Handler(Looper.getMainLooper())
     private val longPress = Runnable { gestures.onLongPress() }
+    private val collapse = Runnable { toolbarOpen = false }
 
-    // Sticky modifiers from the keys bar (apply to the next key, then release).
-    private var ctrl = false
-    private var alt = false
-    private var meta = false
-    private val modViews = mutableMapOf<String, TextView>()
+    // UI state (Compose reads these directly).
+    private var phase by mutableStateOf(Phase.Connecting)
+    private var message by mutableStateOf("")
+    private var pcName by mutableStateOf("")
+    private var rtt by mutableStateOf<Int?>(null)
+    private var toolbarOpen by mutableStateOf(true)
+    private var keysVisible by mutableStateOf(false)
+    private var touchMode by mutableStateOf(false)
+    private var showQuality by mutableStateOf(false)
+    private var showHelp by mutableStateOf(false)
+    private var ctrl by mutableStateOf(false)
+    private var alt by mutableStateOf(false)
+    private var meta by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
+        pcName = intent.getStringExtra("name") ?: "your PC"
+        touchMode = store.touchMode
+        showHelp = !store.gestureHelpSeen
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -66,29 +103,42 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        gestures = Gestures(this, this).apply { touchMode = store.touchMode }
-        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        gestures = Gestures(this, this).apply { touchMode = this@SessionActivity.touchMode }
+        root = FrameLayout(this).apply { setBackgroundColor(AColor.BLACK) }
         video = SurfaceView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         keyInput = KeyInput(this, this)
         root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
-        status = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            gravity = Gravity.CENTER
-            setPadding(dp(24), 0, dp(24), 0)
-            text = "Connecting to ${intent.getStringExtra("name")}…"
-        }
-        root.addView(status, FrameLayout.LayoutParams(-1, -1))
-        buildToolbar()
-        buildKeysBar()
         root.setOnTouchListener { _, e -> gestures.onTouch(e) }
+
+        // The toolbar sits at the top; only its own area takes touches.
+        root.addView(ComposeView(this).apply { setContent { HomeportTheme { Toolbar() } } },
+            FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        keysView = ComposeView(this).apply { visibility = View.GONE; setContent { HomeportTheme { KeysBar() } } }
+        root.addView(keysView, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // Full-screen layer for connecting, errors, help and quality; hidden when not needed.
+        overlayView = ComposeView(this).apply { setContent { HomeportTheme { Overlay() } } }
+        root.addView(overlayView, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
+        // Keys bar sits just above the phone keyboard when it is open.
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val ime = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom
+            (keysView.layoutParams as FrameLayout.LayoutParams).bottomMargin = ime
+            keysView.requestLayout()
+            insets
+        }
         video.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {
-                synchronized(decLock) { decoder = Decoder(h.surface) }
-                pendingFormat?.let { applyFormat(it) }
+                synchronized(decLock) {
+                    decoder?.release()
+                    decoder = Decoder(h.surface)
+                }
+                // A new surface needs the decoder set up again and a full picture.
+                format?.let {
+                    applyFormat(it)
+                    if (session != 0L) Core.requestKeyframe(session)
+                }
             }
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
             override fun surfaceDestroyed(h: SurfaceHolder) {
@@ -96,26 +146,44 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             }
         })
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitVideo() }
+        updateLayers()
         connect()
+    }
+
+    /** Shows the full-screen layer only when it has something to show, so it never blocks touches. */
+    private fun updateLayers() {
+        val needOverlay = phase != Phase.Live || showQuality || showHelp
+        overlayView.visibility = if (needOverlay) View.VISIBLE else View.GONE
+        keysView.visibility = if (keysVisible && phase == Phase.Live) View.VISIBLE else View.GONE
+    }
+
+    private fun poke() {
+        toolbarOpen = true
+        ui.removeCallbacks(collapse)
+        if (phase == Phase.Live) ui.postDelayed(collapse, 5000)
     }
 
     // ------------------------------------------------------------- network --
 
     private fun connect() {
         val id = intent.getStringExtra("id") ?: return finish()
+        val my = ++attempt
+        phase = Phase.Connecting
+        message = "Connecting to $pcName…"
+        updateLayers()
         val dm = resources.displayMetrics
         val maxW = max(dm.widthPixels, dm.heightPixels)
         val maxH = min(dm.widthPixels, dm.heightPixels)
         thread(name = "homeport-session") {
-            try {
-                val h = Core.client(store)
-                session = Core.connect(h, id, deviceName(), maxW, maxH, store.kbps, store.fps, Decoder.hasHardwareHevc())
+            val s = try {
+                Core.connect(Core.client(store), id, deviceName(), maxW, maxH, store.kbps, store.fps, Decoder.hasHardwareHevc())
             } catch (e: Exception) {
-                runOnUiThread { showError("Couldn't connect: ${e.message}") }
+                runOnUiThread { if (attempt == my) end(e.message ?: "Couldn't reach the PC.") }
                 return@thread
             }
-            val s = session
-            while (running) {
+            if (attempt != my) { Core.disconnect(s); return@thread }
+            session = s
+            while (attempt == my) {
                 val bytes = Core.nextEvent(s, 50)
                 if (bytes == null) {
                     synchronized(decLock) { decoder?.drain() }
@@ -124,11 +192,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 when (val ev = Event.parse(bytes)) {
                     is Event.Frame -> synchronized(decLock) { decoder?.decode(ev.data, ev.offset, ev.ptsUs, ev.keyframe) }
                     is Event.VideoFormat -> runOnUiThread { applyFormat(ev) }
-                    is Event.Connected -> runOnUiThread { status.text = "Waiting for the picture from ${ev.hostName}…" }
-                    is Event.Latency -> runOnUiThread { latency.text = "${ev.rttMs} ms" }
-                    is Event.Notice -> runOnUiThread { status.text = ev.text }
+                    is Event.Connected -> runOnUiThread { pcName = ev.hostName; message = "Waiting for the picture…" }
+                    is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
+                    is Event.Notice -> runOnUiThread { message = ev.text }
                     is Event.Closed -> {
-                        runOnUiThread { showError(ev.reason) }
+                        runOnUiThread { if (attempt == my) end(ev.reason) }
                         break
                     }
                     null -> {}
@@ -137,24 +205,30 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
+    private fun end(reason: String) {
+        val s = session
+        session = 0
+        if (s != 0L) thread { Core.disconnect(s) }
+        phase = Phase.Ended
+        message = reason
+        keyInput.hide()
+        updateLayers()
+    }
+
     private fun applyFormat(f: Event.VideoFormat) {
+        format = f
         videoW = f.width; videoH = f.height
         fitVideo()
         synchronized(decLock) {
-            val d = decoder
-            if (d == null) { pendingFormat = f; return }
-            pendingFormat = null
+            val d = decoder ?: return
             d.configure(f.hevc, f.width, f.height, f.fps)
         }
-        status.visibility = View.GONE
+        if (phase != Phase.Live) {
+            phase = Phase.Live
+            poke()
+            updateLayers()
+        }
         updateSpeed()
-    }
-
-    private fun showError(text: String) {
-        status.visibility = View.VISIBLE
-        status.text = "$text\n\nTap to go back."
-        status.setOnClickListener { finish() }
-        root.setOnTouchListener(null)
     }
 
     override fun onStop() {
@@ -164,7 +238,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     override fun onDestroy() {
-        running = false
+        attempt++
         val s = session
         session = 0
         if (s != 0L) thread { Core.disconnect(s) }
@@ -190,14 +264,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         updateSpeed(vw)
     }
 
-    /** Sliding across the picture moves the cursor across the PC screen (before acceleration). */
+    /** Sliding across the picture moves the cursor across the PC screen, times the speed setting. */
     private fun updateSpeed(shownWidth: Int = video.width) {
-        if (shownWidth > 0) gestures.speed = videoW / shownWidth.toFloat()
+        if (shownWidth > 0) gestures.speed = videoW / shownWidth.toFloat() * store.pointerSpeed
     }
 
     override fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float) {
         val newZoom = (zoom * factor).coerceIn(1f, 5f)
-        // Keep the point under the fingers in place, then follow the fingers.
         val localX = (focusX - video.left - video.translationX) / zoom
         val localY = (focusY - video.top - video.translationY) / zoom
         var tx = focusX - video.left - newZoom * localX + panX
@@ -207,6 +280,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         zoom = newZoom
         video.scaleX = zoom; video.scaleY = zoom
         video.translationX = tx; video.translationY = ty
+    }
+
+    private fun resetZoom() {
+        zoom = 1f
+        video.scaleX = 1f; video.scaleY = 1f
+        video.translationX = 0f; video.translationY = 0f
     }
 
     override fun isZoomed() = zoom > 1.01f
@@ -240,8 +319,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     override fun typed(text: String) {
         if (session == 0L) return
         if (ctrl || alt || meta) {
-            val c = text.firstOrNull()
-            val code = c?.let { Keys.forChar(it) }
+            val code = text.firstOrNull()?.let { Keys.forChar(it) }
             if (code != null) { tap(code); return }
         }
         Core.text(session, text)
@@ -251,7 +329,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (session != 0L) tap(code)
     }
 
-    /** Presses and releases a key, holding any sticky modifiers. */
+    /** Presses and releases a key, holding any sticky modifiers, then releases them. */
     private fun tap(code: Int) {
         val mods = buildList {
             if (ctrl) add(Keys.LEFTCTRL)
@@ -262,16 +340,21 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         Core.key(session, code, true)
         Core.key(session, code, false)
         mods.reversed().forEach { Core.key(session, it, false) }
-        if (mods.isNotEmpty()) {
-            ctrl = false; alt = false; meta = false
-            updateMods()
-        }
+        ctrl = false; alt = false; meta = false
     }
 
     /** A hardware keyboard on the phone sends real key codes straight through. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) toggleToolbar()
+            if (event.action == KeyEvent.ACTION_UP) {
+                when {
+                    showQuality -> { showQuality = false; updateLayers() }
+                    keysVisible -> { keysVisible = false; keyInput.hide(); updateLayers() }
+                    phase != Phase.Live -> finish()
+                    toolbarOpen -> toolbarOpen = false
+                    else -> poke()
+                }
+            }
             return true
         }
         val sc = event.scanCode
@@ -294,101 +377,219 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun KeyEvent.isVirtualHardKey() = (flags and KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0 ||
         (flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0
 
-    // ------------------------------------------------------------ toolbar --
-
-    private fun buildToolbar() {
-        toolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.argb(170, 20, 20, 24))
-            setPadding(dp(6), dp(4), dp(6), dp(4))
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        fun add(label: String, onClick: (TextView) -> Unit) = chip(label, onClick).also { toolbar.addView(it) }
-        add("⌨ Keyboard") { keyInput.show(); keysBar.visibility = View.VISIBLE }
-        modeButton = add(modeLabel()) {
-            gestures.touchMode = !gestures.touchMode
-            store.touchMode = gestures.touchMode
-            it.text = modeLabel()
-        }
-        add("Keys") { keysBar.visibility = if (keysBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-        add("Quality") { chooseQuality() }
-        add("Fit") { zoom = 1f; video.scaleX = 1f; video.scaleY = 1f; video.translationX = 0f; video.translationY = 0f }
-        add("✕ End") { finish() }
-        latency = TextView(this).apply { setTextColor(Color.LTGRAY); setPadding(dp(10), 0, dp(6), 0) }
-        toolbar.addView(latency)
-        val scroller = HorizontalScrollView(this).apply { addView(toolbar); isHorizontalScrollBarEnabled = false }
-        root.addView(scroller, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-    }
-
-    private fun toggleToolbar() {
-        val bar = toolbar.parent as View
-        bar.visibility = if (bar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-    }
-
-    private fun modeLabel() = if (gestures.touchMode) "☝ Touch mode" else "▭ Trackpad mode"
-
-    private fun buildKeysBar() {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.argb(200, 20, 20, 24))
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        fun k(label: String, code: Int) = row.addView(chip(label) { key(code) })
-        fun mod(label: String, set: () -> Unit) = row.addView(chip(label) { set(); updateMods() }.also { modViews[label] = it })
-        k("Esc", Keys.ESC); k("Tab", Keys.TAB)
-        mod("Ctrl") { ctrl = !ctrl }; mod("Alt") { alt = !alt }; mod("Super") { meta = !meta }
-        k("←", Keys.LEFT); k("↑", Keys.UP); k("↓", Keys.DOWN); k("→", Keys.RIGHT)
-        k("Home", Keys.HOME); k("End", Keys.END); k("PgUp", Keys.PAGEUP); k("PgDn", Keys.PAGEDOWN)
-        k("Del", Keys.DELETE)
-        Keys.F.forEachIndexed { i, code -> k("F${i + 1}", code) }
-        keysBar = HorizontalScrollView(this).apply { addView(row); visibility = View.GONE }
-        root.addView(keysBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        // Sit just above the phone keyboard when it is open.
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val ime = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom
-            (keysBar.layoutParams as FrameLayout.LayoutParams).bottomMargin = ime
-            keysBar.requestLayout()
-            insets
-        }
-    }
-
-    private fun updateMods() {
-        val on = mapOf("Ctrl" to ctrl, "Alt" to alt, "Super" to meta)
-        modViews.forEach { (k, v) -> v.setBackgroundColor(if (on[k] == true) Color.rgb(47, 111, 237) else Color.argb(90, 255, 255, 255)) }
-    }
-
-    private fun chooseQuality() {
-        val options = arrayOf(
-            "Best — 25 Mbit/s, 60 fps" to (25000 to 60),
-            "Balanced — 12 Mbit/s, 60 fps" to (12000 to 60),
-            "Mobile data — 4 Mbit/s, 30 fps" to (4000 to 30),
-            "Weak signal — 1.5 Mbit/s, 30 fps" to (1500 to 30),
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Picture quality")
-            .setItems(options.map { it.first }.toTypedArray()) { _, i ->
-                val (kbps, fps) = options[i].second
-                store.kbps = kbps; store.fps = fps
-                if (session != 0L) Core.setQuality(session, kbps, fps)
-            }
-            .show()
-    }
-
-    private fun chip(label: String, onClick: (TextView) -> Unit) = TextView(this).apply {
-        text = label
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        setBackgroundColor(Color.argb(90, 255, 255, 255))
-        val lp = LinearLayout.LayoutParams(-2, -2)
-        lp.marginEnd = dp(6)
-        layoutParams = lp
-        setOnClickListener { onClick(this) }
-    }
-
     private fun deviceName(): String =
         android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME)
             ?: "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    // ------------------------------------------------------------ compose --
+
+    private val glass = Color(0xE61C1C22)
+
+    @Composable
+    private fun Toolbar() {
+        if (phase != Phase.Live) return
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 8.dp)) {
+            AnimatedVisibility(toolbarOpen, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(28.dp)).background(glass).padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ToolButton(Icons.Default.Keyboard, "Keyboard", keysVisible) {
+                        keysVisible = !keysVisible
+                        if (keysVisible) keyInput.show() else keyInput.hide()
+                        updateLayers(); poke()
+                    }
+                    ToolButton(if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse, if (touchMode) "Touch" else "Trackpad", false) {
+                        touchMode = !touchMode
+                        gestures.touchMode = touchMode
+                        store.touchMode = touchMode
+                        poke()
+                    }
+                    ToolButton(Icons.Default.FitScreen, "Fit", false) { resetZoom(); poke() }
+                    ToolButton(Icons.Default.HighQuality, "Quality", false) { showQuality = true; updateLayers() }
+                    ToolButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", false) { showHelp = true; updateLayers() }
+                    if (store.showLatency) LatencyChip()
+                    ToolButton(Icons.Default.Close, "End", false, tint = Color(0xFFFF8A80)) { finish() }
+                }
+            }
+            if (!toolbarOpen) {
+                // A small handle to bring the toolbar back.
+                Box(
+                    Modifier.clip(RoundedCornerShape(12.dp)).background(glass).clickable { poke() }
+                        .padding(horizontal = 18.dp, vertical = 2.dp),
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Show toolbar", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ToolButton(icon: ImageVector, label: String, active: Boolean, tint: Color = Color.White, onClick: () -> Unit) {
+        Column(
+            Modifier.clip(RoundedCornerShape(20.dp))
+                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else Color.Transparent)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(icon, label, tint = tint, modifier = Modifier.size(22.dp))
+            Text(label, color = tint.copy(alpha = 0.85f), fontSize = 11.sp)
+        }
+    }
+
+    @Composable
+    private fun LatencyChip() {
+        val r = rtt
+        val color = when {
+            r == null -> Color.Gray
+            r < 40 -> GoodGreen
+            r < 100 -> WarnAmber
+            else -> Color(0xFFE53935)
+        }
+        Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(6.dp))
+            Text(if (r == null) "–" else "$r ms", color = Color.White, fontSize = 13.sp)
+        }
+    }
+
+    @Composable
+    private fun KeysBar() {
+        Row(
+            Modifier.fillMaxWidth().background(glass).horizontalScroll(rememberScrollState()).padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            KeyChip("Esc") { key(Keys.ESC) }
+            KeyChip("Tab") { key(Keys.TAB) }
+            KeyChip("Ctrl", ctrl) { ctrl = !ctrl }
+            KeyChip("Alt", alt) { alt = !alt }
+            KeyChip("Super", meta) { meta = !meta }
+            KeyChip("←") { key(Keys.LEFT) }
+            KeyChip("↑") { key(Keys.UP) }
+            KeyChip("↓") { key(Keys.DOWN) }
+            KeyChip("→") { key(Keys.RIGHT) }
+            KeyChip("Home") { key(Keys.HOME) }
+            KeyChip("End") { key(Keys.END) }
+            KeyChip("PgUp") { key(Keys.PAGEUP) }
+            KeyChip("PgDn") { key(Keys.PAGEDOWN) }
+            KeyChip("Del") { key(Keys.DELETE) }
+            Keys.F.forEachIndexed { i, code -> KeyChip("F${i + 1}") { key(code) } }
+        }
+    }
+
+    @Composable
+    private fun KeyChip(label: String, on: Boolean = false, onClick: () -> Unit) {
+        Box(
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .background(if (on) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Text(label, color = Color.White, fontWeight = FontWeight.Medium)
+        }
+    }
+
+    @Composable
+    private fun Overlay() {
+        Box(Modifier.fillMaxSize().background(if (phase == Phase.Live) Color(0x99000000) else Color(0xFF101114))) {
+            when {
+                phase == Phase.Connecting -> Center {
+                    CircularProgressIndicator(color = Color.White)
+                    Spacer(Modifier.height(20.dp))
+                    Text(message, color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(24.dp))
+                    TextButton(onClick = { finish() }) { Text("Cancel") }
+                }
+                phase == Phase.Ended -> Center {
+                    Icon(Icons.Default.DesktopAccessDisabled, null, tint = Color.White, modifier = Modifier.size(56.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Text("Disconnected from $pcName", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = Color(0xFFCCCCCC), textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 520.dp))
+                    Spacer(Modifier.height(24.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { connect() }) { Text("Try again") }
+                        OutlinedButton(onClick = { finish() }) { Text("Back", color = Color.White) }
+                    }
+                }
+                showQuality -> QualityPicker()
+                showHelp -> GestureHelp()
+            }
+        }
+    }
+
+    @Composable
+    private fun Center(content: @Composable ColumnScope.() -> Unit) {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            content = content,
+        )
+    }
+
+    @Composable
+    private fun QualityPicker() {
+        val options = listOf(
+            Triple("Best", 25000, 60), Triple("Balanced", 12000, 60),
+            Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
+        )
+        Box(Modifier.fillMaxSize().clickable { showQuality = false; updateLayers() }, contentAlignment = Alignment.Center) {
+            Card(Modifier.widthIn(max = 420.dp).padding(24.dp).clickable(enabled = false) {}) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("Picture quality", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(8.dp))
+                    options.forEach { (label, kbps, fps) ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                store.kbps = kbps; store.fps = fps
+                                if (session != 0L) Core.setQuality(session, kbps, fps)
+                                showQuality = false; updateLayers()
+                            }.padding(vertical = 10.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(store.kbps == kbps, null)
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(label, style = MaterialTheme.typography.titleMedium)
+                                Text("${kbps / 1000f} Mbit/s · $fps fps".replace(".0 ", " "), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun GestureHelp() {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Card(Modifier.widthIn(max = 640.dp).padding(24.dp)) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("Controls", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Column(Modifier.heightIn(max = 260.dp).verticalScrollCompat()) {
+                        GESTURES.forEach { (icon, a, b) ->
+                            Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(14.dp))
+                                Column {
+                                    Text(a, fontWeight = FontWeight.Medium)
+                                    Text(b, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { showHelp = false; store.gestureHelpSeen = true; updateLayers() }, Modifier.align(Alignment.End)) {
+                        Text("Got it")
+                    }
+                }
+            }
+        }
+    }
 }
+
+@Composable
+private fun Modifier.verticalScrollCompat(): Modifier = this.then(Modifier.verticalScroll(rememberScrollState()))

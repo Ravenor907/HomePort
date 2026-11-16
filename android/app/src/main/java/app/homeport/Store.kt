@@ -5,7 +5,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Pc(val id: String, val name: String)
+data class Pc(val id: String, val name: String, val lastUsed: Long = 0)
 
 /**
  * App-private storage: the phone's key and the PCs it is paired with.
@@ -24,21 +24,32 @@ class Store(context: Context) {
 
     fun pcs(): List<Pc> {
         val arr = JSONArray(prefs.getString("pcs", "[]"))
-        return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> Pc(o.getString("id"), o.getString("name")) } }
+        return (0 until arr.length()).map {
+            arr.getJSONObject(it).let { o -> Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0)) }
+        }
     }
 
+    private fun write(list: List<Pc>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed)) }
+        prefs.edit().putString("pcs", arr.toString()).apply()
+    }
+
+    /** Adds or replaces a PC, keeping the list order. */
     fun savePc(pc: Pc) {
-        val list = pcs().filter { it.id != pc.id } + pc
-        val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name)) }
-        prefs.edit().putString("pcs", arr.toString()).apply()
+        val list = pcs()
+        write(if (list.any { it.id == pc.id }) list.map { if (it.id == pc.id) pc else it } else list + pc)
     }
 
-    fun removePc(id: String) {
-        val arr = JSONArray()
-        pcs().filter { it.id != id }.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name)) }
-        prefs.edit().putString("pcs", arr.toString()).apply()
+    fun renamePc(id: String, name: String) {
+        write(pcs().map { if (it.id == id) it.copy(name = name) else it })
     }
+
+    fun markUsed(id: String) {
+        write(pcs().map { if (it.id == id) it.copy(lastUsed = System.currentTimeMillis()) else it })
+    }
+
+    fun removePc(id: String) = write(pcs().filter { it.id != id })
 
     var kbps: Int
         get() = prefs.getInt("kbps", 12000)
@@ -51,4 +62,21 @@ class Store(context: Context) {
     var touchMode: Boolean
         get() = prefs.getBoolean("touchMode", false)
         set(v) = prefs.edit().putBoolean("touchMode", v).apply()
+
+    /** Pointer speed multiplier for trackpad mode. */
+    var pointerSpeed: Float
+        get() = prefs.getFloat("pointerSpeed", 1f)
+        set(v) = prefs.edit().putFloat("pointerSpeed", v).apply()
+
+    var appLock: Boolean
+        get() = prefs.getBoolean("appLock", false)
+        set(v) = prefs.edit().putBoolean("appLock", v).apply()
+
+    var gestureHelpSeen: Boolean
+        get() = prefs.getBoolean("gestureHelpSeen", false)
+        set(v) = prefs.edit().putBoolean("gestureHelpSeen", v).apply()
+
+    var showLatency: Boolean
+        get() = prefs.getBoolean("showLatency", true)
+        set(v) = prefs.edit().putBoolean("showLatency", v).apply()
 }
