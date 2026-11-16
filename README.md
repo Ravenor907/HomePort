@@ -80,9 +80,6 @@ The release is signed with a personal key in `~/.config/homeport/`
 (`android-signing.keystore` + `.pass`). Keep both: updates must be signed
 with the same key to install over the app.
 
-```
-```
-
 ## Commands
 
 ```
