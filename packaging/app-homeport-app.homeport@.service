@@ -1,6 +1,8 @@
-# Homeport for the PC. Named the way desktop apps are started, so KDE knows
-# which app is asking for screen access (app id: app.homeport) and can
-# remember the permission.
+# Homeport for the PC. Named the way desktop apps are started
+# (app-<launcher>-<app id>@), so KDE knows which app is asking for screen
+# access (app id: app.homeport) and can remember the permission. The launcher
+# part ("homeport") keeps it apart from the name Plasma uses when the app is
+# opened from the menu (app-app.homeport@<random>.service).
 [Unit]
 Description=Homeport — control this PC from your phone
 PartOf=graphical-session.target

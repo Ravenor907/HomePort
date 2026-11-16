@@ -10,7 +10,7 @@ const ACCENT: Color32 = Color32::from_rgb(47, 111, 237);
 const GOOD: Color32 = Color32::from_rgb(34, 160, 90);
 const WARN: Color32 = Color32::from_rgb(214, 140, 20);
 const DANGER: Color32 = Color32::from_rgb(200, 60, 60);
-const SERVICE: &str = "app-app.homeport@autostart.service";
+const SERVICE: &str = "app-homeport-app.homeport@autostart.service";
 
 fn main() -> eframe::Result {
     let start_pairing = std::env::args().any(|a| a == "--pair");
