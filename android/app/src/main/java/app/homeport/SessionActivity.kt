@@ -6,6 +6,7 @@ import android.graphics.Color as AColor
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -361,9 +362,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 // so it puts the cursor on the spot between the fingers and tracks it from now on.
                 cursorX = ((focusX - video.left - video.translationX) / (zoom * video.width)).coerceIn(0f, 1f)
                 cursorY = ((focusY - video.top - video.translationY) / (zoom * video.height)).coerceIn(0f, 1f)
+                camX = cursorX; camY = cursorY
+                trail.clear()
                 following = true
             }
             zoom = newZoom
+            applyCamera()
             // Two fingers sliding move the picture, and the cursor in the middle goes with it.
             moveCursor(-panX / (zoom * video.width), -panY / (zoom * video.height))
             return
@@ -393,8 +397,66 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         cursorX = (cursorX + dx).coerceIn(0f, 1f)
         cursorY = (cursorY + dy).coerceIn(0f, 1f)
         if (session != 0L) Core.pointerTo(session, cursorX, cursorY)
-        val tx = root.width / 2f - video.left - zoom * cursorX * video.width
-        val ty = root.height / 2f - video.top - zoom * cursorY * video.height
+        trail.addLast(Spot(System.nanoTime(), cursorX, cursorY))
+        startCamera()
+    }
+
+    /*
+     * The camera: where the picture is centred. The cursor is drawn into the video, which
+     * reaches the phone a little after the move was sent. If the picture moved at once, the
+     * cursor would trail behind and catch up on every frame, which looks jumpy. So the camera
+     * follows the cursor's path delayed by about the video's delay, and glides between
+     * screen refreshes; the cursor in the picture then stays still in the middle.
+     */
+    private class Spot(val t: Long, val x: Float, val y: Float)
+    private val trail = ArrayDeque<Spot>()
+    private var camX = 0.5f
+    private var camY = 0.5f
+    private var camTime = 0L
+    private var cameraRunning = false
+
+    /** How far behind the cursor the picture runs: the video's delay, estimated from the ping. */
+    private fun videoDelayNs(): Long {
+        val ms = ((rtt ?: 40) / 2 + 35).coerceIn(30, 250)
+        return ms * 1_000_000L
+    }
+
+    private val cameraFrame = object : Choreographer.FrameCallback {
+        override fun doFrame(now: Long) {
+            if (!following) { cameraRunning = false; return }
+            val at = now - videoDelayNs()
+            // Where the cursor was at `at`, between the two recorded positions around it.
+            while (trail.size >= 2 && trail[1].t <= at) trail.removeFirst()
+            var tx = camX; var ty = camY
+            if (trail.isNotEmpty()) {
+                val a = trail[0]
+                if (trail.size >= 2 && at > a.t) {
+                    val b = trail[1]
+                    val f = ((at - a.t).toFloat() / (b.t - a.t).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    tx = a.x + (b.x - a.x) * f; ty = a.y + (b.y - a.y) * f
+                } else if (at >= a.t) { tx = a.x; ty = a.y }
+            }
+            // A light glide on top smooths the uneven timing of touches and video frames.
+            val dt = if (camTime == 0L) 0.016f else ((now - camTime) / 1e9f).coerceIn(0f, 0.1f)
+            camTime = now
+            val k = 1f - kotlin.math.exp(-dt / 0.03f)
+            camX += (tx - camX) * k; camY += (ty - camY) * k
+            applyCamera()
+            val settled = trail.size <= 1 && kotlin.math.abs(camX - cursorX) < 1e-5f && kotlin.math.abs(camY - cursorY) < 1e-5f
+            if (settled) { camX = cursorX; camY = cursorY; applyCamera(); cameraRunning = false; camTime = 0L }
+            else Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun startCamera() {
+        if (cameraRunning) return
+        cameraRunning = true; camTime = 0L
+        Choreographer.getInstance().postFrameCallback(cameraFrame)
+    }
+
+    private fun applyCamera() {
+        val tx = root.width / 2f - video.left - zoom * camX * video.width
+        val ty = root.height / 2f - video.top - zoom * camY * video.height
         video.scaleX = zoom; video.scaleY = zoom
         video.translationX = tx.coerceIn(video.width * (1 - zoom), 0f)
         video.translationY = ty.coerceIn(video.height * (1 - zoom), 0f)
@@ -402,6 +464,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     private fun resetZoom() {
         following = false
+        trail.clear()
         zoom = 1f
         video.scaleX = 1f; video.scaleY = 1f
         video.translationX = 0f; video.translationY = 0f
