@@ -1,6 +1,7 @@
 # Builds the PC package and the signed phone app and publishes them as a
 # GitHub release. Runs when a version tag (v0.3, v0.4, ...) is pushed, or by
-# hand with a tag. The notes come from RELEASE_NOTES.md.
+# hand on main, which then creates the tag for the version in Cargo.toml.
+# The notes come from RELEASE_NOTES.md.
 #
 # Needs two repository secrets (Settings → Secrets and variables → Actions):
 #   HOMEPORT_KEYSTORE_B64       the phone app's signing key, base64
@@ -11,10 +12,6 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Version tag to build and publish (for example v0.3)"
-        required: true
 
 permissions:
   contents: write
@@ -23,18 +20,18 @@ jobs:
   release:
     # Ubuntu 24.04 has glibc 2.39; SteamOS has a newer one, so the PC programs run there.
     runs-on: ubuntu-24.04
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - name: Check the tag matches the version in Cargo.toml
+      - name: Read the version from Cargo.toml
         run: |
           v=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.0"$/\1/p' Cargo.toml | head -n 1)
-          [ "v$v" = "$TAG" ] || { echo "Cargo.toml says $v but the tag is $TAG"; exit 1; }
+          [ -n "$v" ] || { echo "No version found in Cargo.toml"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "Cargo.toml says $v but the tag is $GITHUB_REF_NAME"; exit 1
+          fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAG=v$v" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -96,5 +93,5 @@ jobs:
             gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --notes-file RELEASE_NOTES.md
           else
-            gh release create "$TAG" "${files[@]}" --verify-tag --title "Homeport $VERSION" --notes-file RELEASE_NOTES.md
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "Homeport $VERSION" --notes-file RELEASE_NOTES.md
           fi
