@@ -564,12 +564,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     @Composable
     private fun GestureHelp() {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Card(Modifier.widthIn(max = 640.dp).padding(24.dp)) {
+        val close = { showHelp = false; store.gestureHelpSeen = true; updateLayers() }
+        Box(Modifier.fillMaxSize().clickable { close() }, contentAlignment = Alignment.Center) {
+            Card(Modifier.widthIn(max = 640.dp).padding(24.dp).clickable(enabled = false) {}) {
                 Column(Modifier.padding(20.dp)) {
                     Text("Controls", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
-                    Column(Modifier.heightIn(max = 260.dp).verticalScrollCompat()) {
+                    // Shrinks to fit short screens and large text, so "Got it" always shows.
+                    Column(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).verticalScrollCompat()) {
                         GESTURES.forEach { (icon, a, b) ->
                             Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
@@ -582,7 +584,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick = { showHelp = false; store.gestureHelpSeen = true; updateLayers() }, Modifier.align(Alignment.End)) {
+                    Button(onClick = close, Modifier.align(Alignment.End)) {
                         Text("Got it")
                     }
                 }
