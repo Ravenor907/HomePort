@@ -70,19 +70,28 @@ like Google Remote Desktop.
 
 ## Install on the PC
 
-1. Open the newest release on GitHub and download `Homeport-<version>-PC.tar.gz`.
-2. In Dolphin, right-click it and choose **Extract → Extract archive here**.
-3. Open the new `Homeport-<version>` folder and double-click **Install Homeport**.
-   (If KDE asks whether to run it, choose to run it.)
+1. Open the newest release on GitHub and download `Homeport-<version>.flatpak`.
+2. Double-click it. Discover opens; click **Install**.
+3. Open **Homeport** from the app menu.
 
-Homeport starts, opens its window, and from then on starts at every login.
-To update, do the same with a newer release. Nothing needs root, and SteamOS
-updates leave it alone (it lives in your home folder).
+Homeport starts and from then on starts at every login (KDE's Autostart
+settings list it). To update, do the same with a newer release; to remove it,
+use Discover. It's a Flatpak (`io.github.ravenor907.Homeport`), so SteamOS
+updates leave it alone.
+
+Releases up to 0.3 came as `Homeport-<version>-PC.tar.gz` with an installer
+and a systemd service; the Flatpak replaces that. Its settings and pairing
+live in `~/.var/app/io.github.ravenor907.Homeport/`.
 
 In the window: click **Allow screen sharing** (KDE asks once; tick
 **remember**), then **Pair a phone** and scan the code with the app.
 
-### From source
+### Building the Flatpak
+
+`tools/build-flatpak.sh` builds `target/flatpak/Homeport-<version>.flatpak`
+(about a minute; `--install` also installs it for this user).
+
+### From source (without Flatpak)
 
 Needs the `homeport-build` distrobox (Debian 13 with build tools), because
 SteamOS ships no C compiler:

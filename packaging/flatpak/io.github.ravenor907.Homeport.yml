@@ -1,0 +1,37 @@
+# Homeport as a Flatpak: one file to double-click, installed and removed in Discover.
+# Built by tools/build-flatpak.sh (which prepares ../../target/flatpak/src first).
+id: io.github.ravenor907.Homeport
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: homeport-app
+finish-args:
+  - --share=network          # talking to the phone
+  - --share=ipc
+  - --socket=wayland         # the window
+  - --socket=fallback-x11
+  - --device=dri             # the graphics card compresses the video
+  - --talk-name=org.kde.StatusNotifierWatcher   # the tray icon
+  - --talk-name=org.kde.klipper                 # the clipboard
+  - --talk-name=org.freedesktop.Notifications   # "a file arrived"
+  - --filesystem=xdg-download                   # received files are saved in Downloads
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/homeport/cargo
+modules:
+  - name: homeport
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked -p homeport-host -p homeport-app
+      - install -Dm755 target/release/homeport target/release/homeport-app -t /app/bin
+      # Flatpak names everything after the app id; a normal install uses app.homeport.
+      - sed 's/app\.homeport/io.github.ravenor907.Homeport/g' packaging/app.homeport.desktop > io.github.ravenor907.Homeport.desktop
+      - install -Dm644 io.github.ravenor907.Homeport.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.ravenor907.Homeport.metainfo.xml -t /app/share/metainfo
+      - for i in packaging/icons/*.svg; do b=$(basename "$i"); install -Dm644 "$i" "/app/share/icons/hicolor/scalable/apps/io.github.ravenor907.Homeport${b#app.homeport}"; done
+    sources:
+      - type: dir
+        path: ../../target/flatpak/src

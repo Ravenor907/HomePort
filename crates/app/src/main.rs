@@ -14,10 +14,14 @@ const SERVICE: &str = "app-homeport-app.homeport@autostart.service";
 
 fn main() -> eframe::Result {
     let start_pairing = std::env::args().any(|a| a == "--pair");
+    // As a Flatpak there is no service to start Homeport; opening the window starts it.
+    if homeport_control::flatpak_id().is_some() && homeport_control::call(&Request::Status).is_err() {
+        start_background();
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Homeport")
-            .with_app_id("app.homeport")
+            .with_app_id(homeport_control::app_id())
             .with_inner_size([880.0, 640.0])
             .with_min_inner_size([680.0, 500.0]),
         ..Default::default()
@@ -515,12 +519,7 @@ impl App {
             if let Some(mut on) = self.start_at_login
                 && ui.checkbox(&mut on, "Start Homeport when I log in").changed()
             {
-                let verb = if on { "enable" } else { "disable" };
-                let ok = std::process::Command::new("systemctl")
-                    .args(["--user", verb, SERVICE])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
+                let ok = set_start_at_login(on);
                 if ok {
                     self.start_at_login = Some(on);
                 } else {
@@ -765,7 +764,7 @@ fn not_running(ui: &mut egui::Ui, error: Option<&str>) {
         }
         ui.add_space(10.0);
         if ui.add(big_button("Start Homeport", ACCENT)).clicked() {
-            let _ = std::process::Command::new("systemctl").args(["--user", "start", SERVICE]).status();
+            start_background();
         }
     });
 }
@@ -892,7 +891,34 @@ fn style(ctx: &egui::Context) {
     });
 }
 
+/// Starts the background program: the systemd service, or a new Flatpak sandbox
+/// (flatpak-spawn) so it keeps running after this window closes.
+fn start_background() {
+    if homeport_control::flatpak_id().is_some() {
+        let _ = std::process::Command::new("flatpak-spawn").args(["homeport", "run"]).spawn();
+    } else {
+        let _ = std::process::Command::new("systemctl").args(["--user", "start", SERVICE]).status();
+    }
+}
+
+fn set_start_at_login(on: bool) -> bool {
+    let mut cmd = if homeport_control::flatpak_id().is_some() {
+        let mut c = std::process::Command::new("homeport");
+        c.args(["autostart", if on { "on" } else { "off" }]);
+        c
+    } else {
+        let mut c = std::process::Command::new("systemctl");
+        c.args(["--user", if on { "enable" } else { "disable" }, SERVICE]);
+        c
+    };
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
 fn service_enabled() -> Option<bool> {
+    if homeport_control::flatpak_id().is_some() {
+        let text = std::fs::read_to_string(homeport_control::autostart_file()).unwrap_or_default();
+        return Some(text.trim() == "on");
+    }
     let out = std::process::Command::new("systemctl").args(["--user", "is-enabled", SERVICE]).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim() == "enabled")
 }

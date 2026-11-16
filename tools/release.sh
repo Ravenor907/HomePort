@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and publishes the release for the version in Cargo.toml, on this PC
 # (about a minute; GitHub's Release workflow takes 15+ and is kept as a backup):
-#   Homeport-<version>-PC.tar.gz  unpack, then double-click "Install Homeport"
+#   Homeport-<version>.flatpak    the PC app: double-click it and Discover installs it
 #   Homeport-<version>.apk        the phone app, signed with the personal key
 # Before running: set the version, write RELEASE_NOTES.md, commit and push to main.
 # Run:  tools/release.sh
@@ -23,9 +23,13 @@ git diff --quiet HEAD || { echo "There are uncommitted changes; commit and push 
 sha=$(git rev-parse HEAD)
 [ "$sha" = "$(git rev-parse origin/main)" ] || { echo "main and GitHub's main differ; push or pull first"; exit 1; }
 
-echo "== Tests, then the PC programs (homeport-build container)"
-distrobox enter homeport-build -- sh -c 'cd "'"$PWD"'" && ~/.cargo/bin/cargo test --workspace -q \
-  && ~/.cargo/bin/cargo build --release -p homeport-host -p homeport-app'
+echo "== Tests (homeport-build container)"
+distrobox enter homeport-build -- sh -c 'cd "'"$PWD"'" && ~/.cargo/bin/cargo test --workspace -q'
+
+echo "== The PC app (Flatpak)"
+tools/build-flatpak.sh
+flatpak_file="target/flatpak/Homeport-$v.flatpak"
+[ -f "$flatpak_file" ] || { echo "No Flatpak was built"; exit 1; }
 
 echo "== The phone app"
 tools/build-android.sh
@@ -34,26 +38,20 @@ apk=android/app/build/outputs/apk/release/app-release.apk
 
 echo "== Checking the app is signed with the personal key"
 bt=$(ls -d "$TC"/android-sdk/build-tools/* | sort -V | tail -1)
-got=$(PATH="$TC/jdk/bin:$PATH" JAVA_HOME="$TC/jdk" "$bt/apksigner" verify --print-certs "$apk" \
-  | sed -n 's/.*certificate SHA-256 digest: //p' | head -n 1)
-want=$("$TC/jdk/bin/keytool" -list -v -keystore "$HOME/.config/homeport/android-signing.keystore" \
-  -storepass "$(cat "$HOME/.config/homeport/android-signing.pass")" \
-  | sed -n 's/.*SHA256: //p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')
+# Read each tool's whole output before picking the line, so no pipe is cut short.
+signer=$(PATH="$TC/jdk/bin:$PATH" JAVA_HOME="$TC/jdk" "$bt/apksigner" verify --print-certs "$apk")
+got=$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$signer" | sed -n 1p)
+keyinfo=$("$TC/jdk/bin/keytool" -list -v -keystore "$HOME/.config/homeport/android-signing.keystore" \
+  -storepass "$(cat "$HOME/.config/homeport/android-signing.pass")")
+want=$(sed -n 's/.*SHA256: //p' <<<"$keyinfo" | sed -n 1p | tr -d ':' | tr 'A-F' 'a-f')
 [ -n "$got" ] && [ "$got" = "$want" ] || { echo "The app isn't signed with the personal key"; exit 1; }
 
 echo "== Packing"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-pkg="$out/Homeport-$v"
-mkdir -p "$pkg/icons"
-cp target/release/homeport target/release/homeport-app packaging/install.sh \
-  "packaging/Install Homeport.desktop" packaging/app.homeport.desktop \
-  'packaging/app-homeport-app.homeport@.service' "$pkg/"
-cp packaging/icons/*.svg "$pkg/icons/"
-chmod +x "$pkg/homeport" "$pkg/homeport-app" "$pkg/install.sh" "$pkg/Install Homeport.desktop"
-tar -C "$out" -czf "$out/Homeport-$v-PC.tar.gz" "Homeport-$v"
+cp "$flatpak_file" "$out/Homeport-$v.flatpak"
 cp "$apk" "$out/Homeport-$v.apk"
-files=("$out/Homeport-$v-PC.tar.gz" "$out/Homeport-$v.apk")
+files=("$out/Homeport-$v.flatpak" "$out/Homeport-$v.apk")
 
 echo "== Publishing v$v"
 if gh release view "v$v" --repo "$repo" >/dev/null 2>&1; then

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ravenor907.Homeport</id>
+  <name>Homeport</name>
+  <summary>Control this PC from your phone</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <developer id="io.github.ravenor907">
+    <name>Ravenor907</name>
+  </developer>
+  <description>
+    <p>See and control this PC from your Android phone, at home or away. Pair the phone once by scanning a QR code; after that it connects with a tap.</p>
+    <p>Copy text on one and paste on the other, and send files both ways.</p>
+  </description>
+  <launchable type="desktop-id">io.github.ravenor907.Homeport.desktop</launchable>
+  <url type="homepage">https://github.com/Ravenor907/HomePort</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.4" date="2026-11-16"/>
+  </releases>
+</component>

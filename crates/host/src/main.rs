@@ -1,5 +1,6 @@
 //! Homeport for the PC: lets a paired phone see and control this SteamOS PC.
 
+mod autostart;
 mod clipboard;
 mod config;
 mod control;
@@ -22,6 +23,7 @@ Usage:
   homeport pair             Show a QR code to pair a new phone (valid 10 minutes)
   homeport devices          List paired phones
   homeport forget <name>    Unpair a phone (name or the start of its id)
+  homeport autostart on|off Start at login or not (Flatpak)
   homeport doctor           Check that this PC has everything Homeport needs
   homeport id               Print this PC's public id
   homeport selftest         Compress a test picture for 3 seconds and report speed
@@ -52,6 +54,7 @@ async fn real_main() -> Result<()> {
             let s = server.clone();
             tokio::spawn(control::serve(server.clone()));
             tokio::spawn(tray::run(server.clone()));
+            tokio::spawn(autostart::first_run());
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             tokio::select! {
                 r = s.run() => r?,
@@ -64,6 +67,11 @@ async fn real_main() -> Result<()> {
             Ok(())
         }
         Some("pair") => pair(&paths),
+        Some("autostart") => match args.get(1).map(String::as_str) {
+            Some("on") => autostart::set(true).await,
+            Some("off") => autostart::set(false).await,
+            _ => anyhow::bail!("say on or off: homeport autostart on|off"),
+        },
         Some("devices") => {
             let list = PairedList::load(&paths)?;
             if list.devices.is_empty() {

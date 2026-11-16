@@ -38,7 +38,7 @@ impl HomeportTray {
 
 impl ksni::Tray for HomeportTray {
     fn id(&self) -> String {
-        "app.homeport".into()
+        homeport_control::app_id()
     }
 
     fn title(&self) -> String {
@@ -55,11 +55,11 @@ impl ksni::Tray for HomeportTray {
 
     fn icon_name(&self) -> String {
         if self.status.session.is_some() {
-            "app.homeport-connected"
+            format!("{}-connected", homeport_control::app_id())
         } else if !self.status.settings.accept_connections {
-            "app.homeport-paused"
+            format!("{}-paused", homeport_control::app_id())
         } else {
-            "app.homeport"
+            homeport_control::app_id()
         }
         .into()
     }
@@ -82,7 +82,7 @@ impl ksni::Tray for HomeportTray {
             MenuItem::Separator,
             StandardItem {
                 label: "Open Homeport".into(),
-                icon_name: "app.homeport".into(),
+                icon_name: homeport_control::app_id(),
                 activate: Box::new(|_| open_window(&[])),
                 ..Default::default()
             }
@@ -153,7 +153,9 @@ pub async fn run(server: Arc<Server>) {
     }
     let status = crate::control::status(&server).unwrap_or_default();
     let tray = HomeportTray { server: server.clone(), rt: tokio::runtime::Handle::current(), status };
-    let handle = match tray.spawn().await {
+    // In a Flatpak sandbox the tray can't own its usual D-Bus name; it works without one.
+    let sandboxed = homeport_control::flatpak_id().is_some();
+    let handle = match tray.disable_dbus_name(sandboxed).spawn().await {
         Ok(h) => h,
         Err(e) => {
             tracing::info!("no system tray available: {e}");

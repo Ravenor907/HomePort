@@ -12,7 +12,31 @@ pub fn socket_path() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("homeport-{}", user_name())));
-    base.join("homeport").join("control.sock")
+    match flatpak_id() {
+        // Each Flatpak sandbox has its own runtime folder; this one is shared by all of the app's.
+        Some(id) => base.join("app").join(id).join("control.sock"),
+        None => base.join("homeport").join("control.sock"),
+    }
+}
+
+/// The app id when Homeport runs as a Flatpak (it then starts at login through KDE,
+/// not through a systemd service).
+pub fn flatpak_id() -> Option<String> {
+    std::env::var("FLATPAK_ID").ok().filter(|s| !s.is_empty())
+}
+
+/// The app id: names the window, the icons and (for KDE) the app asking to share the screen.
+/// `app.homeport` for a normal install; the Flatpak's id when running as a Flatpak.
+pub fn app_id() -> String {
+    flatpak_id().unwrap_or_else(|| "app.homeport".into())
+}
+
+/// Where the "start at login" choice is kept when running as a Flatpak ("on" or "off").
+pub fn autostart_file() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+    });
+    config.join("homeport").join("autostart")
 }
 
 fn user_name() -> String {
