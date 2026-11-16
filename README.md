@@ -96,9 +96,12 @@ tools/install-host.sh
 ### Making a release
 
 Set the version in `Cargo.toml` and `android/app/build.gradle.kts`, write
-`RELEASE_NOTES.md` and push. Then push a tag like `v0.4`, or run the Release
-workflow on GitHub (Actions → Release → Run workflow). GitHub builds the PC
-package and the signed phone app and publishes the release
+`RELEASE_NOTES.md`, commit and push. Then run `tools/release.sh` on the PC: it
+runs the tests, builds the PC package and the signed phone app, and publishes
+the release in about a minute.
+
+If the PC is off, run the Release workflow on GitHub instead (Actions → Release
+→ Run workflow, on `main`); it does the same in about 15 minutes
 (`.github/workflows/release.yml`).
 
 ## Build the Android app

@@ -1,7 +1,9 @@
 # Builds the PC package and the signed phone app and publishes them as a
-# GitHub release. Runs when a version tag (v0.3, v0.4, ...) is pushed, or by
-# hand on main, which then creates the tag for the version in Cargo.toml.
-# The notes come from RELEASE_NOTES.md.
+# GitHub release. Releases are normally made on the PC with tools/release.sh
+# (much faster); this is the backup for when the PC is off. Run it by hand on
+# main (Actions → Release → Run workflow); it creates the tag for the version
+# in Cargo.toml. It does not run on tag pushes, so a release made on the PC is
+# not rebuilt and replaced here. The notes come from RELEASE_NOTES.md.
 #
 # Needs two repository secrets (Settings → Secrets and variables → Actions):
 #   HOMEPORT_KEYSTORE_B64       the phone app's signing key, base64
@@ -9,8 +11,6 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
