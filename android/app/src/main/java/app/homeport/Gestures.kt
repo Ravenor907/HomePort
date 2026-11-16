@@ -14,7 +14,8 @@ import kotlin.math.sqrt
  *
  * Trackpad mode (default): slide = move cursor, tap = left click,
  * double-tap-and-drag = drag, two-finger tap = right click,
- * three-finger tap = middle click, two-finger slide = scroll, pinch = zoom.
+ * three-finger tap = middle click, two-finger slide = scroll, pinch = zoom
+ * (while zoomed in, the picture follows the cursor to keep it in the middle).
  *
  * Touch mode: tap = click where you tap, drag = drag there, long press =
  * right click, two fingers = scroll or zoom as above.

@@ -354,6 +354,20 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     override fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float) {
         val newZoom = (zoom * factor).coerceIn(1f, 5f)
+        if (!touchMode && video.width > 0) {
+            if (newZoom <= 1.01f) { resetZoom(); return }
+            if (!following) {
+                // Zooming in starts here: the phone doesn't know where the PC's cursor is,
+                // so it puts the cursor on the spot between the fingers and tracks it from now on.
+                cursorX = ((focusX - video.left - video.translationX) / (zoom * video.width)).coerceIn(0f, 1f)
+                cursorY = ((focusY - video.top - video.translationY) / (zoom * video.height)).coerceIn(0f, 1f)
+                following = true
+            }
+            zoom = newZoom
+            // Two fingers sliding move the picture, and the cursor in the middle goes with it.
+            moveCursor(-panX / (zoom * video.width), -panY / (zoom * video.height))
+            return
+        }
         val localX = (focusX - video.left - video.translationX) / zoom
         val localY = (focusY - video.top - video.translationY) / zoom
         var tx = focusX - video.left - newZoom * localX + panX
@@ -365,7 +379,29 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         video.translationX = tx; video.translationY = ty
     }
 
+    /**
+     * Trackpad mode while zoomed in: the phone tracks the cursor itself (0–1 across the PC
+     * screen), sends its exact position, and keeps it in the middle of the phone screen by
+     * moving the picture. Near the edges of the PC screen the picture stops and the cursor
+     * moves instead.
+     */
+    private var following = false
+    private var cursorX = 0.5f
+    private var cursorY = 0.5f
+
+    private fun moveCursor(dx: Float, dy: Float) {
+        cursorX = (cursorX + dx).coerceIn(0f, 1f)
+        cursorY = (cursorY + dy).coerceIn(0f, 1f)
+        if (session != 0L) Core.pointerTo(session, cursorX, cursorY)
+        val tx = root.width / 2f - video.left - zoom * cursorX * video.width
+        val ty = root.height / 2f - video.top - zoom * cursorY * video.height
+        video.scaleX = zoom; video.scaleY = zoom
+        video.translationX = tx.coerceIn(video.width * (1 - zoom), 0f)
+        video.translationY = ty.coerceIn(video.height * (1 - zoom), 0f)
+    }
+
     private fun resetZoom() {
+        following = false
         zoom = 1f
         video.scaleX = 1f; video.scaleY = 1f
         video.translationX = 0f; video.translationY = 0f
@@ -376,7 +412,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     // -------------------------------------------------------------- input --
 
     override fun move(dx: Float, dy: Float) {
-        if (session != 0L) Core.pointerMove(session, dx / zoom, dy / zoom)
+        // dx/dy are PC pixels of the video picture; tracked positions are 0–1 across it.
+        if (following) moveCursor(dx / zoom / videoW, dy / zoom / videoH)
+        else if (session != 0L) Core.pointerMove(session, dx / zoom, dy / zoom)
     }
 
     override fun moveTo(viewX: Float, viewY: Float) {
@@ -485,6 +523,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     ToolButton(if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse, if (touchMode) "Touch" else "Trackpad", false) {
                         touchMode = !touchMode
                         gestures.touchMode = touchMode
+                        following = false
                         store.touchMode = touchMode
                         poke()
                     }

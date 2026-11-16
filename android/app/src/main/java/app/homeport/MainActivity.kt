@@ -491,7 +491,7 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
     Triple(Icons.Default.Mouse, "Two-finger tap", "Right click"),
     Triple(Icons.Default.Mouse, "Three-finger tap", "Middle click"),
     Triple(Icons.Default.SwapVert, "Two-finger slide", "Scroll"),
-    Triple(Icons.Default.ZoomIn, "Pinch", "Zoom in; then two fingers move the picture"),
+    Triple(Icons.Default.ZoomIn, "Pinch", "Zoom in; the picture then follows the cursor, and two fingers move it"),
     Triple(Icons.Default.Keyboard, "Keyboard button", "Type, with Esc, Ctrl, Alt, arrows and F-keys above the keyboard"),
 )
 
