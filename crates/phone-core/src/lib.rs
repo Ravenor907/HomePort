@@ -1,0 +1,68 @@
+//! Homeport phone core: networking and security for the Android app.
+
+pub mod client;
+mod jni_api;
+
+pub use client::{Client, ConnectOptions, Event, Session, generate_key};
+
+/// Encodes an event for the app: one type byte, then the fields
+/// (little-endian numbers, UTF-8 text).
+pub fn encode_event(ev: &Event) -> Vec<u8> {
+    let mut b = Vec::new();
+    match ev {
+        Event::Frame { pts_us, keyframe, data } => {
+            b.reserve(10 + data.len());
+            b.push(1);
+            b.push(*keyframe as u8);
+            b.extend_from_slice(&pts_us.to_le_bytes());
+            b.extend_from_slice(data);
+        }
+        Event::VideoFormat { codec, width, height, fps } => {
+            b.push(2);
+            b.push(match codec {
+                homeport_proto::Codec::H264 => 0,
+                homeport_proto::Codec::Hevc => 1,
+            });
+            b.extend_from_slice(&width.to_le_bytes());
+            b.extend_from_slice(&height.to_le_bytes());
+            b.extend_from_slice(&fps.to_le_bytes());
+        }
+        Event::Notice(t) => {
+            b.push(3);
+            b.extend_from_slice(t.as_bytes());
+        }
+        Event::Closed(t) => {
+            b.push(4);
+            b.extend_from_slice(t.as_bytes());
+        }
+        Event::Latency { rtt_ms } => {
+            b.push(5);
+            b.extend_from_slice(&rtt_ms.to_le_bytes());
+        }
+        Event::Connected { host_name } => {
+            b.push(6);
+            b.extend_from_slice(host_name.as_bytes());
+        }
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_encoding() {
+        let f = encode_event(&Event::Frame { pts_us: 258, keyframe: true, data: vec![9, 8] });
+        assert_eq!(f, vec![1, 1, 2, 1, 0, 0, 0, 0, 0, 0, 9, 8]);
+        let v = encode_event(&Event::VideoFormat {
+            codec: homeport_proto::Codec::Hevc,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+        });
+        assert_eq!(v[0..2], [2, 1]);
+        assert_eq!(u32::from_le_bytes(v[2..6].try_into().unwrap()), 1920);
+        assert_eq!(encode_event(&Event::Closed("x".into())), vec![4, b'x']);
+    }
+}

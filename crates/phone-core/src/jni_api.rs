@@ -1,0 +1,215 @@
+//! Functions the Android app calls (class `app.homeport.Core`).
+//! Handles are raw pointers to boxed Rust objects, passed to Kotlin as `long`.
+
+use crate::client::{Client, ConnectOptions, Session};
+use homeport_proto::{ClientMsg, Codec, InputEvent};
+use jni::JNIEnv;
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
+use std::time::Duration;
+
+fn throw(env: &mut JNIEnv, msg: impl std::fmt::Display) {
+    let _ = env.throw_new("java/lang/IllegalStateException", msg.to_string());
+}
+
+fn string(env: &mut JNIEnv, s: &JString) -> String {
+    env.get_string(s).map(Into::into).unwrap_or_default()
+}
+
+/// # Safety
+/// `h` must be a live handle from `create`.
+unsafe fn client<'a>(h: jlong) -> Option<&'a Client> {
+    unsafe { (h as *const Client).as_ref() }
+}
+
+/// # Safety
+/// `s` must be a live handle from `connect`.
+unsafe fn session<'a>(s: jlong) -> Option<&'a Session> {
+    unsafe { (s as *const Session).as_ref() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_generateKey<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jbyteArray {
+    match env.byte_array_from_slice(&crate::generate_key()) {
+        Ok(a) => a.into_raw(),
+        Err(e) => {
+            throw(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_create<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    secret: JByteArray<'l>,
+) -> jlong {
+    let r = (|| -> anyhow::Result<Client> {
+        let bytes = env.convert_byte_array(&secret)?;
+        let key: [u8; 32] = bytes.try_into().map_err(|_| anyhow::anyhow!("key must be 32 bytes"))?;
+        Client::new(key)
+    })();
+    match r {
+        Ok(c) => Box::into_raw(Box::new(c)) as jlong,
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_destroy<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut Client) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_myId<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, h: jlong) -> jstring {
+    let id = unsafe { client(h) }.map(|c| c.id()).unwrap_or_default();
+    env.new_string(id).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns "PC id\nPC name", or throws with a plain-words reason.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_pair<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    code: JString<'l>,
+    name: JString<'l>,
+) -> jstring {
+    let (code, name) = (string(&mut env, &code), string(&mut env, &name));
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return std::ptr::null_mut();
+    };
+    match c.pair(&code, &name) {
+        Ok((id, host)) => env.new_string(format!("{id}\n{host}")).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_app_homeport_Core_connect<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    host_id: JString<'l>,
+    name: JString<'l>,
+    max_w: jint,
+    max_h: jint,
+    kbps: jint,
+    fps: jint,
+    hevc: jboolean,
+) -> jlong {
+    let (host_id, name) = (string(&mut env, &host_id), string(&mut env, &name));
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return 0;
+    };
+    let mut codecs = vec![];
+    if hevc != 0 {
+        codecs.push(Codec::Hevc);
+    }
+    codecs.push(Codec::H264);
+    let opts = ConnectOptions {
+        device_name: name,
+        max_width: max_w.max(16) as u32,
+        max_height: max_h.max(16) as u32,
+        bitrate_kbps: kbps.max(500) as u32,
+        fps: fps.clamp(10, 120) as u32,
+        codecs,
+    };
+    match c.connect(&host_id, opts) {
+        Ok(s) => Box::into_raw(Box::new(s)) as jlong,
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            0
+        }
+    }
+}
+
+/// Next event as bytes (see `encode_event`), or null after `timeout_ms`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_nextEvent<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    s: jlong,
+    timeout_ms: jint,
+) -> jbyteArray {
+    let Some(s) = (unsafe { session(s) }) else { return std::ptr::null_mut() };
+    match s.next_event(Duration::from_millis(timeout_ms.max(0) as u64)) {
+        Some(ev) => env
+            .byte_array_from_slice(&crate::encode_event(&ev))
+            .map(|a| a.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+fn input(s: jlong, ev: InputEvent) {
+    if let Some(s) = unsafe { session(s) } {
+        s.input(ev);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_pointerMove<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, dx: jfloat, dy: jfloat) {
+    input(s, InputEvent::PointerMove { dx, dy });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_pointerTo<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, x: jfloat, y: jfloat) {
+    input(s, InputEvent::PointerTo { x, y });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_button<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, code: jint, pressed: jboolean) {
+    input(s, InputEvent::Button { code: code as u32, pressed: pressed != 0 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_scroll<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, dx: jfloat, dy: jfloat) {
+    input(s, InputEvent::Scroll { dx, dy });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_key<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, code: jint, pressed: jboolean) {
+    input(s, InputEvent::Key { code: code as u32, pressed: pressed != 0 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_text<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, s: jlong, text: JString<'l>) {
+    let text = string(&mut env, &text);
+    if !text.is_empty() {
+        input(s, InputEvent::Text { text });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_setQuality<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, kbps: jint, fps: jint) {
+    if let Some(s) = unsafe { session(s) } {
+        s.send(ClientMsg::SetQuality { bitrate_kbps: kbps.max(500) as u32, fps: fps.clamp(10, 120) as u32 });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_requestKeyframe<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
+    if let Some(s) = unsafe { session(s) } {
+        s.send(ClientMsg::RequestKeyframe);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_disconnect<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
+    if s != 0 {
+        unsafe { Box::from_raw(s as *mut Session) }.disconnect();
+    }
+}

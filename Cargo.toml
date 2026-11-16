@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/proto", "crates/host", "crates/phone-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+homeport-proto = { path = "crates/proto" }
+iroh = "1.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal", "fs"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+data-encoding = "2"
+rand = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

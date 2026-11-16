@@ -1,0 +1,194 @@
+//! Homeport for the PC: lets a paired phone see and control this SteamOS PC.
+
+mod config;
+mod portal;
+mod server;
+mod video;
+
+use anyhow::Result;
+use config::{PairedList, Paths};
+use homeport_proto::{PAIR_SECRET_LEN, PairingCode};
+use rand::RngCore;
+
+const HELP: &str = "\
+Homeport — control this PC from your phone
+
+Usage:
+  homeport run              Wait for phones (normally started at login)
+  homeport pair             Show a QR code to pair a new phone (valid 10 minutes)
+  homeport devices          List paired phones
+  homeport forget <name>    Unpair a phone (name or the start of its id)
+  homeport doctor           Check that this PC has everything Homeport needs
+  homeport id               Print this PC's public id
+  homeport selftest         Compress a test picture for 3 seconds and report speed
+";
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "homeport=info,iroh=warn".into()),
+        )
+        .with_target(false)
+        .init();
+    if let Err(e) = real_main().await {
+        eprintln!("Homeport: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn real_main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let paths = Paths::new()?;
+    match args.first().map(String::as_str) {
+        Some("run") => {
+            let settings = config::load_settings(&paths)?;
+            let server = server::bind(paths, settings).await?;
+            let s = server.clone();
+            tokio::select! {
+                r = s.run() => r?,
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            server.endpoint.close().await;
+            Ok(())
+        }
+        Some("pair") => pair(&paths),
+        Some("devices") => {
+            let list = PairedList::load(&paths)?;
+            if list.devices.is_empty() {
+                println!("No phones are paired. Run `homeport pair` to add one.");
+            }
+            for d in list.devices {
+                println!("{}  (id {}…)", d.name, &d.id[..d.id.len().min(12)]);
+            }
+            Ok(())
+        }
+        Some("forget") => {
+            let key = args.get(1).map(String::as_str).unwrap_or("");
+            anyhow::ensure!(!key.is_empty(), "say which phone: homeport forget <name>");
+            let mut list = PairedList::load(&paths)?;
+            let gone = list.remove(key);
+            list.save(&paths)?;
+            if gone.is_empty() {
+                println!("No paired phone matches \"{key}\".");
+            }
+            for d in gone {
+                println!("Unpaired {}. It can no longer connect.", d.name);
+            }
+            Ok(())
+        }
+        Some("doctor") => doctor(&paths).await,
+        Some("selftest") => selftest().await,
+        Some("id") => {
+            println!("{}", server::host_id(&paths)?);
+            Ok(())
+        }
+        _ => {
+            print!("{HELP}");
+            Ok(())
+        }
+    }
+}
+
+fn pair(paths: &Paths) -> Result<()> {
+    let mut secret = [0u8; PAIR_SECRET_LEN];
+    rand::rng().fill_bytes(&mut secret);
+    config::save_offer(paths, &secret)?;
+    let code = PairingCode { host_id: server::host_id(paths)?.to_string(), secret }.encode();
+    let qr = qrcode::QrCode::new(code.as_bytes())?;
+    let art = qr
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+        .quiet_zone(true)
+        .build();
+    println!("{art}");
+    println!("Scan this with the Homeport app on your phone (Add PC → Scan code).");
+    println!("Or type this code in the app:\n\n  {code}\n");
+    println!("The code works once, for the next 10 minutes. `homeport run` must be running.");
+    Ok(())
+}
+
+async fn doctor(paths: &Paths) -> Result<()> {
+    let ok = |b: bool| if b { "ok     " } else { "MISSING" };
+    let have = |cmd: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("command -v {cmd}")])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    println!("{} gst-launch-1.0 (screen capture)", ok(have("gst-launch-1.0")));
+    let pw = std::process::Command::new("gst-inspect-1.0")
+        .arg("pipewiresrc")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    println!("{} GStreamer PipeWire plugin", ok(pw));
+    println!("{} ffmpeg (video compression)", ok(have("ffmpeg")));
+    println!("{} notify-send (PC notifications)", ok(have("notify-send")));
+    println!("\nVideo encoders:");
+    for (e, r) in video::probe_encoders().await {
+        match r {
+            Ok(()) => println!("  works        {}", e.label),
+            Err(err) => println!("  unavailable  {} — {err:#}", e.label),
+        }
+    }
+    let list = PairedList::load(paths)?;
+    println!("\nPaired phones: {}", list.devices.len());
+    println!(
+        "Screen permission remembered: {}",
+        if paths.restore_token().exists() { "yes" } else { "not yet (asked on first connection)" }
+    );
+    println!("This PC's id: {}", server::host_id(paths)?);
+    Ok(())
+}
+
+async fn selftest() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let working: Vec<_> = video::probe_encoders()
+        .await
+        .into_iter()
+        .filter_map(|(e, r)| r.ok().map(|_| e))
+        .collect();
+    for enc in &working {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let p = video::Pipeline::start(
+            &video::PipelineConfig {
+                source: video::Source::TestPattern,
+                width: 1920,
+                height: 1080,
+                bitrate_kbps: 12_000,
+                fps: 60,
+                encoder: enc,
+            },
+            tx,
+        )?;
+        let start = Instant::now();
+        let (mut frames, mut keys, mut bytes, mut first) = (0u32, 0u32, 0usize, None);
+        while start.elapsed() < Duration::from_secs(3) {
+            match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+                Ok(Some(f)) => {
+                    first.get_or_insert(start.elapsed());
+                    frames += 1;
+                    keys += f.keyframe as u32;
+                    bytes += f.data.len();
+                }
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        p.stop().await;
+        println!(
+            "{:<44} {:>4} frames ({:.0} fps), {} full pictures, {:.1} Mbit/s, first frame after {} ms",
+            enc.label,
+            frames,
+            frames as f64 / 3.0,
+            keys,
+            bytes as f64 * 8.0 / 3.0 / 1e6,
+            first.map(|d| d.as_millis()).unwrap_or(0)
+        );
+    }
+    Ok(())
+}
