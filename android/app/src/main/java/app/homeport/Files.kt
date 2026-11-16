@@ -51,7 +51,7 @@ object Files {
     }
 
     /**
-     * Moves a file received from the PC into Downloads. Returns where it went,
+     * Moves a file received from the PC into Downloads/Homeport. Returns where it went,
      * in plain words. The temporary file is removed either way.
      */
     fun saveToDownloads(context: Context, path: String, name: String): String {
@@ -63,7 +63,7 @@ object Files {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, name)
                     put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Homeport")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -76,10 +76,11 @@ object Files {
                     resolver.delete(uri, null, null)
                     throw e
                 }
-                return "Downloads"
+                return "Downloads/Homeport"
             }
             // Android 9 and older: the app's own Downloads folder needs no permission.
-            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "Homeport")
+            dir.mkdirs()
             var dest = File(dir, name)
             var n = 1
             while (dest.exists()) {

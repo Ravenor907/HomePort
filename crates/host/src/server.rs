@@ -520,7 +520,7 @@ impl Server {
         Ok(())
     }
 
-    /// Receives one file into the Downloads folder.
+    /// Receives one file into Downloads/Homeport, so phone files stay together.
     async fn receive_file(
         &self,
         device: &str,
@@ -539,7 +539,7 @@ impl Server {
             self.event(format!("{device} tried to send {name} while connections are paused."));
             return Ok(());
         }
-        let dir = files::downloads_dir();
+        let dir = files::downloads_dir().join("Homeport");
         let id = self.transfer_start(&name, device, true, offer.size);
         let part = dir.join(format!(".homeport-{id}.part"));
         let saved = async {
@@ -556,11 +556,12 @@ impl Server {
         match saved {
             Ok(dest) => {
                 let saved = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-                let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let downloads = dir.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                let folder = format!("{}/Homeport", downloads.unwrap_or_else(|| "Downloads".into()));
                 proto::write_msg(&mut send, &FileReply::Saved { name: saved.clone() }).await?;
                 send.finish()?;
                 self.event(format!("Received {saved} from {device}."));
-                self.notify(&format!("{device} sent {saved}. It's in your {folder} folder."));
+                self.notify(&format!("{device} sent {saved}. It's in {folder}."));
                 Ok(())
             }
             Err(e) => {

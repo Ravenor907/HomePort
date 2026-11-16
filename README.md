@@ -47,10 +47,10 @@ like Google Remote Desktop.
   connects (Android only lets apps read the clipboard while they're in front).
   The PC side uses KDE's clipboard service (the Clipboard item in the tray).
 - **Phone → PC:** "Send file" in the phone's toolbar, or share from any app and
-  pick Homeport (no remote session needed). Files land in the PC's Downloads
-  folder.
+  pick Homeport (no remote session needed). Files land in `Downloads/Homeport`
+  on the PC.
 - **PC → phone:** "Send files…" on Home or in the tray menu while a phone is
-  connected. Files land in the phone's Downloads.
+  connected. Files land in `Download/Homeport` on the phone.
 - Only paired phones can send files, names are cleaned (no folders), and a
   name that's taken gets a number, e.g. `photo (1).jpg`.
 

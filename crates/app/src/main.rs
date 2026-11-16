@@ -734,7 +734,7 @@ fn help(ui: &mut egui::Ui) {
             "Text copied on the PC goes straight to the phone's clipboard while it's connected.",
             "Text copied on the phone comes to the PC when the phone connects.",
             "Send files to the phone with \"Send files…\" on Home or in the tray menu, while it's connected.",
-            "Files from the phone land in your Downloads folder. The phone can send them from its toolbar or from Android's Share menu.",
+            "Files from the phone land in the Homeport folder inside your Downloads. The phone can send them from its toolbar or from Android's Share menu.",
         ] {
             ui.label(format!("• {t}"));
         }

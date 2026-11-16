@@ -126,7 +126,7 @@ class ShareActivity : AppCompatActivity() {
                 state = result.fold(
                     { (sent, failed) ->
                         val what = if (sent == 1) "1 file" else "$sent files"
-                        if (failed.isEmpty()) State.Done("Sent $what to ${pc.name}. Look in its Downloads folder.")
+                        if (failed.isEmpty()) State.Done("Sent $what to ${pc.name}. Look in Downloads/Homeport on the PC.")
                         else State.Failed("Sent $what to ${pc.name}. These didn't go:\n" + failed.joinToString("\n"))
                     },
                     { State.Failed(it.message ?: "Couldn't reach ${pc.name}.") },
