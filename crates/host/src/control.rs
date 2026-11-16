@@ -159,7 +159,8 @@ pub fn status(server: &Server) -> Result<Status> {
     let addr = server.endpoint.addr();
     let live = server.live.lock().unwrap();
     Ok(Status {
-        version: env!("CARGO_PKG_VERSION").into(),
+        // Shown as two parts (0.3); Cargo itself needs three.
+        version: concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR")).into(),
         pc_name: settings.name.clone(),
         pc_id: server.endpoint.id().to_string(),
         settings: settings.view(),
