@@ -497,7 +497,8 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
 
 private val CLIP_FILES = listOf(
     "Copy and paste" to "Text you copy on the PC goes straight to the phone's clipboard. Text you copy on the phone goes to the PC when you connect.",
-    "Send files to the PC" to "Tap \"Send file\" in the toolbar, or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
+    "Paste on the PC" to "Tap \"Send\" in the toolbar, then \"Paste phone clipboard\": what you copied on the phone is pasted where the PC's cursor is. (In a terminal, use the PC's own paste instead.)",
+    "Send files to the PC" to "Tap \"Send\" in the toolbar, then \"File…\", or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
     "Get files from the PC" to "While connected, choose \"Send files\" in Homeport on the PC or its tray icon. They land in the Homeport folder inside the phone's Downloads.",
 )
 

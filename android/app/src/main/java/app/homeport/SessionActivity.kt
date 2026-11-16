@@ -92,6 +92,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var keysVisible by mutableStateOf(false)
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
+    private var sendMenu by mutableStateOf(false)
     private var showHelp by mutableStateOf(false)
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
@@ -316,6 +317,23 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (synced == 0L) return
         val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
         if (!text.isNullOrBlank()) Core.clipboard(session, text)
+    }
+
+    /**
+     * Puts the text copied on the phone on the PC's clipboard and pastes it where the PC's
+     * cursor is (Ctrl+V). The PC handles messages in order, so its clipboard is set first.
+     */
+    private fun pasteClipboard() {
+        if (session == 0L) return
+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (text.isNullOrEmpty()) { toast("Nothing is copied on the phone."); return }
+        clipboard.primaryClipDescription?.timestamp?.let { store.clipSyncedAt = it }
+        Core.clipboard(session, text)
+        Core.key(session, Keys.LEFTCTRL, true)
+        Core.key(session, Keys.forChar('v')!!, true)
+        Core.key(session, Keys.forChar('v')!!, false)
+        Core.key(session, Keys.LEFTCTRL, false)
+        poke()
     }
 
     private fun sendFiles() {
@@ -604,7 +622,21 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                     ToolButton(Icons.Default.FitScreen, "Fit", false) { resetZoom(); poke() }
                     ToolButton(Icons.Default.HighQuality, "Quality", false) { showQuality = true; updateLayers() }
-                    ToolButton(Icons.Default.UploadFile, "Send file", false) { sendFiles() }
+                    Box {
+                        ToolButton(Icons.Default.UploadFile, "Send", sendMenu) { sendMenu = true; poke() }
+                        DropdownMenu(expanded = sendMenu, onDismissRequest = { sendMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("File…") },
+                                leadingIcon = { Icon(Icons.Default.UploadFile, null) },
+                                onClick = { sendMenu = false; sendFiles() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Paste phone clipboard") },
+                                leadingIcon = { Icon(Icons.Default.ContentPaste, null) },
+                                onClick = { sendMenu = false; pasteClipboard() },
+                            )
+                        }
+                    }
                     ToolButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", false) { showHelp = true; updateLayers() }
                     if (store.showLatency) LatencyChip()
                     ToolButton(Icons.Default.Close, "End", false, tint = Color(0xFFFF8A80)) { finish() }

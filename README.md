@@ -46,7 +46,9 @@ like Google Remote Desktop.
   while it's connected. Text copied on the phone goes to the PC when the phone
   connects (Android only lets apps read the clipboard while they're in front).
   The PC side uses KDE's clipboard service (the Clipboard item in the tray).
-- **Phone → PC:** "Send file" in the phone's toolbar, or share from any app and
+- **Paste on the PC:** "Send" → "Paste phone clipboard" in the phone's toolbar
+  puts the phone's copied text on the PC's clipboard and presses Ctrl+V.
+- **Phone → PC:** "Send" → "File…" in the phone's toolbar, or share from any app and
   pick Homeport (no remote session needed). Files land in `Downloads/Homeport`
   on the PC.
 - **PC → phone:** "Send files…" on Home or in the tray menu while a phone is
