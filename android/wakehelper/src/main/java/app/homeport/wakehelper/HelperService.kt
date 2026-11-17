@@ -68,6 +68,8 @@ class HelperService : Service() {
         /** Updates: look ~2 min after starting, then every 6 hours. */
         private const val FIRST_CHECK_MS = 2 * 60_000L
         private const val CHECK_EVERY_MS = 6 * 60 * 60_000L
+        /** After a check that couldn't reach the update server (e.g. the network wasn't up yet). */
+        private const val RETRY_MS = 30 * 60_000L
 
         /** Remembers updates between runs (shared with the helper's screen). */
         fun updatePrefs(ctx: Context) = ctx.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -141,12 +143,13 @@ class HelperService : Service() {
         try {
             Thread.sleep(FIRST_CHECK_MS)
             while (!destroyed) {
-                try {
+                val reached = try {
                     checkForUpdate()
                 } catch (e: Exception) {
                     Log.w(TAG, "update check failed", e)
+                    false
                 }
-                Thread.sleep(CHECK_EVERY_MS)
+                Thread.sleep(if (reached) CHECK_EVERY_MS else RETRY_MS)
             }
         } catch (_: InterruptedException) {
         }
@@ -157,14 +160,15 @@ class HelperService : Service() {
      * app updating itself). Nothing appears on the TV. If Android wants someone to confirm, the
      * helper only notes it, and its own screen offers "Install update" for the next time it's opened.
      */
-    private fun checkForUpdate() {
+    /** Returns false when the update server couldn't be reached (then it tries again sooner). */
+    private fun checkForUpdate(): Boolean {
         val r = try {
             Updates.latest(BuildConfig.UPDATE_URL, "wake_helper")
         } catch (e: Exception) {
             Log.i(TAG, "couldn't check for updates: ${e.message}")
-            return
+            return false
         }
-        if (!Updates.isNewer(r.version, BuildConfig.VERSION_NAME)) return
+        if (!Updates.isNewer(r.version, BuildConfig.VERSION_NAME)) return true
         val prefs = updatePrefs(this)
         val apk = try {
             Updates.download(r, updateDir(this))
@@ -173,7 +177,7 @@ class HelperService : Service() {
                 note("Couldn't download update ${r.version}: ${e.message}. It tries again later.")
                 prefs.edit().putString("failedVersion", r.version).apply()
             }
-            return
+            return false
         }
         prefs.edit().putString("waitingVersion", r.version).putString("waitingFile", apk.absolutePath).apply()
         installing = r.version
@@ -184,6 +188,7 @@ class HelperService : Service() {
             installing = null
             note("Couldn't install update ${r.version}: ${e.message}")
         }
+        return true
     }
 
     private fun installResult(status: Int, msg: String?) {

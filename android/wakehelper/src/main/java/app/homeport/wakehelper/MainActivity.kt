@@ -112,9 +112,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Goes up each time the screen comes back (e.g. from Android's install confirmation). */
+    private var resumes by mutableIntStateOf(0)
+
     override fun onResume() {
         super.onResume()
         InstallReceiver.inFront = true
+        resumes++
     }
 
     override fun onPause() {
@@ -139,6 +143,8 @@ class MainActivity : ComponentActivity() {
         var message by remember { mutableStateOf<String?>(null) }
         var update by remember { mutableStateOf(waitingUpdate()) }
         val scope = rememberCoroutineScope()
+        // Back from Android's install screen without installing: the update is still offered.
+        LaunchedEffect(resumes) { if (message?.startsWith("Installing update") == true) message = null }
         val firstFocus = remember { FocusRequester() }
 
         // Follow the helper: read again whenever something changed, and every few

@@ -178,11 +178,14 @@ class MainActivity : AppCompatActivity() {
         upd = Upd.Downloading(r, 0)
         thread(name = "homeport-update") {
             try {
-                val apk = Updates.download(r, java.io.File(cacheDir, "updates")) { done, total ->
+                // The list may have changed since it was read (a fixed or newer release).
+                val rel = runCatching { Updates.latest(BuildConfig.UPDATE_URL, "phone") }.getOrNull()
+                    ?.takeIf { Updates.isNewer(it.version, BuildConfig.VERSION_NAME) } ?: r
+                val apk = Updates.download(rel, java.io.File(cacheDir, "updates")) { done, total ->
                     val pct = if (total > 0) (done * 100 / total).toInt() else 0
-                    runOnUiThread { if (upd is Upd.Downloading) upd = Upd.Downloading(r, pct) }
+                    runOnUiThread { if (upd is Upd.Downloading) upd = Upd.Downloading(rel, pct) }
                 }
-                runOnUiThread { upd = Upd.Installing(r) }
+                runOnUiThread { upd = Upd.Installing(rel) }
                 Updates.install(applicationContext, apk, confirm = true)
             } catch (e: Exception) {
                 runOnUiThread { upd = Upd.Failed(r, e.message ?: "something went wrong") }
