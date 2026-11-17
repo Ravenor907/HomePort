@@ -326,14 +326,21 @@ impl Server {
             match Screen::start(&self.paths, draws_cursor).await {
                 Ok(s) => Some(s),
                 Err(e) => {
+                    let no_monitor = crate::portal::no_monitor();
                     let text = if crate::gamemode::active() {
                         format!("The PC is in Game Mode and couldn't share its screen: {e:#}.")
+                    } else if no_monitor {
+                        format!("The PC's monitor is off, and the PC couldn't share a stand-in screen: {e:#}.")
                     } else {
                         format!(
                             "The PC couldn't share its screen: {e:#}. Open Homeport on the PC and choose \"Allow screen sharing\" once."
                         )
                     };
-                    self.event(format!("{} couldn't connect: screen sharing isn't allowed yet.", device.name));
+                    self.event(if no_monitor {
+                        format!("{} couldn't connect: the monitor is off and no stand-in screen could be made.", device.name)
+                    } else {
+                        format!("{} couldn't connect: screen sharing isn't allowed yet.", device.name)
+                    });
                     let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: text.clone() }).await;
                     anyhow::bail!(text);
                 }

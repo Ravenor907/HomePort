@@ -39,6 +39,8 @@ pub struct ScreenSession {
     pub pipewire_fd: Option<OwnedFd>,
     /// The pointer travels apart from the picture (the phone draws it).
     pub cursor_apart: bool,
+    /// No monitor was on, so KDE made a stand-in screen for this session.
+    pub stand_in: bool,
 }
 
 /// How many screens are plugged in and on (from /sys, which the Flatpak sees).
@@ -50,6 +52,26 @@ pub fn connected_screens() -> usize {
         .filter(|e| std::fs::read_to_string(e.path().join("enabled")).map_or(true, |s| s.trim() == "enabled"))
         .count()
         .max(1)
+}
+
+/// True when no monitor is plugged in and on: many monitors vanish from the
+/// PC when switched off, leaving nothing to share. False if /sys can't tell.
+pub fn no_monitor() -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/class/drm") else { return false };
+    let mut connectors = 0;
+    for e in dir.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.contains('-') || name.contains("Writeback") {
+            continue;
+        }
+        connectors += 1;
+        let on = std::fs::read_to_string(e.path().join("status")).is_ok_and(|s| s.trim() == "connected")
+            && std::fs::read_to_string(e.path().join("enabled")).map_or(true, |s| s.trim() == "enabled");
+        if on {
+            return false;
+        }
+    }
+    connectors > 0
 }
 
 impl ScreenSession {
@@ -100,6 +122,18 @@ impl ScreenSession {
         let token = std::fs::read_to_string(paths.restore_token()).ok();
         let token = token.as_deref().map(str::trim).filter(|t| !t.is_empty());
 
+        // With every monitor off, KDE can make a stand-in screen (1920x1080)
+        // that lasts as long as the session. The remembered permission covers
+        // it; without one, KDE's question would open on a screen nobody sees.
+        let stand_in = no_monitor();
+        if stand_in {
+            anyhow::ensure!(
+                token.is_some(),
+                "the monitor is off, and screen sharing hasn't been allowed yet (turn the monitor on and allow it once)"
+            );
+            tracing::info!("no monitor is on: asking KDE for a stand-in screen");
+        }
+
         rd.select_devices(
             &session,
             SelectDevicesOptions::default()
@@ -116,8 +150,8 @@ impl ScreenSession {
             &session,
             SelectSourcesOptions::default()
                 .set_cursor_mode(if cursor_apart { CursorMode::METADATA } else { CursorMode::EMBEDDED })
-                .set_sources(SourceType::MONITOR)
-                .set_multiple(all),
+                .set_sources(if stand_in { SourceType::VIRTUAL } else { SourceType::MONITOR })
+                .set_multiple(all && !stand_in),
         )
         .await
         .context("couldn't ask to share the screen")?;
@@ -165,7 +199,7 @@ impl ScreenSession {
             .await
             .context("couldn't open the screen video connection")?;
 
-        Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart })
+        Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart, stand_in })
     }
 
     /// The screen the picture shows.

@@ -46,7 +46,7 @@ impl Screen {
                     .iter()
                     .enumerate()
                     .map(|(i, x)| homeport_proto::ScreenInfo {
-                        name: format!("Screen {}", i + 1),
+                        name: if s.stand_in { "Stand-in screen (monitor off)".into() } else { format!("Screen {}", i + 1) },
                         width: x.width,
                         height: x.height,
                     })
