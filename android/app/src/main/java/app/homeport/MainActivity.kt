@@ -248,7 +248,7 @@ class MainActivity : AppCompatActivity() {
                         LinearProgressIndicator(progress = { u.pct / 100f }, modifier = Modifier.fillMaxWidth())
                     }
                     is Upd.Installing -> {
-                        Text("Installing. If Android asks, tap Update. Homeport closes for a moment; your PCs and settings stay.", color = body)
+                        Text("Installing. If Android asks, tap Update. Homeport closes when it's done: open it again. Your PCs and settings stay.", color = body)
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     is Upd.NeedPermission -> {

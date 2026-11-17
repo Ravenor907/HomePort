@@ -78,6 +78,9 @@ struct App {
     /// Development aid: HOMEPORT_SCREENSHOT=file.ppm saves the window and quits.
     shot: Option<(String, u32)>,
     remote: remote::RemoteUi,
+    /// The background program is another version than this window: what to say.
+    version_note: Option<String>,
+    restart_tried: bool,
 }
 
 impl App {
@@ -118,10 +121,55 @@ impl App {
             start_at_login: service_enabled(),
             shot: std::env::var("HOMEPORT_SCREENSHOT").ok().map(|p| (p, 0)),
             remote: remote::RemoteUi::new(),
+            version_note: None,
+            restart_tried: false,
         }
     }
 
     /// Runs a request in the background and shows the outcome.
+    /// After an update, the background program may still be the old version:
+    /// ask it to restart into the new one (it does once no one is connected),
+    /// or say what to do.
+    fn check_version(&mut self, st: &Status) {
+        let mine = own_version();
+        if st.version == mine {
+            self.version_note = None;
+            return;
+        }
+        if version_parts(&st.version) > version_parts(mine) {
+            self.version_note =
+                Some(format!("Homeport was updated to {}. Close this window and open Homeport again.", st.version));
+            return;
+        }
+        if st.session.is_some() {
+            self.version_note = Some(format!(
+                "Homeport {mine} is installed; it starts when {} disconnects.",
+                st.session.as_ref().map(|s| s.device_name.as_str()).unwrap_or("the phone")
+            ));
+            self.restart_tried = false;
+            return;
+        }
+        if !self.restart_tried {
+            self.restart_tried = true;
+            // 0.6 and later restart when asked; older ones don't know how.
+            if matches!(ctl::call(&Request::Restart), Ok(Reply::Ok)) {
+                self.version_note = Some(format!("Starting Homeport {mine}…"));
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if ctl::call(&Request::Status).is_err() {
+                        start_background();
+                    }
+                });
+            } else {
+                self.version_note = Some(format!(
+                    "Homeport {mine} is installed, but the older {} is still running in the background. \
+                     Restart this PC (or log out and back in) to finish.",
+                    st.version
+                ));
+            }
+        }
+    }
+
     fn act(&self, ctx: &egui::Context, req: Request, ok_text: &str) {
         let (s, ctx, ok_text) = (self.shared.clone(), ctx.clone(), ok_text.to_string());
         s.lock().unwrap().busy = true;
@@ -224,6 +272,13 @@ impl eframe::App for App {
                 not_running(ui, error.as_deref());
                 return;
             };
+            self.check_version(st);
+            if let Some(note) = &self.version_note {
+                card(ui, |ui| {
+                    ui.label(RichText::new(note).color(WARN));
+                });
+                ui.add_space(8.0);
+            }
             if self.want_pairing {
                 self.want_pairing = false;
                 self.open_pairing(st);
@@ -967,14 +1022,31 @@ fn style(ctx: &egui::Context) {
     });
 }
 
-/// Starts the background program: the systemd service, or a new Flatpak sandbox
-/// (flatpak-spawn) so it keeps running after this window closes.
+/// Starts the background program: the systemd service (so it can restart
+/// itself after an update), or else a new Flatpak sandbox (flatpak-spawn) so it
+/// keeps running after this window closes.
 fn start_background() {
     if homeport_control::flatpak_id().is_some() {
-        let _ = std::process::Command::new("flatpak-spawn").args(["homeport", "run"]).spawn();
+        let as_service = std::process::Command::new("homeport")
+            .args(["service", "start"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !as_service {
+            let _ = std::process::Command::new("flatpak-spawn").args(["homeport", "run"]).spawn();
+        }
     } else {
         let _ = std::process::Command::new("systemctl").args(["--user", "start", SERVICE]).status();
     }
+}
+
+/// "0.6" → (0, 6), for comparing versions.
+fn version_parts(v: &str) -> Vec<u32> {
+    v.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
+}
+
+/// This window's version, shown as two parts like the service's.
+fn own_version() -> &'static str {
+    concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"))
 }
 
 fn set_start_at_login(on: bool) -> bool {

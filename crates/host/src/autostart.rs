@@ -93,6 +93,24 @@ pub async fn set(on: bool) -> Result<()> {
     Ok(())
 }
 
+/// Starts or restarts the service now (`restart`: stop it first, so a newly
+/// installed version runs). Fails if the service isn't set up.
+pub async fn service_now(restart: bool) -> Result<()> {
+    anyhow::ensure!(unit_dir().join(unit_name()).exists(), "the Homeport service isn't set up");
+    let bus = zbus::Connection::session().await?;
+    let method = if restart { "RestartUnit" } else { "StartUnit" };
+    bus.call_method(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        Some("org.freedesktop.systemd1.Manager"),
+        method,
+        &(unit_name(), "replace"),
+    )
+    .await
+    .with_context(|| format!("systemd didn't {}", if restart { "restart Homeport" } else { "start Homeport" }))?;
+    Ok(())
+}
+
 /// Whether starting at login is on (as set here).
 pub fn is_on() -> bool {
     unit_dir().join("graphical-session.target.wants").join(unit_name()).exists()

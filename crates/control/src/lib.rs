@@ -65,6 +65,9 @@ pub enum Request {
     ResetPermission,
     /// Sends files to the connected phone. With no paths, KDE's file picker opens.
     SendFiles { paths: Vec<String> },
+    /// Restarts the background program (to run a newly installed version);
+    /// refused while someone is connected. Added in 0.6.
+    Restart,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

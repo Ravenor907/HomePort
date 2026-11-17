@@ -31,6 +31,7 @@ Usage:
   homeport devices          List paired phones
   homeport forget <name>    Unpair a phone (name or the start of its id)
   homeport autostart on|off Start at login or not (Flatpak)
+  homeport service start|restart  Start the background service now (Flatpak)
   homeport doctor           Check that this PC has everything Homeport needs
   homeport id               Print this PC's public id
   homeport selftest         Compress a test picture for 3 seconds and report speed
@@ -84,6 +85,11 @@ async fn real_main() -> Result<()> {
             Some("on") => autostart::set(true).await,
             Some("off") => autostart::set(false).await,
             _ => anyhow::bail!("say on or off: homeport autostart on|off"),
+        },
+        Some("service") => match args.get(1).map(String::as_str) {
+            Some("start") => autostart::service_now(false).await,
+            Some("restart") => autostart::service_now(true).await,
+            _ => anyhow::bail!("say start or restart: homeport service start|restart"),
         },
         Some("devices") => {
             let list = PairedList::load(&paths)?;
