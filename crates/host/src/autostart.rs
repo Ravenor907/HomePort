@@ -15,7 +15,7 @@ fn unit_name() -> String {
 }
 
 /// ~/.config/systemd/user on the real home (the Flatpak has access to just this).
-fn unit_dir() -> PathBuf {
+pub(crate) fn unit_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user")
 }
 
@@ -38,7 +38,7 @@ fn unit_text() -> String {
 }
 
 /// Asks systemd to read its unit files again.
-async fn reload_systemd() -> Result<()> {
+pub(crate) async fn reload_systemd() -> Result<()> {
     let bus = zbus::Connection::session().await?;
     bus.call_method(
         Some("org.freedesktop.systemd1"),

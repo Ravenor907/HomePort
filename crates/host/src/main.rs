@@ -32,6 +32,7 @@ Usage:
   homeport forget <name>    Unpair a phone (name or the start of its id)
   homeport autostart on|off Start at login or not (Flatpak)
   homeport service start|restart  Start the background service now (Flatpak)
+  homeport update           Install a new version now, if there is one (Flatpak)
   homeport doctor           Check that this PC has everything Homeport needs
   homeport id               Print this PC's public id
   homeport selftest         Compress a test picture for 3 seconds and report speed
@@ -103,6 +104,11 @@ async fn real_main() -> Result<()> {
             }
             _ => anyhow::bail!("say start or restart: homeport service start|restart"),
         },
+        Some("update") => {
+            update::install_now().await?;
+            println!("Done. Homeport restarts into the new version when no one is connected.");
+            Ok(())
+        }
         Some("devices") => {
             let list = PairedList::load(&paths)?;
             if list.devices.is_empty() {
