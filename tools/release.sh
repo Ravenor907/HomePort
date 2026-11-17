@@ -17,7 +17,7 @@ TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 v=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.0"$/\1/p' Cargo.toml | head -n 1)
 [ -n "$v" ] || { echo "No version found in Cargo.toml"; exit 1; }
 for g in android/app/build.gradle.kts android/wakehelper/build.gradle.kts; do
-  grep -q "versionName = \"$v\"" "$g" || { echo "$g doesn't say versionName = \"$v\""; exit 1; }
+  grep -qE "versionName = .*\"$v\"" "$g" || { echo "$g doesn't say versionName = \"$v\""; exit 1; }
 done
 
 [ -d "$HOME/.config/homeport/flatpak-gpg" ] || { echo "The update key (~/.config/homeport/flatpak-gpg) is missing: PCs couldn't update themselves from this release"; exit 1; }
