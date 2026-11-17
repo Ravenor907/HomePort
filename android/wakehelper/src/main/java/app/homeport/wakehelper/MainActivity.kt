@@ -44,6 +44,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import app.homeport.update.InstallReceiver
+import app.homeport.update.Updates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,6 +112,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        InstallReceiver.inFront = true
+    }
+
+    override fun onPause() {
+        super.onPause()
+        InstallReceiver.inFront = false
+    }
+
+    /** An update downloaded in the background that Android wants someone to confirm: (version, file). */
+    private fun waitingUpdate(): Pair<String, java.io.File>? {
+        val prefs = HelperService.updatePrefs(this)
+        val v = prefs.getString("waitingVersion", null) ?: return null
+        val f = java.io.File(prefs.getString("waitingFile", null) ?: return null)
+        return if (Updates.isNewer(v, BuildConfig.VERSION_NAME) && f.isFile) v to f else null
+    }
+
     @Composable
     private fun Screen() {
         var snap by remember { mutableStateOf<Snapshot?>(null) }
@@ -117,6 +137,7 @@ class MainActivity : ComponentActivity() {
         var removing by remember { mutableStateOf<Snapshot.Phone?>(null) }
         var showTips by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf<String?>(null) }
+        var update by remember { mutableStateOf(waitingUpdate()) }
         val scope = rememberCoroutineScope()
         val firstFocus = remember { FocusRequester() }
 
@@ -159,6 +180,7 @@ class MainActivity : ComponentActivity() {
                     phonesBefore = s.phones.size
                     snap = s
                 }
+                update = waitingUpdate()
                 delay(500)
             }
         }
@@ -239,11 +261,24 @@ class MainActivity : ComponentActivity() {
                     big = true,
                 )
                 TvButton("Keep it working in standby", { showTips = true }, primary = false, big = true)
+                update?.let { (v, file) ->
+                    TvButton("Install update $v", {
+                        message = "Installing update $v…"
+                        scope.launch {
+                            val err = withContext(Dispatchers.IO) {
+                                runCatching { Updates.install(applicationContext, file, confirm = true) }.exceptionOrNull()
+                            }
+                            if (err != null) message = "Couldn't install update $v: ${err.message}"
+                        }
+                    }, primary = false, big = true)
+                }
             }
         }
 
         pairCode?.let { code ->
-            PairDialog(code, s?.pairingSecsLeft ?: 0, onClose = {
+            val qrText = code.substringBefore('\n')
+            val short = code.substringAfter('\n', "").trim()
+            PairDialog(qrText, short, s?.pairingSecsLeft ?: 0, onClose = {
                 HelperService.use { WakeCore.cancelPairing(it) }
                 pairCode = null
             })
@@ -329,25 +364,35 @@ class MainActivity : ComponentActivity() {
     private fun Hint(t: String) = Text(t, color = Text2, fontSize = 17.sp)
 
     @Composable
-    private fun PairDialog(code: String, secsLeft: Long, onClose: () -> Unit) {
+    private fun PairDialog(code: String, short: String, secsLeft: Long, onClose: () -> Unit) {
         val qr = remember(code) { qrBitmap(code, 600) }
         // Side by side, so it fits a TV screen (wide, not tall).
         Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Row(
-                Modifier.widthIn(max = 860.dp).clip(RoundedCornerShape(28.dp)).background(Card).padding(32.dp),
+                Modifier.widthIn(max = 880.dp).clip(RoundedCornerShape(28.dp)).background(Card).padding(32.dp),
                 horizontalArrangement = Arrangement.spacedBy(32.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Image(BitmapPainter(qr.asImageBitmap()), "Pairing code", Modifier.size(300.dp).clip(RoundedCornerShape(12.dp)))
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Image(BitmapPainter(qr.asImageBitmap()), "Pairing code", Modifier.size(280.dp).clip(RoundedCornerShape(12.dp)))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Pair a phone", color = Text1, fontSize = 26.sp, fontWeight = FontWeight.Medium)
                     Text(
                         "On your phone, open Homeport → Settings → Waking your PC → Add a wake helper, and scan this code.",
                         color = Text2, fontSize = 17.sp,
                     )
+                    if (short.isNotEmpty()) {
+                        Text(
+                            short, color = Text1, fontSize = 44.sp, fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace, letterSpacing = 3.sp,
+                        )
+                        Text(
+                            "On a PC or handheld: Homeport → Remote PCs → Add a wake helper, then type this code.",
+                            color = Text2, fontSize = 17.sp,
+                        )
+                    }
                     Text("The code works once, for ${(secsLeft + 59) / 60} more min.", color = Text2, fontSize = 15.sp)
-                    // For typing it in, if the phone's camera can't read the QR code.
-                    Text(code, color = Text2, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    // For typing it in on a phone whose camera can't read the QR code.
+                    Text(code, color = Text2, fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 12.sp)
                     val focus = remember { FocusRequester() }
                     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
                     TvButton("Cancel", onClose, Modifier.focusRequester(focus), primary = false)

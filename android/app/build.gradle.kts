@@ -11,10 +11,20 @@ android {
         applicationId = "app.homeport"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5"
+        // -PversionCodeOverride / -PversionNameOverride: test builds only (e.g. a pretend newer version).
+        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toInt() ?: 6
+        versionName = (project.findProperty("versionNameOverride") as String?) ?: "0.6"
+        // Where updates are listed. -PupdateUrl=http://10.0.2.2:8000/latest.json points a test build at a local server.
+        val updateUrl = (project.findProperty("updateUrl") as String?)
+            ?: "https://github.com/Ravenor907/HomePort-updates/releases/latest/download/latest.json"
+        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
+        // Plain http only for such a test server.
+        manifestPlaceholders["cleartext"] = updateUrl.startsWith("http://").toString()
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
+
+    // The updater, shared with the Wake Helper.
+    sourceSets.getByName("main").kotlin.srcDirs("../shared/kotlin")
 
     signingConfigs {
         // A personal signing key kept outside the repository (created by tools/build-android.sh).
@@ -38,7 +48,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

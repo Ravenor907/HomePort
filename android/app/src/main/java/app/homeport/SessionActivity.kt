@@ -82,7 +82,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var zoom = 1f
     private val ui = Handler(Looper.getMainLooper())
     private val longPress = Runnable { gestures.onLongPress() }
-    private val collapse = Runnable { toolbarOpen = false }
+    /** Hides the toolbar after a while, but not while one of its menus is open. */
+    private val collapse: Runnable = object : Runnable {
+        override fun run() {
+            if (sendMenu || shortcutMenu || screenMenu) ui.postDelayed(this, 5000) else toolbarOpen = false
+        }
+    }
 
     // UI state (Compose reads these directly).
     private var phase by mutableStateOf(Phase.Connecting)
@@ -94,6 +99,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
     private var sendMenu by mutableStateOf(false)
+    /** Shortcuts the PC offers (by number, see Core.SHORTCUTS); PCs before 0.6 offer none. */
+    private var shortcuts by mutableStateOf<List<Int>>(emptyList())
+    private var shortcutMenu by mutableStateOf(false)
+    /** The PC's screens when it has more than one, and which one is showing. */
+    private var screens by mutableStateOf<List<Event.ScreenInfo>>(emptyList())
+    private var currentScreen by mutableIntStateOf(0)
+    private var screenMenu by mutableStateOf(false)
     /** Plays the PC's sound (UI thread only). */
     private var audio: AudioPlayer? = null
     private var showHelp by mutableStateOf(false)
@@ -209,6 +221,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         // A new connection may be to a PC that draws its own pointer.
         pointer.clear()
         pcCursorKnown = false
+        shortcuts = emptyList()
+        screens = emptyList()
         phase = Phase.Connecting
         message = "Connecting to $pcName…"
         updateLayers()
@@ -259,6 +273,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     is Event.WakeInfo -> store.setMacs(id, ev.macs)
+                    is Event.Features -> runOnUiThread {
+                        if (attempt == my) shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
+                    }
+                    is Event.Screens -> runOnUiThread {
+                        if (attempt == my) { screens = ev.screens; currentScreen = ev.current }
+                    }
                     is Event.Closed -> {
                         runOnUiThread { if (attempt == my) end(ev.reason) }
                         break
@@ -655,6 +675,53 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                             )
                         }
                     }
+                    if (shortcuts.isNotEmpty()) {
+                        Box {
+                            ToolButton(Icons.Default.Bolt, "Shortcuts", shortcutMenu) { shortcutMenu = true; poke() }
+                            DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
+                                shortcuts.forEach { n ->
+                                    DropdownMenuItem(
+                                        text = { Text(Core.SHORTCUTS[n]) },
+                                        leadingIcon = { Icon(shortcutIcon(n), null) },
+                                        onClick = {
+                                            shortcutMenu = false
+                                            if (session != 0L) Core.shortcut(session, n)
+                                            poke()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (screens.size >= 2) {
+                        Box {
+                            ToolButton(Icons.Default.Monitor, "Screen", screenMenu) { screenMenu = true; poke() }
+                            DropdownMenu(expanded = screenMenu, onDismissRequest = { screenMenu = false }) {
+                                screens.forEachIndexed { i, sc ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text("Screen ${i + 1} — ${sc.width}×${sc.height}")
+                                                if (sc.name.isNotBlank()) Text(sc.name, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            if (i == currentScreen) Icon(Icons.Default.Check, "Showing") else Spacer(Modifier.size(24.dp))
+                                        },
+                                        onClick = {
+                                            screenMenu = false
+                                            if (session != 0L && i != currentScreen) {
+                                                currentScreen = i
+                                                resetZoom()
+                                                Core.chooseScreen(session, i)
+                                            }
+                                            poke()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     ToolButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", false) { showHelp = true; updateLayers() }
                     if (store.showLatency) LatencyChip()
                     ToolButton(Icons.Default.Close, "End", false, tint = Color(0xFFFF8A80)) { finish() }
@@ -671,6 +738,19 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             }
             transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
         }
+    }
+
+    private fun shortcutIcon(n: Int): ImageVector = when (n) {
+        0 -> Icons.Default.SwapHoriz
+        1 -> Icons.Default.Close
+        2 -> Icons.Default.Apps
+        3 -> Icons.Default.Memory
+        4 -> Icons.Default.Lock
+        5 -> Icons.Default.Screenshot
+        6 -> Icons.Default.SportsEsports
+        7 -> Icons.Default.MoreHoriz
+        8 -> Icons.Default.DesktopWindows
+        else -> Icons.Default.Bolt
     }
 
     @Composable

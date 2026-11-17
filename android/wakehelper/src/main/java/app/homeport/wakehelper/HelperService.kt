@@ -23,6 +23,8 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import app.homeport.update.InstallReceiver
+import app.homeport.update.Updates
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.thread
@@ -63,6 +65,16 @@ class HelperService : Service() {
             }
         }
 
+        /** Updates: look ~2 min after starting, then every 6 hours. */
+        private const val FIRST_CHECK_MS = 2 * 60_000L
+        private const val CHECK_EVERY_MS = 6 * 60 * 60_000L
+
+        /** Remembers updates between runs (shared with the helper's screen). */
+        fun updatePrefs(ctx: Context) = ctx.getSharedPreferences("updates", Context.MODE_PRIVATE)
+
+        /** Where downloaded updates are kept. */
+        fun updateDir(ctx: Context) = java.io.File(ctx.filesDir, "updates")
+
         fun tvName(ctx: Context): String =
             Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
                 ?: Build.MODEL ?: "TV"
@@ -72,6 +84,10 @@ class HelperService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var screenReceiver: BroadcastReceiver? = null
+    private var updater: Thread? = null
+    /** The update being installed in the background, if any. */
+    @Volatile private var installing: String? = null
+    private val onInstall: (Int, String?) -> Unit = { status, msg -> installResult(status, msg) }
     /** Log lines from before the helper runs (kept short). */
     private val pending = ArrayDeque<String>()
     @Volatile private var destroyed = false
@@ -92,7 +108,100 @@ class HelperService : Service() {
         // Callbacks only reach the helper through use(), so they are safe before it runs and after it stops.
         watchNetwork()
         watchScreen()
+        noteIfUpdated()
+        InstallReceiver.listener = onInstall
         thread(name = "homeport-helper-start") { startHelper() }
+        updater = thread(name = "homeport-helper-updates", isDaemon = true) { updateLoop() }
+    }
+
+    // ------------------------------------------------------------ updates --
+
+    /** Set when this start follows an update (already noted). */
+    private var updatedNoted = false
+
+    /** After an update, says so once in the log, and clears what's no longer waiting. */
+    private fun noteIfUpdated() {
+        val prefs = updatePrefs(this)
+        val now = BuildConfig.VERSION_NAME
+        val before = prefs.getString("lastVersion", null)
+        if (before != null && Updates.isNewer(now, before)) {
+            note("Updated to $now.")
+            updatedNoted = true
+        }
+        prefs.edit().putString("lastVersion", now).apply()
+        val waiting = prefs.getString("waitingVersion", null)
+        if (waiting == null || !Updates.isNewer(waiting, now)) {
+            // The waiting update is installed (or older): its file can go.
+            prefs.edit().remove("waitingVersion").remove("waitingFile").apply()
+            updateDir(this).listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun updateLoop() {
+        try {
+            Thread.sleep(FIRST_CHECK_MS)
+            while (!destroyed) {
+                try {
+                    checkForUpdate()
+                } catch (e: Exception) {
+                    Log.w(TAG, "update check failed", e)
+                }
+                Thread.sleep(CHECK_EVERY_MS)
+            }
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    /**
+     * Installs a newer helper quietly in the background (Android 12 and later allow that for an
+     * app updating itself). Nothing appears on the TV. If Android wants someone to confirm, the
+     * helper only notes it, and its own screen offers "Install update" for the next time it's opened.
+     */
+    private fun checkForUpdate() {
+        val r = try {
+            Updates.latest(BuildConfig.UPDATE_URL, "wake_helper")
+        } catch (e: Exception) {
+            Log.i(TAG, "couldn't check for updates: ${e.message}")
+            return
+        }
+        if (!Updates.isNewer(r.version, BuildConfig.VERSION_NAME)) return
+        val prefs = updatePrefs(this)
+        val apk = try {
+            Updates.download(r, updateDir(this))
+        } catch (e: Exception) {
+            if (prefs.getString("failedVersion", null) != r.version) {
+                note("Couldn't download update ${r.version}: ${e.message}. It tries again later.")
+                prefs.edit().putString("failedVersion", r.version).apply()
+            }
+            return
+        }
+        prefs.edit().putString("waitingVersion", r.version).putString("waitingFile", apk.absolutePath).apply()
+        installing = r.version
+        Log.i(TAG, "installing update ${r.version}")
+        try {
+            Updates.install(this, apk, confirm = false)
+        } catch (e: Exception) {
+            installing = null
+            note("Couldn't install update ${r.version}: ${e.message}")
+        }
+    }
+
+    private fun installResult(status: Int, msg: String?) {
+        val v = installing ?: updatePrefs(this).getString("waitingVersion", null) ?: "?"
+        installing = null
+        val prefs = updatePrefs(this)
+        when (status) {
+            // Normally the helper restarts as the new version before hearing this.
+            android.content.pm.PackageInstaller.STATUS_SUCCESS -> {}
+            android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                if (prefs.getString("notedVersion", null) != v) {
+                    note("Update $v downloaded; open the helper to install it.")
+                    prefs.edit().putString("notedVersion", v).apply()
+                }
+            }
+            android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> note("Update $v wasn't installed (cancelled).")
+            else -> note("Update $v couldn't be installed: ${msg ?: "Android refused it"}.")
+        }
     }
 
     /** Starts the helper, trying again (5 s, 10 s … up to a minute apart) until it runs or the service stops. */
@@ -130,7 +239,7 @@ class HelperService : Service() {
         // Android may have to start it again itself after stopping it (no intent then).
         val why = intent?.getStringExtra("why") ?: "restarted by Android"
         if (why == Intent.ACTION_BOOT_COMPLETED) note("The TV started.")
-        else if (why == Intent.ACTION_MY_PACKAGE_REPLACED) note("The app was updated.")
+        else if (why == Intent.ACTION_MY_PACKAGE_REPLACED && !updatedNoted) note("The app was updated.")
         else if (intent == null) note("Android restarted the helper.")
         return START_STICKY
     }
@@ -138,6 +247,8 @@ class HelperService : Service() {
     override fun onDestroy() {
         note("The helper was stopped.")
         destroyed = true
+        updater?.interrupt()
+        if (InstallReceiver.listener === onInstall) InstallReceiver.listener = null
         netCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         screenReceiver?.let { runCatching { unregisterReceiver(it) } }
         rw.write {

@@ -134,6 +134,16 @@ class Store(context: Context) {
         get() = prefs.getBoolean("mutePc", true)
         set(v) = prefs.edit().putBoolean("mutePc", v).apply()
 
+    /** Look for a newer Homeport now and then when the app opens. */
+    var autoUpdate: Boolean
+        get() = prefs.getBoolean("autoUpdate", true)
+        set(v) = prefs.edit().putBoolean("autoUpdate", v).apply()
+
+    /** When the app last looked for an update (ms). */
+    var lastUpdateCheck: Long
+        get() = prefs.getLong("lastUpdateCheck", 0)
+        set(v) = prefs.edit().putLong("lastUpdateCheck", v).apply()
+
     var showLatency: Boolean
         get() = prefs.getBoolean("showLatency", true)
         set(v) = prefs.edit().putBoolean("showLatency", v).apply()

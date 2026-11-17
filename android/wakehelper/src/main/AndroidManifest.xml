@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Asked once: lets Android keep it running and restart it in the background. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Updating itself from Homeport's update channel. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:label="Homeport Wake Helper"
@@ -24,6 +27,7 @@
         android:banner="@drawable/banner"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/no_backup"
+        android:usesCleartextTraffic="${cleartext}"
         android:theme="@style/Theme.WakeHelper">
 
         <activity
@@ -52,5 +56,8 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Hears how installing an update went (see android/shared/kotlin). -->
+        <receiver android:name="app.homeport.update.InstallReceiver" android:exported="false" />
     </application>
 </manifest>

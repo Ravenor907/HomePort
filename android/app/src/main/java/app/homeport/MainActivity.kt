@@ -1,6 +1,8 @@
 package app.homeport
 
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -38,6 +40,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.homeport.ui.GoodGreen
 import app.homeport.ui.HomeportTheme
+import app.homeport.update.InstallReceiver
+import app.homeport.update.Release
+import app.homeport.update.Updates
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
@@ -48,8 +53,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 
 private enum class Screen { Home, AddPc, AddHelper, Settings, Help, Waking }
+
+/** Where updating Homeport itself stands. */
+private sealed interface Upd {
+    data object None : Upd
+    data class Ready(val r: Release) : Upd
+    data class Downloading(val r: Release, val pct: Int) : Upd
+    data class Installing(val r: Release) : Upd
+    data class NeedPermission(val r: Release) : Upd
+    data class Failed(val r: Release, val reason: String) : Upd
+}
+
+/** Updating Homeport itself, kept while the app runs (screens come and go). */
+private object UpdateState {
+    var upd by mutableStateOf<Upd>(Upd.None)
+    /** The answer to "Check for updates" in Settings. */
+    var checkMessage by mutableStateOf<String?>(null)
+    var checking by mutableStateOf(false)
+}
+
+/** Look for an update at most this often when the app opens. */
+private const val UPDATE_EVERY_MS = 6 * 60 * 60 * 1000L
 
 class MainActivity : AppCompatActivity() {
     private lateinit var store: Store
@@ -57,6 +84,11 @@ class MainActivity : AppCompatActivity() {
     private var scanned by mutableStateOf<String?>(null)
     /** A PC to wake (from the Wake button, or from a session that couldn't reach it). */
     private var waking by mutableStateOf<String?>(null)
+    // Updating Homeport itself: kept for the whole app, so turning the phone doesn't lose a download.
+    private var upd by UpdateState::upd
+    private var checkMessage by UpdateState::checkMessage
+    private var checking by UpdateState::checking
+    private val onInstall: (Int, String?) -> Unit = { status, msg -> runOnUiThread { installResult(status, msg) } }
 
     private val scan = registerForActivityResult(ScanContract()) { result ->
         result.contents?.let { scanned = it }
@@ -71,6 +103,7 @@ class MainActivity : AppCompatActivity() {
         intent.getStringExtra("pairCode")?.let { scanned = it }
         // Confirmed in onResume (a prompt can't show before the screen does).
         pendingWake = intent.getStringExtra("wake")
+        InstallReceiver.listener = onInstall
         setContent {
             HomeportTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -88,7 +121,151 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        InstallReceiver.inFront = true
         if (!unlocked) askUnlock() else confirmWake()
+        // A confirmation Android asked for while Homeport was in the background.
+        InstallReceiver.waitingConfirm?.let { InstallReceiver.waitingConfirm = null; runCatching { startActivity(it) } }
+        // Back from the "install unknown apps" setting with it turned on: carry on.
+        (upd as? Upd.NeedPermission)?.let { if (canInstall()) startUpdate(it.r) }
+        if (store.autoUpdate && System.currentTimeMillis() - store.lastUpdateCheck > UPDATE_EVERY_MS) checkUpdates(manual = false)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        InstallReceiver.inFront = false
+    }
+
+    override fun onDestroy() {
+        if (InstallReceiver.listener === onInstall) InstallReceiver.listener = null
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ updates --
+
+    private fun canInstall() = packageManager.canRequestPackageInstalls()
+
+    /** Looks for a newer Homeport. `manual`: asked in Settings, so say what was found. */
+    private fun checkUpdates(manual: Boolean) {
+        if (checking) return
+        checking = true
+        if (manual) checkMessage = "Checking…"
+        store.lastUpdateCheck = System.currentTimeMillis()
+        thread(name = "homeport-update-check") {
+            val r = runCatching { Updates.latest(BuildConfig.UPDATE_URL, "phone") }
+            runOnUiThread {
+                checking = false
+                r.onSuccess { rel ->
+                    val newer = Updates.isNewer(rel.version, BuildConfig.VERSION_NAME)
+                    if (newer && (upd is Upd.None || upd is Upd.Ready || upd is Upd.Failed)) upd = Upd.Ready(rel)
+                    if (manual) checkMessage = if (newer) "Homeport ${rel.version} is ready: see the Home screen."
+                        else "Homeport is up to date (${BuildConfig.VERSION_NAME})."
+                }.onFailure { e ->
+                    if (manual) checkMessage = "Couldn't check: ${e.message ?: "no connection"}."
+                }
+            }
+        }
+    }
+
+    /** Downloads the new version, checks it, and hands it to Android to install. */
+    private fun startUpdate(r: Release) {
+        if (!canInstall()) {
+            upd = Upd.NeedPermission(r)
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            }
+            return
+        }
+        upd = Upd.Downloading(r, 0)
+        thread(name = "homeport-update") {
+            try {
+                val apk = Updates.download(r, java.io.File(cacheDir, "updates")) { done, total ->
+                    val pct = if (total > 0) (done * 100 / total).toInt() else 0
+                    runOnUiThread { if (upd is Upd.Downloading) upd = Upd.Downloading(r, pct) }
+                }
+                runOnUiThread { upd = Upd.Installing(r) }
+                Updates.install(applicationContext, apk, confirm = true)
+            } catch (e: Exception) {
+                runOnUiThread { upd = Upd.Failed(r, e.message ?: "something went wrong") }
+            }
+        }
+    }
+
+    private fun installResult(status: Int, msg: String?) {
+        val r = when (val u = upd) {
+            is Upd.Installing -> u.r
+            is Upd.Downloading -> u.r
+            is Upd.Ready -> u.r
+            is Upd.Failed -> u.r
+            is Upd.NeedPermission -> u.r
+            Upd.None -> return
+        }
+        upd = when (status) {
+            // Android is showing its confirmation; on success Homeport restarts as the new version.
+            PackageInstaller.STATUS_PENDING_USER_ACTION, PackageInstaller.STATUS_SUCCESS -> Upd.Installing(r)
+            PackageInstaller.STATUS_FAILURE_ABORTED -> Upd.Ready(r)
+            PackageInstaller.STATUS_FAILURE_STORAGE -> Upd.Failed(r, "the phone is low on storage")
+            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                Upd.Failed(r, "Android refused it (${msg ?: "it doesn't match this app"})")
+            else -> Upd.Failed(r, msg ?: "Android couldn't install it")
+        }
+    }
+
+    @Composable
+    private fun UpdateCard() {
+        val u = upd
+        if (u is Upd.None) return
+        ElevatedCard(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Spacer(Modifier.width(12.dp))
+                    val version = when (u) {
+                        is Upd.Ready -> u.r.version
+                        is Upd.Downloading -> u.r.version
+                        is Upd.Installing -> u.r.version
+                        is Upd.NeedPermission -> u.r.version
+                        is Upd.Failed -> u.r.version
+                        Upd.None -> ""
+                    }
+                    Text(
+                        "Homeport $version is ready",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                val body = MaterialTheme.colorScheme.onSecondaryContainer
+                when (u) {
+                    is Upd.Ready -> {
+                        if (u.r.notes.isNotBlank()) Text(u.r.notes, color = body, maxLines = 6)
+                        Button(onClick = { startUpdate(u.r) }) { Text("Update") }
+                    }
+                    is Upd.Downloading -> {
+                        Text("Downloading… ${u.pct}%", color = body)
+                        LinearProgressIndicator(progress = { u.pct / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                    is Upd.Installing -> {
+                        Text("Installing. If Android asks, tap Update. Homeport closes for a moment; your PCs and settings stay.", color = body)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    is Upd.NeedPermission -> {
+                        Text(
+                            "To update itself, Homeport needs your OK to install apps: turn on \"Allow from this source\", then come back.",
+                            color = body,
+                        )
+                        Button(onClick = { startUpdate(u.r) }) { Text("Open the setting") }
+                    }
+                    is Upd.Failed -> {
+                        Text("The update didn't work: ${u.reason}.", color = body)
+                        Button(onClick = { startUpdate(u.r) }) { Text("Try again") }
+                    }
+                    Upd.None -> {}
+                }
+            }
+        }
     }
 
     /** A PC waiting to be woken once the user confirms it's them. */
@@ -265,6 +442,8 @@ class MainActivity : AppCompatActivity() {
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    UpdateCard()
+                    if (upd !is Upd.None) Spacer(Modifier.height(24.dp))
                     Box(
                         Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
@@ -293,6 +472,7 @@ class MainActivity : AppCompatActivity() {
                     contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (upd !is Upd.None) item(key = "update") { UpdateCard() }
                     items(pcs, key = { it.id }) { pc ->
                         PcCard(
                             pc, onClick = { onConnect(pc) }, onWake = { onWake(pc) },
@@ -532,6 +712,7 @@ class MainActivity : AppCompatActivity() {
         var confirmWake by remember { mutableStateOf(store.confirmWake) }
         var latency by remember { mutableStateOf(store.showLatency) }
         var mutePc by remember { mutableStateOf(store.mutePc) }
+        var autoUpdate by remember { mutableStateOf(store.autoUpdate) }
         val qualities = listOf(
             Triple("Best", 25000, 60), Triple("Balanced", 12000, 60), Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
         )
@@ -590,6 +771,19 @@ class MainActivity : AppCompatActivity() {
                     supportingContent = { Text("Ask for your fingerprint, face or screen lock when you tap Wake PC.") },
                     leadingContent = { Icon(Icons.Default.PowerSettingsNew, null) },
                     trailingContent = { Switch(confirmWake, { confirmWake = it; store.confirmWake = it }) },
+                )
+                SectionTitle("Updates")
+                ListItem(
+                    headlineContent = { Text("Check for updates automatically") },
+                    supportingContent = { Text("Now and then when Homeport opens. You choose when to install.") },
+                    leadingContent = { Icon(Icons.Default.Update, null) },
+                    trailingContent = { Switch(autoUpdate, { autoUpdate = it; store.autoUpdate = it }) },
+                )
+                ListItem(
+                    headlineContent = { Text("Check for updates") },
+                    supportingContent = { Text(checkMessage ?: "This is Homeport ${BuildConfig.VERSION_NAME}.") },
+                    leadingContent = { Icon(Icons.Default.SystemUpdate, null) },
+                    modifier = Modifier.clickable(enabled = !checking) { checkUpdates(manual = true) },
                 )
                 SectionTitle("About")
                 ListItem(

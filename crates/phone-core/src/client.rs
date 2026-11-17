@@ -348,6 +348,9 @@ impl Client {
         // Reader: messages from the PC.
         let tx = ev_tx.clone();
         let cursor = Arc::new(LatestCursor::default());
+        // What the PC said it can do; the newer messages go only to PCs that did.
+        let host_can = Arc::new(Mutex::new(HostCan::default()));
+        let can = host_can.clone();
         let latest = cursor.clone();
         let rconn = conn.clone();
         let reader = self.rt.spawn(async move {
@@ -388,9 +391,18 @@ impl Client {
                                 }
                                 Event::WakeInfo { macs }
                             }
-                            HostMsg::Features { bits, shortcuts, game_mode } => Event::Features { bits, shortcuts, game_mode },
+                            HostMsg::Features { bits, shortcuts, game_mode } => {
+                                if let Ok(mut c) = can.lock() {
+                                    c.bits = bits;
+                                    c.shortcuts = shortcuts.clone();
+                                }
+                                Event::Features { bits, shortcuts, game_mode }
+                            }
                             HostMsg::Screens { mut screens, current } => {
                                 screens.truncate(16);
+                                if let Ok(mut c) = can.lock() {
+                                    c.screens = screens.len();
+                                }
                                 Event::Screens { screens, current }
                             }
                         };
@@ -481,6 +493,7 @@ impl Client {
             next_id,
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             tasks: vec![writer, reader, video, files, sound],
+            host_can,
         })
     }
 
@@ -506,6 +519,7 @@ impl Client {
             next_id: Arc::new(AtomicU32::new(1)),
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             tasks: vec![],
+            host_can: Default::default(),
         })
     }
 }
@@ -582,6 +596,14 @@ impl Drop for Client {
     }
 }
 
+/// What the PC said it can do ([`HostMsg::Features`], [`HostMsg::Screens`]).
+#[derive(Default)]
+struct HostCan {
+    bits: u32,
+    shortcuts: Vec<proto::Shortcut>,
+    screens: usize,
+}
+
 pub struct Session {
     handle: tokio::runtime::Handle,
     events: Mutex<mpsc::Receiver<Event>>,
@@ -594,9 +616,14 @@ pub struct Session {
     /// Outgoing files go one at a time, in the order they were chosen.
     send_turn: Arc<tokio::sync::Mutex<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    host_can: Arc<Mutex<HostCan>>,
 }
 
 impl Session {
+    fn can(&self, f: impl FnOnce(&HostCan) -> bool) -> bool {
+        self.host_can.lock().map(|c| f(&c)).unwrap_or(false)
+    }
+
     /// Waits up to `timeout` for the next event.
     pub fn next_event(&self, timeout: Duration) -> Option<Event> {
         let mut rx = self.events.lock().ok()?;
@@ -634,23 +661,32 @@ impl Session {
         self.send(ClientMsg::Input(ev));
     }
 
-    /// A shortcut from the menu. Only for PCs that listed it in [`Event::Features`].
+    /// A shortcut from the menu. Sent only if the PC listed it in
+    /// [`Event::Features`] (older PCs would end the session over it).
     pub fn shortcut(&self, s: proto::Shortcut) {
-        self.send(ClientMsg::Shortcut(s));
+        if self.can(|c| c.shortcuts.contains(&s)) {
+            self.send(ClientMsg::Shortcut(s));
+        }
     }
 
-    /// A controller's new state. Only for PCs with [`proto::features::GAMEPADS`].
+    /// A controller's new state. Sent only to PCs with [`proto::features::GAMEPADS`].
     pub fn gamepad(&self, pad: u8, state: proto::PadState) {
-        self.send(ClientMsg::Gamepad { pad, state });
+        if pad < proto::pad::MAX_PADS && self.can(|c| c.bits & proto::features::GAMEPADS != 0) {
+            self.send(ClientMsg::Gamepad { pad, state });
+        }
     }
 
     pub fn gamepad_gone(&self, pad: u8) {
-        self.send(ClientMsg::GamepadGone { pad });
+        if self.can(|c| c.bits & proto::features::GAMEPADS != 0) {
+            self.send(ClientMsg::GamepadGone { pad });
+        }
     }
 
-    /// Show another screen. Only for PCs with [`proto::features::SCREENS`].
+    /// Show another screen. Sent only to PCs that listed more than `index` screens.
     pub fn choose_screen(&self, index: u32) {
-        self.send(ClientMsg::ChooseScreen { index });
+        if self.can(|c| c.bits & proto::features::SCREENS != 0 && (index as usize) < c.screens) {
+            self.send(ClientMsg::ChooseScreen { index });
+        }
     }
 
     /// Text copied on the phone, for the PC's clipboard.

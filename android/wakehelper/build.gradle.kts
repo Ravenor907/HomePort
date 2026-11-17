@@ -12,14 +12,23 @@ android {
         // Android TV 8 and later.
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5"
+        // -PversionCodeOverride / -PversionNameOverride: test builds only (e.g. a pretend newer version).
+        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toInt() ?: 6
+        versionName = (project.findProperty("versionNameOverride") as String?) ?: "0.6"
+        // Where updates are listed. -PupdateUrl=http://10.0.2.2:8000/latest.json points a test build at a local server.
+        val updateUrl = (project.findProperty("updateUrl") as String?)
+            ?: "https://github.com/Ravenor907/HomePort-updates/releases/latest/download/latest.json"
+        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
+        // Plain http only for such a test server.
+        manifestPlaceholders["cleartext"] = updateUrl.startsWith("http://").toString()
         // Many TVs run 32-bit apps even on 64-bit chips; x86 is for the TV emulator.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86") }
     }
 
     // The same Rust library as the phone app (built by tools/build-android.sh).
     sourceSets.getByName("main").jniLibs.srcDirs("../app/src/main/jniLibs")
+    // The updater, shared with the phone app.
+    sourceSets.getByName("main").kotlin.srcDirs("../shared/kotlin")
 
     signingConfigs {
         create("personal") {
@@ -42,7 +51,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

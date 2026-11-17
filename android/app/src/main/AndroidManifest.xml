@@ -4,12 +4,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Updating itself from Homeport's update channel. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:label="Homeport"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/no_backup"
+        android:usesCleartextTraffic="${cleartext}"
         android:theme="@style/Theme.Homeport">
 
         <activity
@@ -52,5 +56,8 @@
             android:screenOrientation="fullSensor"
             tools:replace="screenOrientation"
             xmlns:tools="http://schemas.android.com/tools" />
+
+        <!-- Hears how installing an update went (see android/shared/kotlin). -->
+        <receiver android:name="app.homeport.update.InstallReceiver" android:exported="false" />
     </application>
 </manifest>

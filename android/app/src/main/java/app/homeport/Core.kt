@@ -56,9 +56,21 @@ object Core {
     @JvmStatic external fun requestKeyframe(session: Long)
     @JvmStatic external fun disconnect(session: Long)
 
+    /** A shortcut from the menu, by its number (see Event.Features). PCs from 0.6 on. */
+    @JvmStatic external fun shortcut(session: Long, number: Int)
+
+    /** Show another of the PC's screens (an index into Event.Screens). PCs from 0.6 on. */
+    @JvmStatic external fun chooseScreen(session: Long, index: Int)
+
     const val BTN_LEFT = 0x110
     const val BTN_RIGHT = 0x111
     const val BTN_MIDDLE = 0x112
+
+    /** Shortcut numbers (the order of Shortcut::ALL in crates/proto) and what the menu calls them. */
+    val SHORTCUTS = listOf(
+        "Switch window", "Close window", "App menu", "Task manager", "Lock screen",
+        "Screenshot", "Steam menu", "Quick menu", "Show desktop",
+    )
 
     /** One shared client per app process. */
     @Volatile private var handle = 0L
@@ -98,6 +110,14 @@ sealed class Event {
 
     /** The PC's network cards that can wake it, comma-separated, to keep for waking it later. */
     data class WakeInfo(val macs: String) : Event()
+
+    /** What the PC can do (PCs from 0.6 on): feature bits, the shortcuts it knows (by number), and whether it's in Game Mode. */
+    data class Features(val bits: Int, val gameMode: Boolean, val shortcuts: List<Int>) : Event()
+
+    /** The PC's screens (name, width, height) and which one is showing (PCs from 0.6 on, with 2+ screens). */
+    data class Screens(val current: Int, val screens: List<ScreenInfo>) : Event()
+
+    data class ScreenInfo(val name: String, val width: Int, val height: Int)
 
     companion object {
         private fun u32(b: ByteArray, i: Int) =
@@ -142,6 +162,14 @@ sealed class Event {
             }
             12 -> AudioStart(u32(b, 1), b[5].toInt() and 0xff)
             13 -> WakeInfo(String(b, 1, b.size - 1))
+            14 -> if (b.size < 6) null else Features(u32(b, 1), b[5].toInt() != 0, (6 until b.size).map { b[it].toInt() and 0xff })
+            15 -> if (b.size < 5) null else Screens(
+                u32(b, 1),
+                String(b, 5, b.size - 5).split('\n').mapNotNull { line ->
+                    val f = line.split('\t')
+                    if (f.size < 3) null else ScreenInfo(f[0], f[1].toIntOrNull() ?: 0, f[2].toIntOrNull() ?: 0)
+                },
+            )
             else -> null
         }
     }

@@ -10,7 +10,7 @@ object WakeCore {
     @JvmStatic external fun start(dir: String, name: String, version: String): Long
     @JvmStatic external fun stop(handle: Long)
 
-    /** A new one-time pairing code (the QR text), valid for 10 minutes. */
+    /** A new one-time pairing offer, valid for 10 minutes: "QR text\nshort code" (the short code is typed on a PC or handheld). */
     @JvmStatic external fun pairingCode(handle: Long): String
     @JvmStatic external fun cancelPairing(handle: Long)
 
