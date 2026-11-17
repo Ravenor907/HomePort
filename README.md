@@ -108,6 +108,16 @@ desktops with the Flatpak): **Remote PCs** in the Homeport window.
   and Game Mode. To control other PCs *from* Game Mode, add Homeport to Steam
   once (Desktop Mode: right-click it in the app menu → Add to Steam); Steam +
   X opens the keyboard.
+- **Monitor switched off.** Many monitors disappear from the PC when switched
+  off, leaving KDE nothing to share. Homeport then asks KDE for a stand-in
+  screen (with the permission already given) and sizes it like the main
+  screen last time (on KDE, with `kscreen-doctor` run through systemd). When
+  the monitor goes off or comes back during a session, Homeport switches to
+  what is there. If KDE asks for permission again while the monitor is off,
+  its question can't be seen: Homeport stops after 20 s and says to turn the
+  monitor on and allow once. Some AMD cards switch themselves off with no
+  monitor and may fail to wake; `options amdgpu runpm=0` in
+  `/etc/modprobe.d/` keeps them on.
 
 ## Waking the PC
 
@@ -139,7 +149,7 @@ The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.
 
 ## Updates
 
-Everything updates itself once 0.6 is installed:
+Everything updates itself once 0.6 or newer is installed:
 
 - **PC or handheld:** the Flatpak remembers Homeport's update site and checks
   it (through Flatpak's own update service, about every half hour). A new
