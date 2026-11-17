@@ -73,7 +73,7 @@ pub extern "system" fn Java_app_homeport_Core_myId<'l>(env: JNIEnv<'l>, _: JClas
     env.new_string(id).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
-/// Returns "PC id\nPC name", or throws with a plain-words reason.
+/// Returns "id\nname\nkind" (kind: "pc" or "helper"), or throws with a plain-words reason.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_pair<'l>(
     mut env: JNIEnv<'l>,
@@ -88,7 +88,10 @@ pub extern "system" fn Java_app_homeport_Core_pair<'l>(
         return std::ptr::null_mut();
     };
     match c.pair(&code, &name) {
-        Ok((id, host)) => env.new_string(format!("{id}\n{host}")).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Ok(p) => env
+            .new_string(format!("{}\n{}\n{}", p.id, p.name, if p.helper { "helper" } else { "pc" }))
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
         Err(e) => {
             throw(&mut env, format!("{e:#}"));
             std::ptr::null_mut()
@@ -283,4 +286,90 @@ pub extern "system" fn Java_app_homeport_Core_disconnect<'l>(_: JNIEnv<'l>, _: J
     if s != 0 {
         unsafe { Box::from_raw(s as *mut Session) }.disconnect();
     }
+}
+
+/// Asks a wake helper to wake a PC (`macs`: comma-separated). Returns the
+/// helper's name, or throws with a plain-words reason.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_wakeVia<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    helper_id: JString<'l>,
+    pc_name: JString<'l>,
+    macs: JString<'l>,
+) -> jstring {
+    let (helper_id, pc_name, macs) = (string(&mut env, &helper_id), string(&mut env, &pc_name), string(&mut env, &macs));
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return std::ptr::null_mut();
+    };
+    match c.wake_via(&helper_id, &pc_name, &crate::wol::parse_mac_list(&macs)) {
+        Ok(name) => env.new_string(name).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// A wake helper's status as lines: "name", "version", "up seconds", "wakes",
+/// then "time\ttext" log lines (newest last). Throws if it can't be reached.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_helperStatus<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    helper_id: JString<'l>,
+) -> jstring {
+    let helper_id = string(&mut env, &helper_id);
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return std::ptr::null_mut();
+    };
+    match c.helper_status(&helper_id) {
+        Ok(s) => {
+            let one_line = |t: &str| t.replace(['\n', '\t'], " ");
+            let mut out = format!("{}\n{}\n{}\n{}\n", one_line(&s.name), one_line(&s.version), s.up_secs, s.wakes);
+            for (t, text) in &s.log {
+                out += &format!("{t}\t{}\n", one_line(text));
+            }
+            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Whether the PC answers within `timeout_ms`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_reachable<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    host_id: JString<'l>,
+    timeout_ms: jint,
+) -> jboolean {
+    let host_id = string(&mut env, &host_id);
+    match unsafe { client(h) } {
+        Some(c) => c.reachable(&host_id, Duration::from_millis(timeout_ms.max(100) as u64)) as jboolean,
+        None => 0,
+    }
+}
+
+/// Sends wake packets on the network this phone is on (`macs` and
+/// `broadcasts`: comma-separated). Returns packets sent (0 if none could be).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_wakeLocal<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    macs: JString<'l>,
+    broadcasts: JString<'l>,
+) -> jint {
+    let (macs, broadcasts) = (string(&mut env, &macs), string(&mut env, &broadcasts));
+    crate::wol::send_wake(&crate::wol::parse_mac_list(&macs), &crate::wol::parse_ipv4_list(&broadcasts))
+        .map(|n| n as jint)
+        .unwrap_or(0)
 }

@@ -144,7 +144,7 @@ pub fn start_pairing(server: &Server) -> Result<(String, u64)> {
     config::save_offer(&server.paths, &secret)?;
     server.bump();
     Ok((
-        PairingCode { host_id: server.endpoint.id().to_string(), secret }.encode(),
+        PairingCode { host_id: server.endpoint.id().to_string(), secret, helper: false }.encode(),
         config::PAIRING_OFFER_SECS,
     ))
 }

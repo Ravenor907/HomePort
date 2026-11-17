@@ -5,7 +5,11 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Pc(val id: String, val name: String, val lastUsed: Long = 0)
+/** A paired PC. `macs`: its network cards that can wake it (comma-separated), learned while connected. */
+data class Pc(val id: String, val name: String, val lastUsed: Long = 0, val macs: String = "")
+
+/** A paired wake helper (a TV or other always-on device at home that wakes PCs). */
+data class Helper(val id: String, val name: String)
 
 /**
  * App-private storage: the phone's key and the PCs it is paired with.
@@ -25,30 +29,69 @@ class Store(context: Context) {
     fun pcs(): List<Pc> {
         val arr = JSONArray(prefs.getString("pcs", "[]"))
         return (0 until arr.length()).map {
-            arr.getJSONObject(it).let { o -> Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0)) }
+            arr.getJSONObject(it).let { o ->
+                Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0), o.optString("macs", ""))
+            }
         }
     }
 
+    @Synchronized
     private fun write(list: List<Pc>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed)) }
+        list.forEach {
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed).put("macs", it.macs))
+        }
         prefs.edit().putString("pcs", arr.toString()).apply()
     }
 
-    /** Adds or replaces a PC, keeping the list order. */
+    /** Adds a PC, or renames it when paired again (keeping what was learned about it), keeping the list order. */
+    @Synchronized
     fun savePc(pc: Pc) {
         val list = pcs()
-        write(if (list.any { it.id == pc.id }) list.map { if (it.id == pc.id) pc else it } else list + pc)
+        write(
+            if (list.any { it.id == pc.id }) list.map { if (it.id == pc.id) it.copy(name = pc.name) else it }
+            else list + pc,
+        )
     }
 
+    /** Remembers the PC's network cards (sent by the PC in each session). */
+    @Synchronized
+    fun setMacs(id: String, macs: String) {
+        if (macs.isNotBlank() && pcs().any { it.id == id && it.macs != macs }) write(pcs().map { if (it.id == id) it.copy(macs = macs) else it })
+    }
+
+    fun helpers(): List<Helper> {
+        val arr = JSONArray(prefs.getString("helpers", "[]"))
+        return (0 until arr.length()).map { arr.getJSONObject(it).let { o -> Helper(o.getString("id"), o.getString("name")) } }
+    }
+
+    @Synchronized
+    private fun writeHelpers(list: List<Helper>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name)) }
+        prefs.edit().putString("helpers", arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun saveHelper(h: Helper) {
+        val list = helpers()
+        writeHelpers(if (list.any { it.id == h.id }) list.map { if (it.id == h.id) h else it } else list + h)
+    }
+
+    @Synchronized
+    fun removeHelper(id: String) = writeHelpers(helpers().filter { it.id != id })
+
+    @Synchronized
     fun renamePc(id: String, name: String) {
         write(pcs().map { if (it.id == id) it.copy(name = name) else it })
     }
 
+    @Synchronized
     fun markUsed(id: String) {
         write(pcs().map { if (it.id == id) it.copy(lastUsed = System.currentTimeMillis()) else it })
     }
 
+    @Synchronized
     fun removePc(id: String) = write(pcs().filter { it.id != id })
 
     var kbps: Int

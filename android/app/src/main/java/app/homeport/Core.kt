@@ -11,8 +11,20 @@ object Core {
     @JvmStatic external fun destroy(handle: Long)
     @JvmStatic external fun myId(handle: Long): String
 
-    /** Returns "pcId\npcName"; throws IllegalStateException with a plain-words reason. */
+    /** Returns "id\nname\nkind" (kind: "pc" or "helper"); throws IllegalStateException with a plain-words reason. */
     @JvmStatic external fun pair(handle: Long, code: String, deviceName: String): String
+
+    /** Asks a wake helper to wake a PC (`macs` comma-separated). Returns the helper's name; throws with the reason. */
+    @JvmStatic external fun wakeVia(handle: Long, helperId: String, pcName: String, macs: String): String
+
+    /** A wake helper's status: lines "name", "version", "up seconds", "wakes", then "time\ttext" log lines. Throws if unreachable. */
+    @JvmStatic external fun helperStatus(handle: Long, helperId: String): String
+
+    /** Whether the PC answers within timeoutMs. */
+    @JvmStatic external fun reachable(handle: Long, hostId: String, timeoutMs: Int): Boolean
+
+    /** Sends wake packets on the network this phone is on. Returns packets sent (0: none). */
+    @JvmStatic external fun wakeLocal(macs: String, broadcasts: String): Int
 
     @JvmStatic external fun connect(
         handle: Long, hostId: String, deviceName: String,
@@ -82,6 +94,9 @@ sealed class Event {
     /** The PC's sound starts (or starts again); packets come from Core.nextAudio. */
     data class AudioStart(val sampleRate: Int, val channels: Int) : Event()
 
+    /** The PC's network cards that can wake it, comma-separated, to keep for waking it later. */
+    data class WakeInfo(val macs: String) : Event()
+
     companion object {
         private fun u32(b: ByteArray, i: Int) =
             (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8) or
@@ -124,6 +139,7 @@ sealed class Event {
                 else CursorShape(w, h, u16(b, 5), u16(b, 7), u32(b, 9), u32(b, 13), argb(b, 17, w * h))
             }
             12 -> AudioStart(u32(b, 1), b[5].toInt() and 0xff)
+            13 -> WakeInfo(String(b, 1, b.size - 1))
             else -> null
         }
     }

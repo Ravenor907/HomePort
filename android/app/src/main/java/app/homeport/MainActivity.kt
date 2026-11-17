@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,15 +40,22 @@ import app.homeport.ui.HomeportTheme
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Screen { Home, AddPc, Settings, Help }
+private enum class Screen { Home, AddPc, AddHelper, Settings, Help, Waking }
 
 class MainActivity : AppCompatActivity() {
     private lateinit var store: Store
     private var unlocked by mutableStateOf(false)
     private var scanned by mutableStateOf<String?>(null)
+    /** A PC to wake (from the Wake button, or from a session that couldn't reach it). */
+    private var waking by mutableStateOf<String?>(null)
 
     private val scan = registerForActivityResult(ScanContract()) { result ->
         result.contents?.let { scanned = it }
@@ -59,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         unlocked = !store.appLock
         // A pairing code can also arrive in the launch intent (tests, sharing).
         intent.getStringExtra("pairCode")?.let { scanned = it }
+        intent.getStringExtra("wake")?.let { waking = it }
         setContent {
             HomeportTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -66,6 +76,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra("wake")?.let { waking = it }
+        intent.getStringExtra("pairCode")?.let { scanned = it }
     }
 
     override fun onResume() {
@@ -100,7 +116,7 @@ class MainActivity : AppCompatActivity() {
     private fun startScan() {
         scan.launch(ScanOptions().apply {
             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            setPrompt("Point at the code in Homeport on your PC")
+            setPrompt("Point at the Homeport code on the screen")
             setBeepEnabled(false)
             setOrientationLocked(false)
         })
@@ -122,26 +138,43 @@ class MainActivity : AppCompatActivity() {
         var screen by remember { mutableStateOf(if (scanned != null) Screen.AddPc else Screen.Home) }
         var pcs by remember { mutableStateOf(store.pcs()) }
         val refresh = { pcs = store.pcs() }
-        LaunchedEffect(scanned) { if (scanned != null) screen = Screen.AddPc }
+        LaunchedEffect(scanned) { if (scanned != null && screen != Screen.AddHelper) screen = Screen.AddPc }
+        LaunchedEffect(waking) { if (waking != null) screen = Screen.Waking }
         LifecycleResume { refresh() }
-        BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
+        val backTo = if (screen == Screen.AddHelper) Screen.Settings else Screen.Home
+        BackHandler(enabled = screen != Screen.Home) { waking = null; screen = backTo }
 
         when (screen) {
             Screen.Home -> HomeScreen(
                 pcs = pcs,
                 onConnect = { connect(it) },
+                onWake = { waking = it.id },
                 onAdd = { screen = Screen.AddPc },
                 onSettings = { screen = Screen.Settings },
                 onHelp = { screen = Screen.Help },
                 onRename = { pc, name -> store.renamePc(pc.id, name); refresh() },
                 onRemove = { store.removePc(it.id); refresh() },
             )
-            Screen.AddPc -> AddPcScreen(
-                onBack = { scanned = null; screen = Screen.Home; refresh() },
+            Screen.AddPc, Screen.AddHelper -> AddPcScreen(
+                helperMode = screen == Screen.AddHelper,
+                onBack = { scanned = null; screen = backTo; refresh() },
                 onConnect = { pc -> scanned = null; refresh(); screen = Screen.Home; connect(pc) },
             )
-            Screen.Settings -> SettingsScreen(onBack = { screen = Screen.Home })
+            Screen.Settings -> SettingsScreen(onBack = { screen = Screen.Home }, onAddHelper = { screen = Screen.AddHelper })
             Screen.Help -> HelpScreen(onBack = { screen = Screen.Home })
+            Screen.Waking -> {
+                val pc = pcs.firstOrNull { it.id == waking }
+                if (pc == null) {
+                    LaunchedEffect(Unit) { waking = null; screen = Screen.Home }
+                } else {
+                    WakingScreen(
+                        pc,
+                        onBack = { waking = null; screen = Screen.Home },
+                        onOnline = { waking = null; screen = Screen.Home; connect(pc) },
+                        onSetUpHelper = { waking = null; screen = Screen.AddHelper },
+                    )
+                }
+            }
         }
     }
 
@@ -150,6 +183,7 @@ class MainActivity : AppCompatActivity() {
     private fun HomeScreen(
         pcs: List<Pc>,
         onConnect: (Pc) -> Unit,
+        onWake: (Pc) -> Unit,
         onAdd: () -> Unit,
         onSettings: () -> Unit,
         onHelp: () -> Unit,
@@ -209,7 +243,10 @@ class MainActivity : AppCompatActivity() {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(pcs, key = { it.id }) { pc ->
-                        PcCard(pc, onClick = { onConnect(pc) }, onRename = { renaming = pc }, onRemove = { removing = pc })
+                        PcCard(
+                            pc, onClick = { onConnect(pc) }, onWake = { onWake(pc) },
+                            onRename = { renaming = pc }, onRemove = { removing = pc },
+                        )
                     }
                 }
             }
@@ -245,9 +282,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     @Composable
-    private fun PcCard(pc: Pc, onClick: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit) {
+    private fun PcCard(pc: Pc, onClick: () -> Unit, onWake: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit) {
         var menu by remember { mutableStateOf(false) }
         ElevatedCard(onClick = onClick, Modifier.fillMaxWidth()) {
+          Column {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primaryContainer),
@@ -272,19 +310,29 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            // Known once the phone has connected to this PC (since 0.5).
+            if (pc.macs.isNotEmpty()) {
+                FilledTonalButton(onClick = onWake, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp).fillMaxWidth()) {
+                    Icon(Icons.Default.PowerSettingsNew, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Wake PC")
+                }
+            }
+          }
         }
     }
 
     private sealed interface PairState {
         data object Idle : PairState
         data object Working : PairState
-        data class Done(val pc: Pc) : PairState
+        /** `pc` is null when a wake helper was paired. */
+        data class Done(val name: String, val pc: Pc?) : PairState
         data class Failed(val reason: String) : PairState
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun AddPcScreen(onBack: () -> Unit, onConnect: (Pc) -> Unit) {
+    private fun AddPcScreen(helperMode: Boolean, onBack: () -> Unit, onConnect: (Pc) -> Unit) {
         var state by remember { mutableStateOf<PairState>(PairState.Idle) }
         var typing by remember { mutableStateOf(false) }
         var code by remember { mutableStateOf("") }
@@ -295,10 +343,17 @@ class MainActivity : AppCompatActivity() {
             scope.launch {
                 state = withContext(Dispatchers.IO) {
                     try {
-                        val (id, name) = Core.pair(Core.client(store), c.trim(), deviceName()).split("\n", limit = 2)
-                        val pc = Pc(id, name)
-                        store.savePc(pc)
-                        PairState.Done(pc)
+                        val parts = Core.pair(Core.client(store), c.trim(), deviceName()).split("\n")
+                        val (id, name) = parts
+                        // Either kind of code works on either screen.
+                        if (parts.getOrNull(2) == "helper") {
+                            store.saveHelper(Helper(id, name))
+                            PairState.Done(name, null)
+                        } else {
+                            val pc = Pc(id, name)
+                            store.savePc(pc)
+                            PairState.Done(name, pc)
+                        }
                     } catch (e: Exception) {
                         PairState.Failed(e.message ?: "Something went wrong.")
                     }
@@ -309,7 +364,7 @@ class MainActivity : AppCompatActivity() {
 
         Scaffold(topBar = {
             TopAppBar(
-                title = { Text("Add a PC") },
+                title = { Text(if (helperMode) "Add a wake helper" else "Add a PC") },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
         }) { pad ->
@@ -318,19 +373,29 @@ class MainActivity : AppCompatActivity() {
                     PairState.Working -> CenterMessage {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(20.dp))
-                        Text("Pairing with your PC…", style = MaterialTheme.typography.titleMedium)
+                        Text(if (helperMode) "Pairing with the wake helper…" else "Pairing with your PC…", style = MaterialTheme.typography.titleMedium)
                     }
                     is PairState.Done -> CenterMessage {
                         Box(Modifier.size(80.dp).clip(CircleShape).background(GoodGreen), contentAlignment = Alignment.Center) {
                             Icon(Icons.Default.Check, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.surface)
                         }
                         Spacer(Modifier.height(20.dp))
-                        Text("Paired with ${s.pc.name}", style = MaterialTheme.typography.headlineSmall)
+                        Text("Paired with ${s.name}", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(8.dp))
-                        Text("You can now connect to it from anywhere.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(28.dp))
-                        Button(onClick = { onConnect(s.pc) }) { Text("Connect now") }
-                        TextButton(onClick = onBack) { Text("Done") }
+                        if (s.pc != null) {
+                            Text("You can now connect to it from anywhere.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(28.dp))
+                            Button(onClick = { onConnect(s.pc) }) { Text("Connect now") }
+                            TextButton(onClick = onBack) { Text("Done") }
+                        } else {
+                            Text(
+                                "It can now wake your PCs while you're away. Tap \"Wake PC\" on a PC to use it.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(28.dp))
+                            Button(onClick = onBack) { Text("Done") }
+                        }
                     }
                     else -> {
                         if (s is PairState.Failed) {
@@ -343,11 +408,19 @@ class MainActivity : AppCompatActivity() {
                             }
                             Spacer(Modifier.height(20.dp))
                         }
-                        Text("On your PC", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(12.dp))
-                        Step(1, "Open Homeport from the app menu, or click its icon in the system tray.")
-                        Step(2, "Click \"Pair a phone\". A code appears.")
-                        Step(3, "Scan it with this phone.")
+                        if (helperMode) {
+                            Text("On your TV", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(12.dp))
+                            Step(1, "Open Homeport Wake Helper (install it on the TV first).")
+                            Step(2, "Choose \"Pair a phone\". A code appears.")
+                            Step(3, "Scan it with this phone.")
+                        } else {
+                            Text("On your PC", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(12.dp))
+                            Step(1, "Open Homeport from the app menu, or click its icon in the system tray.")
+                            Step(2, "Click \"Pair a phone\". A code appears.")
+                            Step(3, "Scan it with this phone.")
+                        }
                         Spacer(Modifier.height(28.dp))
                         Button(
                             onClick = { startScan() },
@@ -370,7 +443,11 @@ class MainActivity : AppCompatActivity() {
                                 minLines = 2,
                             )
                             Spacer(Modifier.height(8.dp))
-                            FilledTonalButton(onClick = { pair(code) }, enabled = code.startsWith("homeport1:"), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                onClick = { pair(code) },
+                                enabled = code.trim().startsWith("homeport1:") || code.trim().startsWith("homeportwake1:"),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 Text("Pair")
                             }
                         }
@@ -396,7 +473,7 @@ class MainActivity : AppCompatActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun SettingsScreen(onBack: () -> Unit) {
+    private fun SettingsScreen(onBack: () -> Unit, onAddHelper: () -> Unit) {
         var touch by remember { mutableStateOf(store.touchMode) }
         var speed by remember { mutableFloatStateOf(store.pointerSpeed) }
         var quality by remember { mutableIntStateOf(store.kbps) }
@@ -411,7 +488,8 @@ class MainActivity : AppCompatActivity() {
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
         }) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 8.dp)) {
+            Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                WakeHelpersSection(onAddHelper)
                 SectionTitle("Controls")
                 ListItem(
                     headlineContent = { Text("Start in touch mode") },
@@ -457,6 +535,251 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------------ waking --
+
+    private enum class StepState { Running, Done, Failed, Skipped }
+
+    private data class WakeStep(val text: String, val state: StepState)
+
+    /**
+     * Sends the wake signal every way available, then waits for the PC to answer:
+     * directly on the network this phone is on (works at home), and through each
+     * paired wake helper (works from anywhere).
+     */
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun WakingScreen(pc: Pc, onBack: () -> Unit, onOnline: () -> Unit, onSetUpHelper: () -> Unit) {
+        var steps by remember { mutableStateOf(listOf<WakeStep>()) }
+        var failure by remember { mutableStateOf<String?>(null) }
+        var noWay by remember { mutableStateOf(false) }
+        var round by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(pc.id, round) {
+            steps = listOf()
+            failure = null
+            noWay = false
+            fun set(i: Int, st: WakeStep) {
+                steps = steps.toMutableList().also { if (i < it.size) it[i] = st else it.add(st) }
+            }
+            val client = withContext(Dispatchers.IO) { Core.client(store) }
+            val helpers = store.helpers()
+            // Asks everything that can wake the PC; returns how many ways worked.
+            suspend fun sendAll(show: Boolean): Int = coroutineScope {
+                // Steps update on the main thread; only the network calls run in the background.
+                val local = async {
+                    val bc = LocalNet.broadcasts(this@MainActivity)
+                    val i = 0
+                    if (bc == null) {
+                        if (show) set(i, WakeStep("Not on Wi-Fi, so not sent from this phone", StepState.Skipped))
+                        0
+                    } else {
+                        if (show) set(i, WakeStep("Sending the wake signal on this Wi-Fi…", StepState.Running))
+                        val n = withContext(Dispatchers.IO) { Core.wakeLocal(pc.macs, bc) }
+                        if (show) set(i, if (n > 0) WakeStep("Sent the wake signal on this Wi-Fi", StepState.Done)
+                            else WakeStep("Couldn't send on this Wi-Fi", StepState.Failed))
+                        if (n > 0) 1 else 0
+                    }
+                }
+                val viaHelpers = helpers.mapIndexed { k, h ->
+                    async {
+                        val i = 1 + k
+                        if (show) set(i, WakeStep("Asking ${h.name}…", StepState.Running))
+                        try {
+                            val name = withContext(Dispatchers.IO) { Core.wakeVia(client, h.id, pc.name, pc.macs) }
+                            if (show) set(i, WakeStep("$name sent the wake signal", StepState.Done))
+                            1
+                        } catch (e: Exception) {
+                            if (show) set(i, WakeStep("${h.name}: ${e.message ?: "didn't answer"}", StepState.Failed))
+                            0
+                        }
+                    }
+                }
+                (listOf(local) + viaHelpers).awaitAll().sum()
+            }
+
+            // Already awake? Then there is nothing to do.
+            if (withContext(Dispatchers.IO) { Core.reachable(client, pc.id, 3000) }) {
+                onOnline()
+                return@LaunchedEffect
+            }
+            val ways = sendAll(show = true)
+            if (ways == 0) {
+                noWay = helpers.isEmpty()
+                failure = if (helpers.isEmpty())
+                    "This phone isn't on Wi-Fi and no wake helper is set up, so nothing could wake ${pc.name}."
+                else "Nothing could send the wake signal. Check that the wake helper is plugged in and online."
+                return@LaunchedEffect
+            }
+            val wait = steps.size
+            set(wait, WakeStep("Waiting for ${pc.name} to come online…", StepState.Running))
+            val start = System.currentTimeMillis()
+            var resent = 0
+            while (isActive && System.currentTimeMillis() - start < 120_000) {
+                val tryStart = System.currentTimeMillis()
+                if (withContext(Dispatchers.IO) { Core.reachable(client, pc.id, 4000) }) {
+                    set(wait, WakeStep("${pc.name} is online", StepState.Done))
+                    onOnline()
+                    return@LaunchedEffect
+                }
+                // A wake packet can get lost; send again a couple of times.
+                val secs = (System.currentTimeMillis() - start) / 1000
+                if ((resent == 0 && secs >= 20) || (resent == 1 && secs >= 50)) {
+                    resent++
+                    sendAll(show = false)
+                }
+                // At most one try a second, also when a try fails at once (e.g. no internet).
+                delay((1000 - (System.currentTimeMillis() - tryStart)).coerceAtLeast(0))
+            }
+            set(wait, WakeStep("${pc.name} didn't come online", StepState.Failed))
+            failure = "The wake signal went out, but ${pc.name} didn't answer within 2 minutes."
+        }
+
+        Scaffold(topBar = {
+            TopAppBar(
+                title = { Text("Wake ${pc.name}") },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            )
+        }) { pad ->
+            Column(
+                Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    if (failure == null) "Waking ${pc.name}…" else "${pc.name} didn't wake up",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+                if (failure == null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("This usually takes 5–30 seconds.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(24.dp))
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        if (steps.isEmpty()) StepRow(WakeStep("Checking whether ${pc.name} is already on…", StepState.Running))
+                        steps.forEach { StepRow(it) }
+                    }
+                }
+                failure?.let { f ->
+                    Spacer(Modifier.height(20.dp))
+                    Text(f, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(12.dp))
+                    if (!noWay) {
+                        Text(
+                            "Wake-on-LAN works from sleep when the PC is plugged in with a network cable. If it was shut down, " +
+                                "or the cable is out, it can't wake. If it never wakes, turn on \"Wake on LAN\" (or \"Resume by PCI-E\") " +
+                                "in the PC's BIOS.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    if (noWay) {
+                        Button(onClick = onSetUpHelper) { Text("Set up a wake helper") }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { round++ }) { Text("Try again") }
+                        TextButton(onClick = onBack) { Text("Back") }
+                    }
+                } ?: run {
+                    Spacer(Modifier.height(24.dp))
+                    OutlinedButton(onClick = onBack) { Text("Cancel") }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun StepRow(step: WakeStep) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                when (step.state) {
+                    StepState.Running -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                    StepState.Done -> Box(Modifier.size(28.dp).clip(CircleShape).background(GoodGreen), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.surface)
+                    }
+                    StepState.Failed -> Icon(Icons.Default.ErrorOutline, null, tint = MaterialTheme.colorScheme.error)
+                    StepState.Skipped -> Icon(Icons.Default.RemoveCircleOutline, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            Text(
+                step.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (step.state == StepState.Skipped) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+
+    /** Settings: the paired wake helpers, a status check for each, and adding one. */
+    @Composable
+    private fun WakeHelpersSection(onAddHelper: () -> Unit) {
+        var helpers by remember { mutableStateOf(store.helpers()) }
+        val status = remember { mutableStateMapOf<String, String>() }
+        var removing by remember { mutableStateOf<Helper?>(null) }
+        val scope = rememberCoroutineScope()
+        fun check(h: Helper) {
+            status[h.id] = "Checking…"
+            scope.launch {
+                status[h.id] = withContext(Dispatchers.IO) {
+                    try {
+                        val lines = Core.helperStatus(Core.client(store), h.id).split("\n")
+                        val up = lines.getOrNull(2)?.toLongOrNull() ?: 0
+                        val since = DateUtils.getRelativeTimeSpanString(System.currentTimeMillis() - up * 1000)
+                        "Ready · started $since"
+                    } catch (e: Exception) {
+                        "Can't reach it: ${e.message ?: "no answer"}"
+                    }
+                }
+            }
+        }
+        LaunchedEffect(helpers) { helpers.forEach { if (it.id !in status) check(it) } }
+
+        SectionTitle("Waking your PC")
+        helpers.forEach { h ->
+            ListItem(
+                headlineContent = { Text(h.name) },
+                supportingContent = { Text(status[h.id] ?: "") },
+                leadingContent = { Icon(Icons.Default.Tv, null) },
+                trailingContent = { IconButton(onClick = { removing = h }) { Icon(Icons.Default.DeleteOutline, "Remove ${h.name}") } },
+                modifier = Modifier.clickable { check(h) },
+            )
+        }
+        ListItem(
+            headlineContent = { Text("Add a wake helper") },
+            leadingContent = { Icon(Icons.Default.Add, null) },
+            modifier = Modifier.clickable(onClick = onAddHelper),
+        )
+        Text(
+            "A wake helper is a device at home that stays on, like a TV with the Homeport Wake Helper app. " +
+                "When you're away, it wakes your sleeping PC for you. On the home Wi-Fi this phone wakes it by itself.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        removing?.let { h ->
+            AlertDialog(
+                onDismissRequest = { removing = null },
+                icon = { Icon(Icons.Default.DeleteOutline, null) },
+                title = { Text("Remove ${h.name}?") },
+                text = { Text("This phone won't use it to wake PCs any more. To also remove this phone from it, use the TV.") },
+                confirmButton = {
+                    TextButton(onClick = { store.removeHelper(h.id); helpers = store.helpers(); removing = null }) { Text("Remove") }
+                },
+                dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+            )
+        }
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun HelpScreen(onBack: () -> Unit) {
@@ -473,6 +796,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 item { SectionTitle("Clipboard and files") }
                 items(CLIP_FILES) { t ->
+                    ListItem(headlineContent = { Text(t.first) }, supportingContent = { Text(t.second) })
+                }
+                item { SectionTitle("Waking a sleeping PC") }
+                items(WAKE) { t ->
                     ListItem(headlineContent = { Text(t.first) }, supportingContent = { Text(t.second) })
                 }
                 item { SectionTitle("If something doesn't work") }
@@ -500,6 +827,12 @@ private val CLIP_FILES = listOf(
     "Paste on the PC" to "Tap \"Send\" in the toolbar, then \"Paste phone clipboard\": what you copied on the phone is pasted where the PC's cursor is. (In a terminal, use the PC's own paste instead.)",
     "Send files to the PC" to "Tap \"Send\" in the toolbar, then \"File…\", or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
     "Get files from the PC" to "While connected, choose \"Send files\" in Homeport on the PC or its tray icon. They land in the Homeport folder inside the phone's Downloads.",
+)
+
+private val WAKE = listOf(
+    "Wake PC" to "After you've connected to a PC once, its card shows \"Wake PC\". At home on Wi-Fi the phone wakes it directly.",
+    "From anywhere" to "Install Homeport Wake Helper on a device at home that stays on (like an Android or Google TV) and pair it under Settings → Waking your PC.",
+    "It doesn't wake" to "The PC must be asleep (not shut down) and connected with a network cable. Some PCs need \"Wake on LAN\" turned on in the BIOS.",
 )
 
 private val TROUBLE = listOf(

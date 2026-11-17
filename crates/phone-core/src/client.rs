@@ -3,7 +3,8 @@
 
 use anyhow::{Context, Result};
 use homeport_proto::{
-    self as proto, ClientMsg, Codec, FileOffer, FileReply, HostMsg, InputEvent, PairRequest, PairResponse, PairingCode,
+    self as proto, ClientMsg, Codec, FileOffer, FileReply, HelperStatus, HostMsg, InputEvent, PairRequest, PairResponse,
+    PairingCode, WakeReply, WakeRequest,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, SecretKey};
@@ -60,6 +61,16 @@ pub enum Event {
     CursorShape { width: u16, height: u16, hot_x: u16, hot_y: u16, screen_width: u32, screen_height: u32, rgba: Vec<u8> },
     /// The PC's sound starts (or starts again): Opus packets follow, read with [`Session::next_audio`].
     AudioStart { sample_rate: u32, channels: u8 },
+    /// The PC's network cards that can wake it, to keep for [`Client::wake_via`].
+    WakeInfo { macs: Vec<[u8; 6]> },
+}
+
+/// Something paired: a PC, or a wake helper (a TV or other always-on device).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paired {
+    pub id: String,
+    pub name: String,
+    pub helper: bool,
 }
 
 /// Opus packets from the PC, waiting for the app's audio thread. Kept short, so
@@ -145,14 +156,19 @@ impl Client {
         Ok(())
     }
 
-    /// Pairs with a PC using the code from its QR. Returns (PC id, PC name).
-    pub fn pair(&self, code: &str, device_name: &str) -> Result<(String, String)> {
+    /// Pairs with a PC, or a wake helper, using the code from its QR.
+    pub fn pair(&self, code: &str, device_name: &str) -> Result<Paired> {
         let code = PairingCode::decode(code)?;
-        let host = EndpointId::from_str(&code.host_id).context("pairing code has a bad PC id")?;
+        let host = EndpointId::from_str(&code.host_id).context("pairing code has a bad id")?;
+        let unreachable = if code.helper {
+            "couldn't reach the wake helper (is it on, with the Homeport Wake Helper app open?)"
+        } else {
+            "couldn't reach the PC (is Homeport running there?)"
+        };
         self.rt.block_on(async {
             let conn = tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_PAIR))
                 .await
-                .context("couldn't reach the PC (is Homeport running there?)")??;
+                .context(unreachable)??;
             let (mut send, mut recv) = conn.open_bi().await?;
             proto::write_msg(&mut send, &PairRequest { secret: code.secret, device_name: device_name.into() }).await?;
             send.finish()?;
@@ -162,8 +178,74 @@ impl Client {
                 .context("the PC closed the connection")?;
             conn.close(0u32.into(), b"done");
             match resp {
-                PairResponse::Accepted { host_name } => Ok((code.host_id.clone(), host_name)),
+                PairResponse::Accepted { host_name } => {
+                    Ok(Paired { id: code.host_id.clone(), name: host_name, helper: code.helper })
+                }
                 PairResponse::Refused { reason } => anyhow::bail!(reason),
+            }
+        })
+    }
+
+    /// One request to a wake helper.
+    fn ask_helper(&self, helper_id: &str, req: &WakeRequest) -> Result<WakeReply> {
+        let helper = EndpointId::from_str(helper_id).context("bad wake helper id")?;
+        self.rt.block_on(async {
+            let conn = tokio::time::timeout(Duration::from_secs(20), self.endpoint.connect(helper, proto::ALPN_WAKE))
+                .await
+                .context("couldn't reach the wake helper (is it plugged in and online?)")?
+                .context("the wake helper refused the connection")?;
+            let r = async {
+                let (mut send, mut recv) = conn.open_bi().await?;
+                proto::write_msg(&mut send, req).await?;
+                send.finish()?;
+                tokio::time::timeout(Duration::from_secs(15), proto::read_msg::<_, WakeReply>(&mut recv))
+                    .await
+                    .context("the wake helper didn't answer")??
+                    .context("the wake helper closed the connection")
+            }
+            .await;
+            let r = match r {
+                Err(_) if matches!(conn.close_reason(), Some(iroh::endpoint::ConnectionError::ApplicationClosed(ref c)) if &c.reason[..] == b"not paired") => {
+                    Err(anyhow::anyhow!("The wake helper doesn't know this phone any more. Pair it again."))
+                }
+                r => r,
+            };
+            conn.close(0u32.into(), b"done");
+            r
+        })
+    }
+
+    /// Asks a wake helper at home to wake a PC. Returns the helper's name.
+    pub fn wake_via(&self, helper_id: &str, pc_name: &str, macs: &[[u8; 6]]) -> Result<String> {
+        anyhow::ensure!(!macs.is_empty(), "this phone doesn't know the PC's network card yet; connect to it once first");
+        let req = WakeRequest::Wake { pc_name: pc_name.into(), macs: macs.to_vec() };
+        match self.ask_helper(helper_id, &req)? {
+            WakeReply::Sent { helper_name, .. } => Ok(helper_name),
+            WakeReply::Refused { reason } => anyhow::bail!(reason),
+            WakeReply::Status(_) => anyhow::bail!("the wake helper answered something else"),
+        }
+    }
+
+    /// How a wake helper is doing.
+    pub fn helper_status(&self, helper_id: &str) -> Result<HelperStatus> {
+        match self.ask_helper(helper_id, &WakeRequest::Status)? {
+            WakeReply::Status(s) => Ok(s),
+            WakeReply::Refused { reason } => anyhow::bail!(reason),
+            WakeReply::Sent { .. } => anyhow::bail!("the wake helper answered something else"),
+        }
+    }
+
+    /// Whether the PC answers within `timeout` (used while it wakes up). Opens
+    /// and closes a files connection, which the PC accepts quietly.
+    pub fn reachable(&self, host_id: &str, timeout: Duration) -> bool {
+        let Ok(host) = EndpointId::from_str(host_id) else { return false };
+        self.rt.block_on(async {
+            match tokio::time::timeout(timeout, self.endpoint.connect(host, proto::ALPN_FILES)).await {
+                Ok(Ok(conn)) => {
+                    conn.close(0u32.into(), b"probe");
+                    true
+                }
+                _ => false,
             }
         })
     }
@@ -190,6 +272,7 @@ impl Client {
                 fps: opts.fps,
                 draws_cursor: opts.draws_cursor,
                 audio: opts.audio,
+                caps: proto::caps::WAKE_INFO,
             },
         ))?;
 
@@ -242,6 +325,15 @@ impl Client {
                                 Event::CursorShape { width, height, hot_x, hot_y, screen_width, screen_height, rgba }
                             }
                             HostMsg::AudioStart { sample_rate, channels } => Event::AudioStart { sample_rate, channels },
+                            HostMsg::WakeInfo { mut macs } => {
+                                macs.retain(proto::wakeable_mac);
+                                macs.truncate(proto::MAX_WAKE_MACS);
+                                // Nothing usable: keep what the phone already knows.
+                                if macs.is_empty() {
+                                    continue;
+                                }
+                                Event::WakeInfo { macs }
+                            }
                         };
                         if tx.send(ev).await.is_err() {
                             break String::new();

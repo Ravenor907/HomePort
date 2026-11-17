@@ -135,6 +135,19 @@ impl Server {
         let enc = self.refresh_encoders().await;
         self.live.lock().unwrap().encoder_labels = enc.iter().map(|e| e.label.clone()).collect();
         self.event("Homeport started and is waiting for phones.");
+        // After sleep, renew the network connection at once rather than waiting
+        // to notice, so a phone that just woke this PC can reach it quickly.
+        {
+            let me = self.clone();
+            tokio::spawn(async move {
+                crate::wake::watch_sleep(|slept| {
+                    me.event(format!("This PC woke up after {} min asleep.", slept.as_secs().div_ceil(60)));
+                    let ep = me.endpoint.clone();
+                    tokio::spawn(async move { ep.network_change().await });
+                })
+                .await
+            });
+        }
         while let Some(incoming) = self.endpoint.accept().await {
             let me = self.clone();
             tokio::spawn(async move {
@@ -258,10 +271,16 @@ impl Server {
             .await
             .context("phone didn't say hello")??
             .context("phone left")?;
-        let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor, audio: wants_audio, .. } = hello else {
+        let ClientMsg::Hello { codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor, audio: wants_audio, caps, .. } = hello else {
             anyhow::bail!("phone sent something before hello");
         };
         proto::write_msg(&mut ctl_send, &HostMsg::Welcome { host_name: settings_now.name.clone() }).await?;
+        if caps & proto::caps::WAKE_INFO != 0 {
+            let macs = crate::wake::macs();
+            if !macs.is_empty() {
+                proto::write_msg(&mut ctl_send, &HostMsg::WakeInfo { macs }).await?;
+            }
+        }
 
         // HOMEPORT_TEST_PATTERN=1 streams a test picture and ignores input
         // (development only: lets the whole path be tested without KDE).

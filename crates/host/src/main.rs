@@ -11,6 +11,7 @@ mod portal;
 mod server;
 mod tray;
 mod video;
+mod wake;
 
 use anyhow::Result;
 use config::{PairedList, Paths};
@@ -115,7 +116,7 @@ fn pair(paths: &Paths) -> Result<()> {
     let mut secret = [0u8; PAIR_SECRET_LEN];
     rand::rng().fill_bytes(&mut secret);
     config::save_offer(paths, &secret)?;
-    let code = PairingCode { host_id: server::host_id(paths)?.to_string(), secret }.encode();
+    let code = PairingCode { host_id: server::host_id(paths)?.to_string(), secret, helper: false }.encode();
     let qr = qrcode::QrCode::new(code.as_bytes())?;
     let art = qr
         .render::<qrcode::render::unicode::Dense1x2>()

@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Homeport"
-include(":app")
+include(":app", ":wakehelper")

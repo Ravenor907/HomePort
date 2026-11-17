@@ -2,6 +2,10 @@
 //!   testclient pair <code>       pair, saving a key in ./testclient.key
 //!   testclient stream <pc-id> N  connect, receive N seconds of video, send some input
 //!   testclient send <pc-id> <file>...  send files the Share-menu way (no session)
+//!   testclient helper-status <helper-id>       a wake helper's status and log
+//!   testclient wake <helper-id> <pc-name> <mac,mac>  ask a wake helper to wake a PC
+//!   testclient wake-local <mac,mac> [bcast,bcast]   send wake packets from here
+//!   testclient reachable <pc-id> [secs]        wait until the PC answers
 use homeport_phone_core::{Client, ConnectOptions, Event};
 use homeport_proto::{Codec, InputEvent};
 use std::time::{Duration, Instant};
@@ -25,8 +29,39 @@ fn main() -> anyhow::Result<()> {
     }
     match args.first().map(String::as_str) {
         Some("pair") => {
-            let (id, name) = c.pair(&args[1], "Test client")?;
-            println!("paired with {name} ({id})");
+            let p = c.pair(&args[1], "Test client")?;
+            println!("paired with {} ({}){}", p.name, p.id, if p.helper { " [wake helper]" } else { "" });
+        }
+        Some("helper-status") => {
+            let s = c.helper_status(&args[1])?;
+            println!("{} (version {}), up {} s, {} wakes", s.name, s.version, s.up_secs, s.wakes);
+            for (t, text) in s.log {
+                println!("  {t}  {text}");
+            }
+        }
+        Some("wake") => {
+            let macs = homeport_phone_core::wol::parse_mac_list(&args[3]);
+            let t = Instant::now();
+            let name = c.wake_via(&args[1], &args[2], &macs)?;
+            println!("{name} sent the wake signal ({} ms)", t.elapsed().as_millis());
+        }
+        Some("wake-local") => {
+            let macs = homeport_phone_core::wol::parse_mac_list(&args[1]);
+            let b = homeport_phone_core::wol::parse_ipv4_list(args.get(2).map(String::as_str).unwrap_or(""));
+            println!("sent {} packets", homeport_phone_core::wol::send_wake(&macs, &b)?);
+        }
+        Some("reachable") => {
+            let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
+            let t = Instant::now();
+            while t.elapsed().as_secs() < secs {
+                let try_start = Instant::now();
+                if c.reachable(&args[1], Duration::from_secs(4)) {
+                    println!("reachable after {} ms", t.elapsed().as_millis());
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_secs(1).saturating_sub(try_start.elapsed()));
+            }
+            println!("not reachable within {secs} s");
         }
         Some("stream") => {
             let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);

@@ -14,6 +14,9 @@ pub const ALPN_PAIR: &[u8] = b"homeport/pair/1";
 /// QUIC protocol name for sending files to the PC without a remote-control
 /// session (the phone's Share menu).
 pub const ALPN_FILES: &[u8] = b"homeport/files/1";
+/// QUIC protocol name for asking a wake helper (a TV or other always-on device
+/// at home) to wake a sleeping PC. See [`WakeRequest`].
+pub const ALPN_WAKE: &[u8] = b"homeport/wake/1";
 
 /// Largest control message accepted. Video does not use this path.
 pub const MAX_CONTROL_MSG: u32 = 64 * 1024;
@@ -28,31 +31,40 @@ pub const PAIR_SECRET_LEN: usize = 32;
 
 // ---------------------------------------------------------------- pairing --
 
-/// What the QR code on the PC holds: who the PC is and a one-time secret.
+/// What the QR code on the PC (or on a wake helper) holds: who it is and a
+/// one-time secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingCode {
-    /// The PC's public key (iroh endpoint id), as text.
+    /// The PC's (or helper's) public key (iroh endpoint id), as text.
     pub host_id: String,
     pub secret: [u8; PAIR_SECRET_LEN],
+    /// The code is from a wake helper, not a PC. Older phones don't know this
+    /// prefix and say it isn't a Homeport code, rather than pairing it as a PC.
+    pub helper: bool,
 }
 
 impl PairingCode {
     const PREFIX: &'static str = "homeport1:";
+    const HELPER_PREFIX: &'static str = "homeportwake1:";
 
     pub fn encode(&self) -> String {
         format!(
             "{}{}:{}",
-            Self::PREFIX,
+            if self.helper { Self::HELPER_PREFIX } else { Self::PREFIX },
             self.host_id,
             data_encoding::BASE32_NOPAD.encode(&self.secret)
         )
     }
 
     pub fn decode(s: &str) -> anyhow::Result<Self> {
-        let rest = s
-            .trim()
-            .strip_prefix(Self::PREFIX)
-            .ok_or_else(|| anyhow::anyhow!("not a Homeport pairing code"))?;
+        let s = s.trim();
+        let (rest, helper) = if let Some(r) = s.strip_prefix(Self::PREFIX) {
+            (r, false)
+        } else if let Some(r) = s.strip_prefix(Self::HELPER_PREFIX) {
+            (r, true)
+        } else {
+            anyhow::bail!("not a Homeport pairing code")
+        };
         let (host_id, secret) = rest
             .split_once(':')
             .ok_or_else(|| anyhow::anyhow!("pairing code is incomplete"))?;
@@ -65,7 +77,7 @@ impl PairingCode {
         let secret: [u8; PAIR_SECRET_LEN] = bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("pairing code secret has the wrong length"))?;
-        Ok(Self { host_id: host_id.to_string(), secret })
+        Ok(Self { host_id: host_id.to_string(), secret, helper })
     }
 }
 
@@ -109,6 +121,9 @@ pub enum ClientMsg {
         /// The phone plays the PC's sound ([`HostMsg::AudioStart`], then audio
         /// datagrams, see [`audio_datagram`]). Added in 0.5.
         audio: bool,
+        /// What else the phone understands, as [`caps`] bits, so later additions
+        /// need no new hello. Added in 0.5.
+        caps: u32,
     },
     Input(InputEvent),
     /// Ask for a new picture setting (quality slider).
@@ -150,6 +165,15 @@ pub enum HostMsg {
     /// The PC's sound starts: Opus packets of [`AUDIO_FRAME_MS`] each arrive as
     /// QUIC datagrams (see [`audio_datagram`]). Sent only to phones that asked.
     AudioStart { sample_rate: u32, channels: u8 },
+    /// The network cards of the PC that can wake it (Wake-on-LAN), wired ones
+    /// first. Sent once per session to phones with [`caps::WAKE_INFO`].
+    WakeInfo { macs: Vec<[u8; 6]> },
+}
+
+/// Bits of [`ClientMsg::Hello`]'s `caps`.
+pub mod caps {
+    /// The phone takes [`super::HostMsg::WakeInfo`].
+    pub const WAKE_INFO: u32 = 1;
 }
 
 /// Length of the sound in each audio datagram.
@@ -213,6 +237,7 @@ pub fn decode_client_msg(buf: &[u8]) -> anyhow::Result<ClientMsg> {
             fps,
             draws_cursor,
             audio: false,
+            caps: 0,
         });
     }
     if let Ok(Hello03::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps }) = postcard::from_bytes(buf) {
@@ -225,9 +250,85 @@ pub fn decode_client_msg(buf: &[u8]) -> anyhow::Result<ClientMsg> {
             fps,
             draws_cursor: false,
             audio: false,
+            caps: 0,
         });
     }
     Err(e.into())
+}
+
+// ------------------------------------------------------------------- wake --
+//
+// A wake helper is an always-on device at home (a TV running the Homeport Wake
+// Helper app). A paired phone opens a two-way stream on [`ALPN_WAKE`], writes
+// one [`WakeRequest`] and reads one [`WakeReply`]; it may repeat that on new
+// streams of the same connection.
+
+/// Most network cards accepted in one wake request.
+pub const MAX_WAKE_MACS: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum WakeRequest {
+    /// Send Wake-on-LAN packets for these network cards on the home network.
+    Wake { pc_name: String, macs: Vec<[u8; 6]> },
+    /// How the helper is doing (for the phone's settings and for diagnosis).
+    Status,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum WakeReply {
+    /// The packets went out (`packets` UDP packets in all).
+    Sent { helper_name: String, packets: u32 },
+    Status(HelperStatus),
+    Refused { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HelperStatus {
+    pub name: String,
+    /// The helper app's version.
+    pub version: String,
+    /// Seconds since the helper started listening.
+    pub up_secs: u64,
+    pub wakes: u32,
+    /// Recent events, newest last: (Unix time, plain-words text).
+    pub log: Vec<(u64, String)>,
+}
+
+/// The Wake-on-LAN "magic packet" for one network card: six 0xFF bytes, then
+/// the card's address sixteen times.
+pub fn magic_packet(mac: [u8; 6]) -> [u8; 102] {
+    let mut p = [0xFFu8; 102];
+    for i in 0..16 {
+        p[6 + i * 6..12 + i * 6].copy_from_slice(&mac);
+    }
+    p
+}
+
+/// A network card address that can be woken: not all zeros, not broadcast or
+/// multicast (lowest bit of the first byte).
+pub fn wakeable_mac(mac: &[u8; 6]) -> bool {
+    *mac != [0; 6] && mac[0] & 1 == 0
+}
+
+/// "aa:bb:cc:dd:ee:ff".
+pub fn mac_to_string(mac: &[u8; 6]) -> String {
+    mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+}
+
+/// Reads "aa:bb:cc:dd:ee:ff" (or with dashes).
+pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = s.trim().split([':', '-']).collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    for (m, p) in mac.iter_mut().zip(parts) {
+        if p.len() != 2 {
+            return None;
+        }
+        *m = u8::from_str_radix(p, 16).ok()?;
+    }
+    Some(mac)
 }
 
 // ------------------------------------------------------------------ files --
@@ -468,12 +569,59 @@ mod tests {
 
     #[test]
     fn pairing_code_round_trip() {
-        let code = PairingCode { host_id: "abc123".into(), secret: [7u8; PAIR_SECRET_LEN] };
+        let code = PairingCode { host_id: "abc123".into(), secret: [7u8; PAIR_SECRET_LEN], helper: false };
         let s = code.encode();
         assert!(s.starts_with("homeport1:abc123:"));
         assert_eq!(PairingCode::decode(&s).unwrap(), code);
         // Lowercase secrets (some QR readers) still work.
         assert_eq!(PairingCode::decode(&s.to_lowercase()).unwrap().secret, code.secret);
+        let helper = PairingCode { helper: true, ..code };
+        let s = helper.encode();
+        assert!(s.starts_with("homeportwake1:abc123:"));
+        assert_eq!(PairingCode::decode(&s).unwrap(), helper);
+    }
+
+    #[test]
+    fn magic_packets_and_macs() {
+        let mac = [0x34, 0x5a, 0x60, 0x7c, 0xca, 0x2e];
+        let p = magic_packet(mac);
+        assert_eq!(p[..6], [0xFF; 6]);
+        for i in 0..16 {
+            assert_eq!(p[6 + i * 6..12 + i * 6], mac);
+        }
+        assert_eq!(mac_to_string(&mac), "34:5a:60:7c:ca:2e");
+        assert_eq!(parse_mac("34:5A:60:7c:ca:2e"), Some(mac));
+        assert_eq!(parse_mac("34-5a-60-7c-ca-2e"), Some(mac));
+        assert_eq!(parse_mac("34:5a:60:7c:ca"), None);
+        assert_eq!(parse_mac("34:5a:60:7c:ca:2e0"), None);
+        assert_eq!(parse_mac("zz:5a:60:7c:ca:2e"), None);
+        assert!(wakeable_mac(&mac));
+        assert!(!wakeable_mac(&[0; 6]));
+        assert!(!wakeable_mac(&[0xFF; 6]));
+        assert!(!wakeable_mac(&[0x01, 0, 0x5e, 0, 0, 1]));
+    }
+
+    #[test]
+    fn wake_messages_round_trip() {
+        for m in [
+            WakeRequest::Wake { pc_name: "Desktop".into(), macs: vec![[1, 2, 3, 4, 5, 6]] },
+            WakeRequest::Status,
+        ] {
+            assert_eq!(postcard::from_bytes::<WakeRequest>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
+        }
+        for m in [
+            WakeReply::Sent { helper_name: "TV".into(), packets: 12 },
+            WakeReply::Refused { reason: "no".into() },
+            WakeReply::Status(HelperStatus {
+                name: "TV".into(),
+                version: "0.5".into(),
+                up_secs: 9,
+                wakes: 1,
+                log: vec![(5, "x".into())],
+            }),
+        ] {
+            assert_eq!(postcard::from_bytes::<WakeReply>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
+        }
     }
 
     #[test]
@@ -482,6 +630,8 @@ mod tests {
         assert!(PairingCode::decode("homeport1:").is_err());
         assert!(PairingCode::decode("homeport1::AAAA").is_err());
         assert!(PairingCode::decode("homeport1:abc:AAAA").is_err());
+        assert!(PairingCode::decode("homeportwake1:abc:AAAA").is_err());
+        assert!(PairingCode::decode("homeportwake2:abc:AAAA").is_err());
     }
 
     #[test]
@@ -590,8 +740,8 @@ mod tests {
             draws_cursor: true,
         })
         .unwrap();
-        let ClientMsg::Hello { draws_cursor, fps, audio, .. } = decode_client_msg(&v04).unwrap() else { panic!() };
-        assert!(draws_cursor && !audio);
+        let ClientMsg::Hello { draws_cursor, fps, audio, caps, .. } = decode_client_msg(&v04).unwrap() else { panic!() };
+        assert!(draws_cursor && !audio && caps == 0);
         assert_eq!(fps, 5);
         let new = ClientMsg::Hello {
             device_name: "p".into(),
@@ -602,6 +752,7 @@ mod tests {
             fps: 4,
             draws_cursor: true,
             audio: true,
+            caps: caps::WAKE_INFO,
         };
         let bytes = postcard::to_stdvec(&new).unwrap();
         assert_eq!(decode_client_msg(&bytes).unwrap(), new);

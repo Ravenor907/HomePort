@@ -3,6 +3,7 @@
 # (about a minute; GitHub's Release workflow takes 15+ and is kept as a backup):
 #   Homeport-<version>.flatpak    the PC app: double-click it and Discover installs it
 #   Homeport-<version>.apk        the phone app, signed with the personal key
+#   Homeport-Wake-Helper-<version>.apk  the wake helper for a TV at home, same key
 # Before running: set the version, write RELEASE_NOTES.md, commit and push to main.
 # Run:  tools/release.sh
 # If the release already exists, its files and notes are replaced.
@@ -13,8 +14,9 @@ TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 
 v=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.0"$/\1/p' Cargo.toml | head -n 1)
 [ -n "$v" ] || { echo "No version found in Cargo.toml"; exit 1; }
-grep -q "versionName = \"$v\"" android/app/build.gradle.kts \
-  || { echo "android/app/build.gradle.kts doesn't say versionName = \"$v\""; exit 1; }
+for g in android/app/build.gradle.kts android/wakehelper/build.gradle.kts; do
+  grep -q "versionName = \"$v\"" "$g" || { echo "$g doesn't say versionName = \"$v\""; exit 1; }
+done
 
 echo "== Checking that this is what's on GitHub's main"
 git fetch -q origin main
@@ -31,27 +33,33 @@ tools/build-flatpak.sh
 flatpak_file="target/flatpak/Homeport-$v.flatpak"
 [ -f "$flatpak_file" ] || { echo "No Flatpak was built"; exit 1; }
 
-echo "== The phone app"
+echo "== The phone app and the wake helper"
 tools/build-android.sh
 apk=android/app/build/outputs/apk/release/app-release.apk
-[ -f "$apk" ] || { echo "No signed phone app was built (is the signing key in ~/.config/homeport?)"; exit 1; }
+helper_apk=android/wakehelper/build/outputs/apk/release/wakehelper-release.apk
+for a in "$apk" "$helper_apk"; do
+  [ -f "$a" ] || { echo "No signed $a was built (is the signing key in ~/.config/homeport?)"; exit 1; }
+done
 
-echo "== Checking the app is signed with the personal key"
+echo "== Checking the apps are signed with the personal key"
 bt=$(ls -d "$TC"/android-sdk/build-tools/* | sort -V | tail -1)
-# Read each tool's whole output before picking the line, so no pipe is cut short.
-signer=$(PATH="$TC/jdk/bin:$PATH" JAVA_HOME="$TC/jdk" "$bt/apksigner" verify --print-certs "$apk")
-got=$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$signer" | sed -n 1p)
 keyinfo=$("$TC/jdk/bin/keytool" -list -v -keystore "$HOME/.config/homeport/android-signing.keystore" \
   -storepass "$(cat "$HOME/.config/homeport/android-signing.pass")")
 want=$(sed -n 's/.*SHA256: //p' <<<"$keyinfo" | sed -n 1p | tr -d ':' | tr 'A-F' 'a-f')
-[ -n "$got" ] && [ "$got" = "$want" ] || { echo "The app isn't signed with the personal key"; exit 1; }
+for a in "$apk" "$helper_apk"; do
+  # Read each tool's whole output before picking the line, so no pipe is cut short.
+  signer=$(PATH="$TC/jdk/bin:$PATH" JAVA_HOME="$TC/jdk" "$bt/apksigner" verify --print-certs "$a")
+  got=$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$signer" | sed -n 1p)
+  [ -n "$got" ] && [ "$got" = "$want" ] || { echo "$a isn't signed with the personal key"; exit 1; }
+done
 
 echo "== Packing"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cp "$flatpak_file" "$out/Homeport-$v.flatpak"
 cp "$apk" "$out/Homeport-$v.apk"
-files=("$out/Homeport-$v.flatpak" "$out/Homeport-$v.apk")
+cp "$helper_apk" "$out/Homeport-Wake-Helper-$v.apk"
+files=("$out/Homeport-$v.flatpak" "$out/Homeport-$v.apk" "$out/Homeport-Wake-Helper-$v.apk")
 
 echo "== Publishing v$v"
 if gh release view "v$v" --repo "$repo" >/dev/null 2>&1; then

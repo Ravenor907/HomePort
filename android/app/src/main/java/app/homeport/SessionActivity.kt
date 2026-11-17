@@ -2,6 +2,7 @@ package app.homeport
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AColor
 import android.os.Bundle
@@ -257,6 +258,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                             audio = AudioPlayer(s, ev.sampleRate, ev.channels).also { it.start() }
                         }
                     }
+                    is Event.WakeInfo -> store.setMacs(id, ev.macs)
                     is Event.Closed -> {
                         runOnUiThread { if (attempt == my) end(ev.reason) }
                         break
@@ -774,6 +776,22 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Spacer(Modifier.height(24.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(onClick = { connect() }) { Text("Try again") }
+                        // The PC may be asleep: wake it (MainActivity runs the steps, then connects).
+                        val id = intent.getStringExtra("id")
+                        if (id != null && store.pcs().any { it.id == id && it.macs.isNotEmpty() }) {
+                            FilledTonalButton(onClick = {
+                                startActivity(
+                                    Intent(this@SessionActivity, MainActivity::class.java)
+                                        .putExtra("wake", id)
+                                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                )
+                                finish()
+                            }) {
+                                Icon(Icons.Default.PowerSettingsNew, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Wake PC")
+                            }
+                        }
                         OutlinedButton(onClick = { finish() }) { Text("Back", color = Color.White) }
                     }
                 }

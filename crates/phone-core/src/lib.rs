@@ -1,9 +1,12 @@
 //! Homeport phone core: networking and security for the Android app.
 
 pub mod client;
+pub mod helper;
 mod jni_api;
+mod jni_helper;
+pub mod wol;
 
-pub use client::{Client, ConnectOptions, Event, Session, generate_key};
+pub use client::{Client, ConnectOptions, Event, Paired, Session, generate_key};
 
 /// Encodes an event for the app: one type byte, then the fields
 /// (little-endian numbers, UTF-8 text).
@@ -85,6 +88,12 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.extend_from_slice(&sample_rate.to_le_bytes());
             b.push(*channels);
         }
+        Event::WakeInfo { macs } => {
+            // The addresses as text, comma-separated (stored as-is by the app).
+            b.push(13);
+            let text = macs.iter().map(homeport_proto::mac_to_string).collect::<Vec<_>>().join(",");
+            b.extend_from_slice(text.as_bytes());
+        }
     }
     b
 }
@@ -121,6 +130,9 @@ mod tests {
             encode_event(&Event::AudioStart { sample_rate: 48000, channels: 2 }),
             vec![12, 0x80, 0xbb, 0, 0, 2]
         );
+        let w = encode_event(&Event::WakeInfo { macs: vec![[0x34, 0x5a, 0x60, 0x7c, 0xca, 0x2e], [1, 2, 3, 4, 5, 6]] });
+        assert_eq!(w[0], 13);
+        assert_eq!(&w[1..], b"34:5a:60:7c:ca:2e,01:02:03:04:05:06");
         let c = encode_event(&Event::Cursor { x: 0.5, y: 1.0, visible: true });
         assert_eq!(c[0], 10);
         assert_eq!(f32::from_le_bytes(c[1..5].try_into().unwrap()), 0.5);

@@ -20,6 +20,9 @@ like Google Remote Desktop.
 - **Relays:** when the connection has to go through a relay, quality drops
   automatically (2.5 Mbit/s, 30 fps) and comes back once a direct path forms;
   a backed-up video stream is dropped and restarted instead of freezing.
+- **Wake Helper** (`android/wakehelper` + `crates/phone-core/src/helper.rs`):
+  a small app for an Android or Google TV (or any always-on Android device) at
+  home, so the phone can wake a sleeping PC from anywhere. See "Waking the PC".
 - **Between them**: an encrypted QUIC connection by public key (iroh). Direct
   when possible, otherwise through a relay that can't read the traffic. No open
   router ports, no accounts.
@@ -55,6 +58,27 @@ like Google Remote Desktop.
   connected. Files land in `Download/Homeport` on the phone.
 - Only paired phones can send files, names are cleaned (no folders), and a
   name that's taken gets a number, e.g. `photo (1).jpg`.
+
+## Waking the PC
+
+The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.
+
+- **Wake PC** appears on a PC's card once the phone has connected to it (the
+  PC tells the phone its network card in each session).
+- **At home** (phone on Wi-Fi) the phone sends the wake signal itself.
+- **From anywhere**, a wake helper at home sends it: install
+  `Homeport-Wake-Helper-<version>.apk` on an Android/Google TV, open it,
+  choose **Pair a phone**, and on the phone go to Settings → Waking your PC →
+  Add a wake helper. Routers don't pass wake signals in from the internet,
+  so something at home has to send it. The helper starts with the TV and runs
+  in the background; keep the TV's **Network standby** on.
+- The PC must be asleep (not shut down) and on a network cable; some PCs need
+  Wake-on-LAN turned on in the BIOS. After waking, the PC renews its
+  connection at once, so the phone usually connects within seconds.
+- The helper keeps a log (on its screen, and in the phone's Settings) that
+  also shows when the TV paused it, to see whether it stays up in standby.
+- Only phones paired with the helper can use it; it only sends wake packets
+  for the network cards a phone names, on the home network.
 
 ## Security
 
@@ -119,7 +143,7 @@ If the PC is off, run the Release workflow on GitHub instead (Actions → Releas
 
 ```sh
 tools/setup-android-toolchain.sh   # Java, Android SDK and NDK into ~/.local/share/homeport-toolchain
-tools/build-android.sh             # → android/app/build/outputs/apk/release/ (signed)
+tools/build-android.sh             # → android/{app,wakehelper}/build/outputs/apk/release/ (signed)
 ```
 
 The release is signed with a personal key in `~/.config/homeport/`
