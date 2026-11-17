@@ -23,6 +23,10 @@ like Google Remote Desktop.
 - **Wake Helper** (`android/wakehelper` + `crates/phone-core/src/helper.rs`):
   a small app for an Android or Google TV (or any always-on Android device) at
   home, so the phone can wake a sleeping PC from anywhere. See "Waking the PC".
+- **Updates** (`tools/publish-updates.sh`): each release also goes to the
+  public repository `Ravenor907/HomePort-updates` (app files only, no
+  source). PCs update through Flatpak from its signed repository; the phone
+  app and the wake helper read its `latest.json`. See "Updates".
 - **Between them**: an encrypted QUIC connection by public key (iroh). Direct
   when possible, otherwise through a relay that can't read the traffic. No open
   router ports, no accounts.
@@ -77,7 +81,23 @@ desktops with the Flatpak): **Remote PCs** in the Homeport window.
 - **Connect** fills the window with the other PC: its picture, its sound
   (its speakers go quiet meanwhile), keyboard, mouse, touch and clipboard.
   Tap or click **Menu** at the top of the screen for **Disconnect** (or press
-  Ctrl+Alt+Shift+Q).
+  Ctrl+Alt+Shift+Q), and for what the other PC offers:
+  - **Shortcuts** for keys that are hard to press on a handheld: on KDE
+    Switch window (Alt+Tab), Close window, App menu, Show desktop, Task
+    manager (System Monitor), Screenshot and Lock screen; on GNOME most of
+    those; in Game Mode the **Steam menu** and **Quick menu** (pressed on a
+    virtual controller's Steam button, so they work in games too).
+  - **Screen**, on a PC with several screens that are all shared (Homeport
+    window on that PC → Settings → **Share all screens**, once, at the PC).
+  - **Controller**: this device's controller (a handheld's own, or any
+    plugged in) works as an Xbox controller on the other PC, for games and
+    Steam; it counts once a button is pressed. Switch it off to use the
+    controller on this device.
+- **Wake** on a PC's card wakes it when it sleeps (shown once this device has
+  connected to it): the wake signal goes out on this network, and through
+  each wake helper paired under **Wake helpers** (on the TV choose **Pair a
+  phone**; here **Add a wake helper** finds it and takes the short code under
+  its QR code).
 - Video is decoded by ffmpeg, on the graphics card when it can.
 - **Game Mode, both ways.** A PC or handheld in Game Mode can be controlled:
   Homeport shares gamescope's picture (its PipeWire stream) and points and
@@ -115,6 +135,28 @@ The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.
 - Only phones paired with the helper can use it; it only sends wake packets
   for the network cards a phone names, on the home network.
 
+## Updates
+
+Everything updates itself once 0.6 is installed:
+
+- **PC or handheld:** the Flatpak remembers Homeport's update site and checks
+  it (through Flatpak's own update service, about every half hour). A new
+  version installs while no one is connected, and Homeport restarts into it.
+  Switch: Homeport window → Settings → Updates. Discover shows the same
+  updates.
+- **Phone:** the app checks when opened and shows **Update** (Settings →
+  Updates has the switch and "Check now"). Android asks to confirm the first
+  time.
+- **TV wake helper:** checks every few hours and installs in the background
+  without showing anything. If Android insists on a confirmation, the helper
+  waits until someone opens it. To allow quiet installs over the network:
+  `adb shell appops set app.homeport.wakehelper REQUEST_INSTALL_PACKAGES allow`.
+
+The PC updates are signed with the update key in
+`~/.config/homeport/flatpak-gpg` (keep it, like the Android key); Android
+only installs an update signed with the same key as the installed app, and
+the apps check each download's SHA-256 from `latest.json`.
+
 ## Security
 
 - **Pairing:** `homeport pair` shows a QR code holding the PC's public key and
@@ -135,9 +177,9 @@ The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.
 2. Double-click it. Discover opens; click **Install**.
 3. Open **Homeport** from the app menu.
 
-Homeport starts and from then on starts at every login (KDE's Autostart
-settings list it). To update, do the same with a newer release; to remove it,
-use Discover. It's a Flatpak (`io.github.ravenor907.Homeport`), so SteamOS
+Homeport starts and from then on starts at every login, in Desktop Mode and
+Game Mode (a systemd user service). From 0.6 on it updates itself (see
+"Updates"); to remove it, use Discover. It's a Flatpak (`io.github.ravenor907.Homeport`), so SteamOS
 updates leave it alone.
 
 Releases up to 0.3 came as `Homeport-<version>-PC.tar.gz` with an installer
@@ -165,14 +207,16 @@ tools/install-host.sh
 
 ### Making a release
 
-Set the version in `Cargo.toml` and `android/app/build.gradle.kts`, write
+Set the version in `Cargo.toml` and both `android/*/build.gradle.kts`, write
 `RELEASE_NOTES.md`, commit and push. Then run `tools/release.sh` on the PC: it
-runs the tests, builds the PC package and the signed phone app, and publishes
-the release in about a minute.
+runs the tests, builds the signed PC package, phone app and wake helper,
+publishes the release, and puts it on the update site (which installed apps
+pick up by themselves).
 
 If the PC is off, run the Release workflow on GitHub instead (Actions → Release
-→ Run workflow, on `main`); it does the same in about 15 minutes
-(`.github/workflows/release.yml`).
+→ Run workflow, on `main`); it builds the same files in about 15 minutes
+(`.github/workflows/release.yml`), but without the update key: those files
+don't reach the update site, and a Flatpak from there doesn't update itself.
 
 ## Build the Android app
 
@@ -197,7 +241,9 @@ screen and only logs input (for testing without KDE).
 
 ## Status
 
-Working and tested on the PC: pairing, refusing wrong codes and unpaired
-phones, test-picture video end to end (Intel HEVC/H.264 and CPU H.264), input
-delivery to the host. Not yet tested: the real KDE permission flow (needs
-someone at the PC once), the app on a real phone, Game Mode.
+Used daily from a phone. Tested on real hardware: pairing, video, sound,
+files, waking from sleep and shut down through a TV helper, the update
+path for the PC. Tested on this PC only (one PC with one screen): controller
+passthrough end to end, shortcuts reaching the PC, Game Mode capture with a
+headless gamescope. Not yet tested on real hardware: a real Game Mode session
+on the other side, several screens, GNOME/Bazzite.
