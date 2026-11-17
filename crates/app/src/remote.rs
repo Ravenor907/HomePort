@@ -33,8 +33,8 @@ pub struct RemoteUi {
     /// Modifier keys the PC has been told are down.
     mods: egui::Modifiers,
     last_pointer: Option<egui::Pos2>,
-    /// When the pointer last touched the top edge (shows the bar).
-    bar_until: f64,
+    /// The bar with Disconnect is showing.
+    bar_open: bool,
     fullscreen: bool,
 }
 
@@ -64,7 +64,7 @@ impl RemoteUi {
             picture: [0, 0],
             mods: egui::Modifiers::NONE,
             last_pointer: None,
-            bar_until: 0.0,
+            bar_open: false,
             fullscreen: false,
         }
     }
@@ -145,7 +145,7 @@ impl RemoteUi {
         super::card(ui, |ui| {
             ui.label(RichText::new("From Game Mode").strong());
             ui.label("Once, in Desktop Mode: open the app menu, right-click Homeport and choose \"Add to Steam\". Then start Homeport from your Library in Game Mode.");
-            ui.label("While connected: Steam + X opens the keyboard; touch or move the pointer to the top edge for Disconnect.");
+            ui.label("While connected: tap Menu at the top of the screen to disconnect. Steam + X opens the keyboard.");
             ui.label("Other PCs can reach this one in Desktop Mode and in Game Mode.");
         });
 
@@ -305,7 +305,6 @@ impl RemoteUi {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
             self.fullscreen = true;
-            self.bar_until = now() + 4.0;
         }
         let status = viewer.status();
         if let Some(f) = viewer.take_frame() {
@@ -345,15 +344,15 @@ impl RemoteUi {
                 if self.texture.is_none() {
                     centered(ui, full, "Waiting for the picture…");
                 }
-                let top = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y < full.top() + 6.0);
-                if top {
-                    self.bar_until = now() + 2.5;
-                }
-                if now() < self.bar_until {
+                // A small tab at the top, always there: it opens the bar (Disconnect).
+                let tab = egui::Rect::from_center_size(egui::pos2(full.center().x, full.top() + 16.0), egui::vec2(120.0, 32.0));
+                if self.bar_open {
                     end = self.bar(ui, full, viewer.rtt_ms(), false);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(300));
                 } else {
-                    self.send_input(&ctx, pic);
+                    if self.tab(ui, tab) {
+                        self.bar_open = true;
+                    }
+                    end = self.send_input(&ctx, pic, tab);
                 }
             }
         }
@@ -363,6 +362,7 @@ impl RemoteUi {
             self.picture = [0, 0];
             self.mods = egui::Modifiers::NONE;
             self.fullscreen = false;
+            self.bar_open = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
     }
@@ -386,15 +386,33 @@ impl RemoteUi {
                             if ui.add(super::big_button(label, super::DANGER)).clicked() {
                                 leave = true;
                             }
-                            ui.label(RichText::new("Move to the top edge to show this bar").small().color(Color32::GRAY));
+                            if !ended && ui.add(super::big_button("Keep using", super::ACCENT)).clicked() {
+                                self.bar_open = false;
+                            }
+                            ui.label(RichText::new("Also: Ctrl+Alt+Shift+Q").small().color(Color32::GRAY));
                         });
                     });
             });
         leave
     }
 
-    fn send_input(&mut self, ctx: &egui::Context, pic: egui::Rect) {
-        let Some(viewer) = self.viewer.as_ref() else { return };
+    /// The tab at the top; true when it was clicked or tapped.
+    fn tab(&mut self, ui: &mut egui::Ui, at: egui::Rect) -> bool {
+        let mut clicked = false;
+        egui::Area::new(egui::Id::unique("remote-tab")).fixed_pos(at.min).show(ui.ctx(), |ui| {
+            let b = egui::Button::new(RichText::new("Menu").color(Color32::WHITE).size(14.0))
+                .fill(Color32::from_black_alpha(170))
+                .corner_radius(egui::CornerRadius::same(10))
+                .min_size(at.size());
+            clicked = ui.add(b).clicked();
+        });
+        clicked
+    }
+
+    /// Passes input on to the PC, except on the tab. True if the leave shortcut was pressed.
+    fn send_input(&mut self, ctx: &egui::Context, pic: egui::Rect, tab: egui::Rect) -> bool {
+        let Some(viewer) = self.viewer.as_ref() else { return false };
+        let mut leave = false;
         let (events, mods, hover) = ctx.input(|i| (i.events.clone(), i.modifiers, i.pointer.hover_pos()));
         let to_pc = |p: egui::Pos2| {
             ((p.x - pic.left()) / pic.width()).clamp(0.0, 1.0)
@@ -430,6 +448,7 @@ impl RemoteUi {
                 egui::Event::Text(text) if !typed_with_keys && !text.is_empty() => {
                     viewer.input(InputEvent::Text { text });
                 }
+                egui::Event::PointerButton { pos, .. } if tab.contains(pos) => {}
                 egui::Event::PointerButton { pos, button: b, pressed, .. } if pic.contains(pos) || !pressed => {
                     let code = match b {
                         egui::PointerButton::Primary => button::LEFT,
@@ -451,6 +470,11 @@ impl RemoteUi {
                     // Positive dy scrolls down on the PC; egui's positive y is up.
                     viewer.input(InputEvent::Scroll { dx: -delta.x * k, dy: -delta.y * k });
                 }
+                egui::Event::Key { key: Key::Q, pressed: true, modifiers, .. }
+                    if modifiers.ctrl && modifiers.alt && modifiers.shift =>
+                {
+                    leave = true;
+                }
                 egui::Event::Key { key, physical_key, pressed, repeat, .. } => {
                     if repeat {
                         continue; // the PC repeats a held key itself
@@ -470,6 +494,7 @@ impl RemoteUi {
                 _ => {}
             }
         }
+        leave
     }
 }
 
@@ -477,9 +502,6 @@ fn centered(ui: &mut egui::Ui, full: egui::Rect, text: &str) {
     ui.painter().text(full.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(22.0), Color32::WHITE);
 }
 
-fn now() -> f64 {
-    super::now_f64()
-}
 
 mod keys {
     use eframe::egui::Key;

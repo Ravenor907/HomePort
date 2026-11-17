@@ -76,7 +76,8 @@ desktops with the Flatpak): **Remote PCs** in the Homeport window.
   (`K7Q-M2X-9PD`; the same offer as its QR code).
 - **Connect** fills the window with the other PC: its picture, its sound
   (its speakers go quiet meanwhile), keyboard, mouse, touch and clipboard.
-  Move the pointer to the top edge for the bar with **Disconnect**.
+  Tap or click **Menu** at the top of the screen for **Disconnect** (or press
+  Ctrl+Alt+Shift+Q).
 - Video is decoded by ffmpeg, on the graphics card when it can.
 - **Game Mode, both ways.** A PC or handheld in Game Mode can be controlled:
   Homeport shares gamescope's picture (its PipeWire stream) and points and
