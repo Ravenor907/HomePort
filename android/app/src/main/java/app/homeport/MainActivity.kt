@@ -673,8 +673,8 @@ class MainActivity : AppCompatActivity() {
                     Spacer(Modifier.height(12.dp))
                     if (!noWay) {
                         Text(
-                            "Wake-on-LAN works from sleep when the PC is plugged in with a network cable. If it was shut down, " +
-                                "or the cable is out, it can't wake. If it never wakes, turn on \"Wake on LAN\" (or \"Resume by PCI-E\") " +
+                            "The PC needs a network cable plugged in, and power. Waking from sleep works on most PCs; " +
+                                "from shut down only on some. If it never wakes, turn on \"Wake on LAN\" (or \"Resume by PCI-E\") " +
                                 "in the PC's BIOS.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -832,7 +832,7 @@ private val CLIP_FILES = listOf(
 private val WAKE = listOf(
     "Wake PC" to "After you've connected to a PC once, its card shows \"Wake PC\". At home on Wi-Fi the phone wakes it directly.",
     "From anywhere" to "Install Homeport Wake Helper on a device at home that stays on (like an Android or Google TV) and pair it under Settings → Waking your PC.",
-    "It doesn't wake" to "The PC must be asleep (not shut down) and connected with a network cable. Some PCs need \"Wake on LAN\" turned on in the BIOS.",
+    "It doesn't wake" to "The PC must be plugged in with a network cable. Most PCs wake from sleep; some also from shut down. Some need \"Wake on LAN\" turned on in the BIOS.",
 )
 
 private val TROUBLE = listOf(

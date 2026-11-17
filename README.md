@@ -72,8 +72,9 @@ The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.
   Add a wake helper. Routers don't pass wake signals in from the internet,
   so something at home has to send it. The helper starts with the TV and runs
   in the background; keep the TV's **Network standby** on.
-- The PC must be asleep (not shut down) and on a network cable; some PCs need
-  Wake-on-LAN turned on in the BIOS. After waking, the PC renews its
+- The PC must be on a network cable. Most PCs wake from sleep, many also from
+  shut down (tested: an MSI MS-7E07 wakes from both); some need Wake-on-LAN
+  turned on in the BIOS. After waking, the PC renews its
   connection at once, so the phone usually connects within seconds.
 - The helper keeps a log (on its screen, and in the phone's Settings) that
   also shows when the TV paused it, to see whether it stays up in standby.
