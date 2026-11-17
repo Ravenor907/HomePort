@@ -53,6 +53,11 @@ impl Paths {
     pub fn all_screens(&self) -> PathBuf {
         self.state.join("share-all-screens")
     }
+    /// The main screen's size in the last session with a monitor on
+    /// ("2560x1440"), so a stand-in screen can match it.
+    pub fn last_screen(&self) -> PathBuf {
+        self.state.join("last-screen-size")
+    }
     pub fn pairing_offer(&self) -> PathBuf {
         self.state.join("pairing.json")
     }

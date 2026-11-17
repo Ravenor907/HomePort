@@ -74,6 +74,34 @@ pub fn no_monitor() -> bool {
     connectors > 0
 }
 
+/// The main screen's size from the last session with a monitor on.
+fn remembered_size(paths: &Paths) -> Option<(u32, u32)> {
+    let text = std::fs::read_to_string(paths.last_screen()).ok()?;
+    let (w, h) = text.trim().split_once('x')?;
+    let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+    ((640..=7680).contains(&w) && (480..=4320).contains(&h)).then_some((w, h))
+}
+
+/// Gives KDE's stand-in screen this size (KDE keeps the setting, so later
+/// stand-ins come up at it). Done with KDE's own `kscreen-doctor`, run by
+/// systemd outside the sandbox: add the size as a custom mode, then pick it.
+async fn resize_stand_in(w: u32, h: u32) -> Result<()> {
+    anyhow::ensure!(crate::shortcuts::Desktop::current() == crate::shortcuts::Desktop::Kde, "only KDE can do this");
+    let id = homeport_control::app_id();
+    let out = format!("output.virtual-xdp-kde-{id}");
+    let exec = format!(
+        "/bin/sh -c 'kscreen-doctor {out}.mode.{w}x{h}@60 || {{ kscreen-doctor {out}.addCustomMode.{w}.{h}.60000.full && kscreen-doctor {out}.mode.{w}x{h}@60; }}'"
+    );
+    crate::hostjob::run(
+        &format!("{id}.StandIn.service"),
+        "Homeport stand-in screen size (the monitor is off)",
+        &exec,
+        &["QT_QPA_PLATFORM=wayland"],
+        std::time::Duration::from_secs(15),
+    )
+    .await
+}
+
 impl ScreenSession {
     /// `cursor_apart`: leave the mouse pointer out of the picture and send it
     /// separately, if KDE can.
@@ -194,6 +222,24 @@ impl ScreenSession {
         screens.sort_by_key(|s| (s.position.0, s.position.1));
         // Start on the main screen: the one at the desktop's top-left corner, else the first.
         let first = screens.iter().position(|s| s.position == (0, 0)).unwrap_or(0);
+        if stand_in {
+            // KDE makes it 1920x1080; match the monitor from last time instead.
+            if let Some((w, h)) = remembered_size(paths)
+                && (w, h) != (screens[0].width, screens[0].height)
+            {
+                match resize_stand_in(w, h).await {
+                    Ok(()) => {
+                        tracing::info!("stand-in screen set to {w}x{h}, like the monitor last time");
+                        screens[0].width = w;
+                        screens[0].height = h;
+                    }
+                    Err(e) => tracing::warn!("couldn't make the stand-in screen {w}x{h}: {e:#}"),
+                }
+            }
+        } else {
+            let main = &screens[first];
+            let _ = write_private(&paths.last_screen(), format!("{}x{}", main.width, main.height).as_bytes());
+        }
         let fd = sc
             .open_pipe_wire_remote(&session, Default::default())
             .await

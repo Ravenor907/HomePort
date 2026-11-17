@@ -10,6 +10,7 @@ mod files;
 mod portal;
 mod gamemode;
 mod gamepad;
+mod hostjob;
 mod screen;
 mod server;
 mod shortcuts;

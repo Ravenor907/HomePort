@@ -86,82 +86,18 @@ fn installation() -> &'static str {
     if user { "--user" } else { "--system" }
 }
 
-async fn unit_property(bus: &zbus::Connection, unit: &str, iface: &str, name: &str) -> Result<zbus::OwnedVariant> {
-    let path: zbus::OwnedObjectPath = bus
-        .call_method(
-            Some("org.freedesktop.systemd1"),
-            "/org/freedesktop/systemd1",
-            Some("org.freedesktop.systemd1.Manager"),
-            "LoadUnit",
-            &(unit,),
-        )
-        .await?
-        .body()
-        .deserialize()?;
-    Ok(bus
-        .call_method(
-            Some("org.freedesktop.systemd1"),
-            path.as_str(),
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(iface, name),
-        )
-        .await?
-        .body()
-        .deserialize()?)
-}
-
 /// Installs the new version with `flatpak update`, run by systemd outside the
 /// sandbox, and waits for it (up to 20 minutes).
 async fn install_with_flatpak() -> Result<()> {
     let id = homeport_control::app_id();
-    let unit = format!("{id}.Update.service");
-    let text = format!(
-        "[Unit]\n\
-         Description=Homeport update (installs a new version of Homeport)\n\
-         \n\
-         [Service]\n\
-         Type=oneshot\n\
-         ExecStart=/usr/bin/flatpak update {} -y --noninteractive {id}\n",
-        installation()
-    );
-    let dir = crate::autostart::unit_dir();
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(&unit);
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        std::fs::write(&path, &text)?;
-        crate::autostart::reload_systemd().await?;
-    }
-    let bus = zbus::Connection::session().await?;
-    let systemd = |path: &str, iface: &'static str, method: &'static str| {
-        (Some("org.freedesktop.systemd1"), path.to_string(), Some(iface), method)
-    };
-    // An earlier failure would otherwise still show afterwards.
-    let (d, p, i, m) = systemd("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "ResetFailedUnit");
-    let _ = bus.call_method(d, p.as_str(), i, m, &(unit.as_str(),)).await;
-    let (d, p, i, m) = systemd("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartUnit");
-    let job: zbus::OwnedObjectPath = bus
-        .call_method(d, p.as_str(), i, m, &(unit.as_str(), "replace"))
-        .await
-        .context("systemd didn't start the update")?
-        .body()
-        .deserialize()?;
-    // The job object exists until the update has finished. (A finished one-off
-    // job is forgotten at once, so its unit can't tell when it ran.)
-    let started = std::time::Instant::now();
-    loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let (d, p, i, m) = systemd(job.as_str(), "org.freedesktop.DBus.Properties", "Get");
-        if bus.call_method(d, p.as_str(), i, m, &("org.freedesktop.systemd1.Job", "State")).await.is_err() {
-            break;
-        }
-        anyhow::ensure!(started.elapsed() < Duration::from_secs(20 * 60), "the update took too long");
-    }
-    // A failed update stays known as failed; a finished one is gone.
-    let state = String::try_from(unit_property(&bus, &unit, "org.freedesktop.systemd1.Unit", "ActiveState").await?)
-        .unwrap_or_default();
-    anyhow::ensure!(state != "failed", "flatpak update failed (see: journalctl --user -u {unit})");
-    Ok(())
+    crate::hostjob::run(
+        &format!("{id}.Update.service"),
+        "Homeport update (installs a new version of Homeport)",
+        &format!("/usr/bin/flatpak update {} -y --noninteractive {id}", installation()),
+        &[],
+        Duration::from_secs(20 * 60),
+    )
+    .await
 }
 
 /// `homeport update`: installs a new version now (the running Homeport
