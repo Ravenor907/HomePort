@@ -88,21 +88,42 @@ impl PairingCode {
 pub const DISCOVERY_PORT: u16 = 47321;
 pub const DISCOVER_ASK: &[u8] = b"HOMEPORT-FIND-1";
 const DISCOVER_HERE: &str = "HOMEPORT-HERE-1";
+/// A wake helper's answer (0.6). Older devices don't know it and skip it.
+const DISCOVER_HELPER: &str = "HOMEPORT-HELPER-1";
 
 pub fn discover_reply(host_id: &str, name: &str) -> Vec<u8> {
     let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
     format!("{DISCOVER_HERE}\n{host_id}\n{name}").into_bytes()
 }
 
-/// Reads an answer: (PC id, name).
+/// A wake helper's answer to [`DISCOVER_ASK`].
+pub fn discover_reply_helper(helper_id: &str, name: &str) -> Vec<u8> {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+    format!("{DISCOVER_HELPER}\n{helper_id}\n{name}").into_bytes()
+}
+
+/// Reads a PC's answer: (PC id, name).
 pub fn parse_discover_reply(d: &[u8]) -> Option<(String, String)> {
+    match parse_discover_any(d)? {
+        (id, name, false) => Some((id, name)),
+        _ => None,
+    }
+}
+
+/// Reads any answer: (id, name, is a wake helper).
+pub fn parse_discover_any(d: &[u8]) -> Option<(String, String, bool)> {
     let s = std::str::from_utf8(d).ok()?;
     let mut it = s.splitn(3, '\n');
-    (it.next()? == DISCOVER_HERE).then_some(())?;
+    let helper = match it.next()? {
+        DISCOVER_HERE => false,
+        DISCOVER_HELPER => true,
+        _ => return None,
+    };
     let id = it.next()?.trim();
     let name = it.next().unwrap_or("").trim();
+    let fallback = if helper { "Wake helper" } else { "PC" };
     (!id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric()))
-        .then(|| (id.to_string(), if name.is_empty() { "PC".into() } else { name.to_string() }))
+        .then(|| (id.to_string(), if name.is_empty() { fallback.into() } else { name.to_string() }, helper))
 }
 
 /// Short pairing codes, typed by hand on a device without a camera (a PC or a
@@ -205,6 +226,130 @@ pub enum ClientMsg {
     /// Clipboard text copied on the phone.
     Clipboard { text: String },
     Bye,
+    /// A shortcut from the menu (see [`Shortcut`]). Only sent to PCs that list
+    /// it in [`HostMsg::Features`]. Added in 0.6.
+    Shortcut(Shortcut),
+    /// A controller's state changed (`pad`: which one, 0–3). The PC shows it to
+    /// games as a controller of its own. Only sent to PCs with
+    /// [`features::GAMEPADS`]. Added in 0.6.
+    Gamepad { pad: u8, state: PadState },
+    /// That controller was unplugged.
+    GamepadGone { pad: u8 },
+    /// Show another of the PC's screens (an index into [`HostMsg::Screens`]).
+    /// Only sent to PCs with [`features::SCREENS`]. Added in 0.6.
+    ChooseScreen { index: u32 },
+}
+
+/// Shortcuts the phone or another PC can ask for from a menu, for keys that are
+/// hard to press there. The PC presses what its desktop (or Game Mode) uses.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Alt+Tab.
+    SwitchWindow,
+    /// Alt+F4.
+    CloseWindow,
+    /// The app launcher (the Super key).
+    AppMenu,
+    /// The desktop's task manager.
+    TaskManager,
+    /// Lock the screen.
+    Lock,
+    /// Take a screenshot.
+    Screenshot,
+    /// Game Mode: the Steam menu (the Steam button).
+    SteamMenu,
+    /// Game Mode: the quick access menu (the ··· button).
+    QuickMenu,
+    /// Show the desktop.
+    ShowDesktop,
+}
+
+impl Shortcut {
+    pub const ALL: [Shortcut; 9] = [
+        Self::SwitchWindow,
+        Self::CloseWindow,
+        Self::AppMenu,
+        Self::TaskManager,
+        Self::Lock,
+        Self::Screenshot,
+        Self::SteamMenu,
+        Self::QuickMenu,
+        Self::ShowDesktop,
+    ];
+
+    /// What a menu calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SwitchWindow => "Switch window",
+            Self::CloseWindow => "Close window",
+            Self::AppMenu => "App menu",
+            Self::TaskManager => "Task manager",
+            Self::Lock => "Lock screen",
+            Self::Screenshot => "Screenshot",
+            Self::SteamMenu => "Steam menu",
+            Self::QuickMenu => "Quick menu",
+            Self::ShowDesktop => "Show desktop",
+        }
+    }
+
+    /// A stable number for the phone app (its place in [`Shortcut::ALL`]).
+    pub fn number(self) -> u8 {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_number(n: u8) -> Option<Self> {
+        Self::ALL.get(n as usize).copied()
+    }
+}
+
+/// One controller's state. Buttons are [`pad`] bits; sticks go from -32768
+/// to 32767 with up and left negative; triggers from 0 to 255.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PadState {
+    pub buttons: u32,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+/// Bits of [`PadState::buttons`] (Xbox names; A is the bottom face button).
+pub mod pad {
+    pub const A: u32 = 1;
+    pub const B: u32 = 1 << 1;
+    pub const X: u32 = 1 << 2;
+    pub const Y: u32 = 1 << 3;
+    pub const LB: u32 = 1 << 4;
+    pub const RB: u32 = 1 << 5;
+    pub const BACK: u32 = 1 << 6;
+    pub const START: u32 = 1 << 7;
+    pub const GUIDE: u32 = 1 << 8;
+    pub const LS: u32 = 1 << 9;
+    pub const RS: u32 = 1 << 10;
+    pub const UP: u32 = 1 << 11;
+    pub const DOWN: u32 = 1 << 12;
+    pub const LEFT: u32 = 1 << 13;
+    pub const RIGHT: u32 = 1 << 14;
+    /// Most controllers at once.
+    pub const MAX_PADS: u8 = 4;
+}
+
+/// What a PC can do beyond 0.5, told to phones that set [`caps::HOST_FEATURES`].
+pub mod features {
+    /// The PC takes [`super::ClientMsg::Gamepad`].
+    pub const GAMEPADS: u32 = 1;
+    /// The PC takes [`super::ClientMsg::ChooseScreen`] (it has more than one screen to show).
+    pub const SCREENS: u32 = 2;
+}
+
+/// One of the PC's screens.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScreenInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// PC → phone.
@@ -239,6 +384,14 @@ pub enum HostMsg {
     /// The network cards of the PC that can wake it (Wake-on-LAN), wired ones
     /// first. Sent once per session to phones with [`caps::WAKE_INFO`].
     WakeInfo { macs: Vec<[u8; 6]> },
+    /// What this PC can do (sent right after [`HostMsg::Welcome`] to phones
+    /// with [`caps::HOST_FEATURES`]): [`features`] bits, the shortcuts it
+    /// knows right now, and whether it is in Game Mode. Sent again if that
+    /// changes. Added in 0.6.
+    Features { bits: u32, shortcuts: Vec<Shortcut>, game_mode: bool },
+    /// The screens the PC can show and which one is showing (sent to phones
+    /// with [`caps::HOST_FEATURES`] when there is more than one). Added in 0.6.
+    Screens { screens: Vec<ScreenInfo>, current: u32 },
 }
 
 /// Bits of [`ClientMsg::Hello`]'s `caps`.
@@ -247,6 +400,8 @@ pub mod caps {
     pub const WAKE_INFO: u32 = 1;
     /// While the PC's sound plays on the phone, mute the PC's own speakers.
     pub const MUTE_PC_SPEAKERS: u32 = 2;
+    /// The phone takes [`super::HostMsg::Features`] and [`super::HostMsg::Screens`]. Added in 0.6.
+    pub const HOST_FEATURES: u32 = 4;
 }
 
 /// Length of the sound in each audio datagram.
@@ -592,6 +747,41 @@ pub async fn read_client_msg<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<
     }
 }
 
+/// A message that arrived whole but couldn't be read: it is from a newer
+/// version. The stream itself is fine, so it can be skipped.
+#[derive(Debug)]
+pub struct UnknownMsg;
+
+impl std::fmt::Display for UnknownMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a message from a newer version")
+    }
+}
+
+impl std::error::Error for UnknownMsg {}
+
+/// Like [`read_msg`], but a whole message that can't be read gives
+/// `Err(UnknownMsg)` (check with `e.is::<UnknownMsg>()`), so newer messages
+/// can be skipped instead of ending the session.
+pub async fn read_msg_lenient<R, T>(r: &mut R) -> anyhow::Result<Option<T>>
+where
+    R: AsyncRead + Unpin,
+    T: for<'de> Deserialize<'de>,
+{
+    match read_raw(r).await? {
+        Some(buf) => postcard::from_bytes(&buf).map(Some).map_err(|_| UnknownMsg.into()),
+        None => Ok(None),
+    }
+}
+
+/// [`read_client_msg`] that skips over messages from newer phones the same way.
+pub async fn read_client_msg_lenient<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<Option<ClientMsg>> {
+    match read_raw(r).await? {
+        Some(buf) => decode_client_msg(&buf).map(Some).map_err(|_| UnknownMsg.into()),
+        None => Ok(None),
+    }
+}
+
 /// Reads one message's bytes.
 async fn read_raw<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
@@ -661,6 +851,10 @@ mod tests {
         assert_eq!(parse_discover_reply(b"HOMEPORT-HERE-1\nab c\nx"), None);
         assert_eq!(parse_discover_reply(b"nope"), None);
         assert_eq!(parse_discover_reply(b"HOMEPORT-HERE-1\nabc\n"), Some(("abc".into(), "PC".into())));
+        let h = discover_reply_helper("tv1", "Living room TV");
+        assert_eq!(parse_discover_reply(&h), None);
+        assert_eq!(parse_discover_any(&h), Some(("tv1".into(), "Living room TV".into(), true)));
+        assert_eq!(parse_discover_any(&r), Some(("abc123".into(), "Desktop".into(), false)));
     }
 
     #[test]
@@ -861,6 +1055,50 @@ mod tests {
         }
         let OldReader::Hello { fps, .. } = postcard::from_bytes::<OldReader>(&bytes).unwrap();
         assert_eq!(fps, 4);
+    }
+
+    #[test]
+    fn new_messages_round_trip() {
+        for m in [
+            ClientMsg::Shortcut(Shortcut::SteamMenu),
+            ClientMsg::Gamepad { pad: 1, state: PadState { buttons: pad::A | pad::GUIDE, lx: -32768, ly: 32767, rx: 5, ry: -5, lt: 255, rt: 1 } },
+            ClientMsg::GamepadGone { pad: 3 },
+            ClientMsg::ChooseScreen { index: 2 },
+        ] {
+            assert_eq!(decode_client_msg(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
+        }
+        for m in [
+            HostMsg::Features { bits: features::GAMEPADS, shortcuts: vec![Shortcut::Lock], game_mode: true },
+            HostMsg::Screens { screens: vec![ScreenInfo { name: "DP-1".into(), width: 2560, height: 1440 }], current: 0 },
+        ] {
+            assert_eq!(postcard::from_bytes::<HostMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
+        }
+        for s in Shortcut::ALL {
+            assert_eq!(Shortcut::from_number(s.number()), Some(s));
+        }
+        assert_eq!(Shortcut::from_number(200), None);
+    }
+
+    #[tokio::test]
+    async fn unknown_messages_are_skipped() {
+        // A newer side's message with a variant this side doesn't know.
+        #[derive(Serialize)]
+        enum Future {
+            #[allow(dead_code)]
+            A,
+            B(u32),
+        }
+        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        let mut raw = postcard::to_stdvec(&Future::B(7)).unwrap();
+        raw[0] = 200;
+        a.write_all(&(raw.len() as u32).to_le_bytes()).await.unwrap();
+        a.write_all(&raw).await.unwrap();
+        write_msg(&mut a, &ClientMsg::Bye).await.unwrap();
+        drop(a);
+        let e = read_client_msg_lenient(&mut b).await.unwrap_err();
+        assert!(e.is::<UnknownMsg>());
+        assert_eq!(read_client_msg_lenient(&mut b).await.unwrap(), Some(ClientMsg::Bye));
+        assert_eq!(read_client_msg_lenient(&mut b).await.unwrap(), None);
     }
 
     #[test]

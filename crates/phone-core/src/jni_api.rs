@@ -283,6 +283,26 @@ pub extern "system" fn Java_app_homeport_Core_requestKeyframe<'l>(_: JNIEnv<'l>,
     }
 }
 
+/// A shortcut from the menu, by its number (see event 14). Unknown numbers are ignored.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_shortcut<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, number: jint) {
+    if let Some(s) = unsafe { session(s) }
+        && let Some(sc) = u8::try_from(number).ok().and_then(homeport_proto::Shortcut::from_number)
+    {
+        s.shortcut(sc);
+    }
+}
+
+/// Show another of the PC's screens (an index from event 15).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_chooseScreen<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, index: jint) {
+    if let Some(s) = unsafe { session(s) }
+        && index >= 0
+    {
+        s.choose_screen(index as u32);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_disconnect<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
     if s != 0 {

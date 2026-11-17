@@ -539,6 +539,7 @@ impl Server {
                             }
                             ClientMsg::Hello { .. } => {}
                             ClientMsg::Bye => return Ok(()),
+                            ClientMsg::Shortcut(_) | ClientMsg::Gamepad { .. } | ClientMsg::GamepadGone { .. } | ClientMsg::ChooseScreen { .. } => {}
                         }
                     }
                 }

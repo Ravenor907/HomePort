@@ -68,7 +68,8 @@ pub extern "system" fn Java_app_homeport_wakehelper_WakeCore_stop<'l>(mut env: J
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_wakehelper_WakeCore_pairingCode<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, h: jlong) -> jstring {
     guard(&mut env, std::ptr::null_mut(), |env| {
-        let code = unsafe { helper(h) }.map(|h| h.pairing_code()).unwrap_or_default();
+        // "QR text\nshort code".
+        let code = unsafe { helper(h) }.map(|h| h.pairing_code()).map(|(qr, short)| format!("{qr}\n{short}")).unwrap_or_default();
         jstr(env, code)
     })
 }

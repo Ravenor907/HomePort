@@ -94,6 +94,24 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             let text = macs.iter().map(homeport_proto::mac_to_string).collect::<Vec<_>>().join(",");
             b.extend_from_slice(text.as_bytes());
         }
+        Event::Features { bits, shortcuts, game_mode } => {
+            // Bits, Game Mode, then one byte per shortcut (its number).
+            b.push(14);
+            b.extend_from_slice(&bits.to_le_bytes());
+            b.push(*game_mode as u8);
+            b.extend(shortcuts.iter().map(|s| s.number()));
+        }
+        Event::Screens { screens, current } => {
+            // The current one, then one line per screen: "name\twidth\theight".
+            b.push(15);
+            b.extend_from_slice(&current.to_le_bytes());
+            let text = screens
+                .iter()
+                .map(|s| format!("{}\t{}\t{}", s.name.replace(['\t', '\n'], " "), s.width, s.height))
+                .collect::<Vec<_>>()
+                .join("\n");
+            b.extend_from_slice(text.as_bytes());
+        }
     }
     b
 }
@@ -151,5 +169,20 @@ mod tests {
         assert_eq!(u32::from_le_bytes(s[9..13].try_into().unwrap()), 2560);
         assert_eq!(u32::from_le_bytes(s[13..17].try_into().unwrap()), 1440);
         assert_eq!(s[17..], [7; 8]);
+        let f = encode_event(&Event::Features {
+            bits: 3,
+            shortcuts: vec![homeport_proto::Shortcut::SwitchWindow, homeport_proto::Shortcut::Lock],
+            game_mode: true,
+        });
+        assert_eq!(f, vec![14, 3, 0, 0, 0, 1, 0, 4]);
+        let sc = encode_event(&Event::Screens {
+            screens: vec![
+                homeport_proto::ScreenInfo { name: "DP-1".into(), width: 2560, height: 1440 },
+                homeport_proto::ScreenInfo { name: "HDMI\t2".into(), width: 1920, height: 1080 },
+            ],
+            current: 1,
+        });
+        assert_eq!(sc[..5], [15, 1, 0, 0, 0]);
+        assert_eq!(&sc[5..], b"DP-1\t2560\t1440\nHDMI 2\t1920\t1080");
     }
 }

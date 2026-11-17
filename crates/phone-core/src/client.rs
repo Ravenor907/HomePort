@@ -65,6 +65,10 @@ pub enum Event {
     AudioStart { sample_rate: u32, channels: u8 },
     /// The PC's network cards that can wake it, to keep for [`Client::wake_via`].
     WakeInfo { macs: Vec<[u8; 6]> },
+    /// What the PC can do (see [`HostMsg::Features`]).
+    Features { bits: u32, shortcuts: Vec<proto::Shortcut>, game_mode: bool },
+    /// The PC's screens and which one is showing.
+    Screens { screens: Vec<proto::ScreenInfo>, current: u32 },
 }
 
 /// Something paired: a PC, or a wake helper (a TV or other always-on device).
@@ -161,17 +165,28 @@ impl Client {
     /// Pairs with a PC found on the home network, using the short code it shows
     /// (`K7Q-M2X-9PD`). For PCs and handhelds, which have no camera for the QR.
     pub fn pair_short(&self, host_id: &str, short: &str, device_name: &str) -> Result<Paired> {
+        self.pair_short_kind(host_id, short, device_name, false)
+    }
+
+    /// Pairs with a PC (`helper` false) or a wake helper using its short code.
+    pub fn pair_short_kind(&self, host_id: &str, short: &str, device_name: &str, helper: bool) -> Result<Paired> {
         let short = proto::short_code::normalize(short).context("that isn't a whole code (9 letters and digits)")?;
-        let code = PairingCode { host_id: host_id.to_string(), secret: proto::short_code::secret(&short), helper: false };
+        let code = PairingCode { host_id: host_id.to_string(), secret: proto::short_code::secret(&short), helper };
         self.pair(&code.encode(), device_name)
     }
 
     /// Homeport PCs on the home network: (id, name), found within `wait`.
     pub fn discover(wait: Duration) -> Vec<(String, String)> {
+        Self::discover_all(wait).into_iter().filter(|f| !f.2).map(|(id, name, _)| (id, name)).collect()
+    }
+
+    /// Homeport PCs and wake helpers on the home network: (id, name, is a
+    /// wake helper), found within `wait`.
+    pub fn discover_all(wait: Duration) -> Vec<(String, String, bool)> {
         let Ok(sock) = std::net::UdpSocket::bind(("0.0.0.0", 0)) else { return vec![] };
         let _ = sock.set_broadcast(true);
         let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
-        let mut found: Vec<(String, String)> = vec![];
+        let mut found: Vec<(String, String, bool)> = vec![];
         let start = Instant::now();
         let mut asked = 0;
         let mut buf = [0u8; 512];
@@ -182,7 +197,7 @@ impl Client {
                 asked += 1;
             }
             if let Ok((n, _)) = sock.recv_from(&mut buf)
-                && let Some(pc) = proto::parse_discover_reply(&buf[..n])
+                && let Some(pc) = proto::parse_discover_any(&buf[..n])
                 && !found.iter().any(|f| f.0 == pc.0)
             {
                 found.push(pc);
@@ -307,7 +322,9 @@ impl Client {
                 fps: opts.fps,
                 draws_cursor: opts.draws_cursor,
                 audio: opts.audio,
-                caps: proto::caps::WAKE_INFO | if opts.mute_pc { proto::caps::MUTE_PC_SPEAKERS } else { 0 },
+                caps: proto::caps::WAKE_INFO
+                    | proto::caps::HOST_FEATURES
+                    | if opts.mute_pc { proto::caps::MUTE_PC_SPEAKERS } else { 0 },
             },
         ))?;
 
@@ -335,7 +352,9 @@ impl Client {
         let rconn = conn.clone();
         let reader = self.rt.spawn(async move {
             let reason = loop {
-                match proto::read_msg::<_, HostMsg>(&mut ctl_recv).await {
+                match proto::read_msg_lenient::<_, HostMsg>(&mut ctl_recv).await {
+                    // Something from a newer PC: skip it.
+                    Err(e) if e.is::<proto::UnknownMsg>() => continue,
                     Ok(Some(m)) => {
                         let ev = match m {
                             HostMsg::Welcome { host_name } => Event::Connected { host_name },
@@ -368,6 +387,11 @@ impl Client {
                                     continue;
                                 }
                                 Event::WakeInfo { macs }
+                            }
+                            HostMsg::Features { bits, shortcuts, game_mode } => Event::Features { bits, shortcuts, game_mode },
+                            HostMsg::Screens { mut screens, current } => {
+                                screens.truncate(16);
+                                Event::Screens { screens, current }
                             }
                         };
                         if tx.send(ev).await.is_err() {
@@ -608,6 +632,25 @@ impl Session {
 
     pub fn input(&self, ev: InputEvent) {
         self.send(ClientMsg::Input(ev));
+    }
+
+    /// A shortcut from the menu. Only for PCs that listed it in [`Event::Features`].
+    pub fn shortcut(&self, s: proto::Shortcut) {
+        self.send(ClientMsg::Shortcut(s));
+    }
+
+    /// A controller's new state. Only for PCs with [`proto::features::GAMEPADS`].
+    pub fn gamepad(&self, pad: u8, state: proto::PadState) {
+        self.send(ClientMsg::Gamepad { pad, state });
+    }
+
+    pub fn gamepad_gone(&self, pad: u8) {
+        self.send(ClientMsg::GamepadGone { pad });
+    }
+
+    /// Show another screen. Only for PCs with [`proto::features::SCREENS`].
+    pub fn choose_screen(&self, index: u32) {
+        self.send(ClientMsg::ChooseScreen { index });
     }
 
     /// Text copied on the phone, for the PC's clipboard.

@@ -12,7 +12,8 @@ fn main() -> anyhow::Result<()> {
         h.set_broadcasts(homeport_phone_core::wol::parse_ipv4_list(&b));
     }
     println!("helper id: {}", h.id());
-    println!("pairing code: {}", h.pairing_code());
+    let (qr, short) = h.pairing_code();
+    println!("pairing code: {qr}\nshort code: {short}");
     let mut seen = 0;
     for _ in 0..secs * 2 {
         std::thread::sleep(Duration::from_millis(500));

@@ -318,6 +318,27 @@ impl Helper {
             }
         });
 
+        // While pairing is open, answer PCs and handhelds looking for helpers on
+        // the home network (they pair with the short code instead of the QR).
+        let (ep, st) = (endpoint.clone(), state.clone());
+        rt.spawn(async move {
+            let sock = match tokio::net::UdpSocket::bind(("0.0.0.0", proto::DISCOVERY_PORT)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::info!("not findable on the home network: {e}");
+                    return;
+                }
+            };
+            let mut buf = [0u8; 64];
+            while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+                let pairing = lock(&st.offer).as_ref().is_some_and(|o| o.made.elapsed().as_secs() < PAIRING_SECS);
+                if pairing && &buf[..n] == proto::DISCOVER_ASK {
+                    let name = lock(&st.name).clone();
+                    let _ = sock.send_to(&proto::discover_reply_helper(&ep.id().to_string(), &name), from).await;
+                }
+            }
+        });
+
         // Online or not (connected to the relay that lets phones find it from anywhere).
         let (ep, st) = (endpoint.clone(), state.clone());
         rt.spawn(async move {
@@ -383,13 +404,17 @@ impl Helper {
         self.endpoint.id().to_string()
     }
 
-    /// A new one-time pairing code (the QR text), valid for [`PAIRING_SECS`].
-    pub fn pairing_code(&self) -> String {
-        let mut secret = [0u8; proto::PAIR_SECRET_LEN];
-        rand::RngCore::fill_bytes(&mut rand::rng(), &mut secret);
+    /// A new one-time pairing offer, valid for [`PAIRING_SECS`]: (the QR
+    /// text for phones, the short code to type on a PC or handheld, like
+    /// `K7Q-M2X-9PD`). Both carry the same secret.
+    pub fn pairing_code(&self) -> (String, String) {
+        let mut bytes = [0u8; proto::short_code::LEN];
+        rand::RngCore::fill_bytes(&mut rand::rng(), &mut bytes);
+        let short = proto::short_code::from_random(&bytes);
+        let secret = proto::short_code::secret(&short);
         *lock(&self.state.offer) = Some(Offer { secret, made: Instant::now(), wrong: 0 });
         self.state.bump();
-        PairingCode { host_id: self.id(), secret, helper: true }.encode()
+        (PairingCode { host_id: self.id(), secret, helper: true }.encode(), proto::short_code::display(&short))
     }
 
     pub fn cancel_pairing(&self) {
