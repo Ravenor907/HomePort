@@ -188,11 +188,22 @@ impl ScreenSession {
             restoring = token.is_some(),
             "asking KDE for screen and input access (a window may appear on the PC)"
         );
-        let resp = rd
-            .start(&session, None, Default::default())
-            .await?
-            .response()
-            .context("screen sharing was not allowed on the PC")?;
+        let request = async { rd.start(&session, None, Default::default()).await?.response() };
+        let resp = if stand_in {
+            // If KDE forgot the permission, its question opens on the switched-off
+            // monitor, where nobody can answer it: give up instead of waiting.
+            match tokio::time::timeout(std::time::Duration::from_secs(20), request).await {
+                Ok(r) => r.context("screen sharing was not allowed on the PC")?,
+                Err(_) => {
+                    let _ = session.close().await;
+                    anyhow::bail!(
+                        "KDE asked for permission again, on the switched-off monitor. Turn the monitor on, then connect and choose Allow once"
+                    );
+                }
+            }
+        } else {
+            request.await.context("screen sharing was not allowed on the PC")?
+        };
 
         if let Some(new_token) = resp.restore_token() {
             write_private(&paths.restore_token(), new_token.as_bytes())?;

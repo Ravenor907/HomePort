@@ -67,6 +67,11 @@ impl Screen {
         }
     }
 
+    /// Showing a stand-in screen because no monitor was on.
+    pub fn stand_in(&self) -> bool {
+        matches!(self, Self::Desktop(s) if s.stand_in)
+    }
+
     /// The pointer travels apart from the picture (the phone draws it).
     pub fn cursor_apart(&self) -> bool {
         matches!(self, Self::Desktop(s) if s.cursor_apart)

@@ -342,6 +342,8 @@ impl Server {
                         format!("{} couldn't connect: screen sharing isn't allowed yet.", device.name)
                     });
                     let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: text.clone() }).await;
+                    let _ = ctl_send.finish();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
                     anyhow::bail!(text);
                 }
             }
@@ -446,7 +448,10 @@ impl Server {
         tracing::debug!(wants_audio, wants_mute, caps, "sound settings from the phone");
         let mut speakers_muted: Option<crate::mute::SpeakerMute> = None;
         let mut audio_tried = std::time::Instant::now();
-        let screen = Arc::new(screen);
+        let mut screen = Arc::new(screen);
+        // Seconds in a row the monitor has disagreed with the screen being shown
+        // (switched off while sharing it, or on while sharing a stand-in).
+        let mut monitor_changed = 0u32;
         // Controllers from the other side (removed when the session ends).
         let pads = Arc::new(Mutex::new(crate::gamepad::Pads::default()));
         let mut video: Option<Video> = None;
@@ -496,6 +501,8 @@ impl Server {
                             continue;
                         };
                         let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason }).await;
+                        let _ = ctl_send.finish();
+                        let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
                         return Ok(());
                     }
                     Some(text) = async {
@@ -539,6 +546,45 @@ impl Server {
                             } else if v.sender.is_finished() {
                                 restart = Some("network fell behind; starting the picture fresh");
                             }
+                        }
+                        // The monitor went off or came back: share what is there now.
+                        let watch_monitor = !test_pattern && !crate::gamemode::active();
+                        let stand_in = screen.as_ref().as_ref().is_some_and(Screen::stand_in);
+                        if watch_monitor && screen.is_some() && crate::portal::no_monitor() != stand_in {
+                            monitor_changed += 1;
+                        } else {
+                            monitor_changed = 0;
+                        }
+                        if monitor_changed >= 3 {
+                            monitor_changed = 0;
+                            tracing::info!(
+                                "{}",
+                                if stand_in { "the monitor is on again: sharing it" } else { "the monitor went off: sharing a stand-in screen" }
+                            );
+                            if let Some(v) = video.take() { v.stop().await; }
+                            // The old screen goes first: KDE removes a stand-in only when
+                            // its session ends, and would otherwise share both.
+                            if let Ok(Some(old)) = Arc::try_unwrap(std::mem::replace(&mut screen, Arc::new(None))) {
+                                old.close().await;
+                            }
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            match Screen::start(&self.paths, draws_cursor).await {
+                                Ok(sc) => screen = Arc::new(Some(sc)),
+                                Err(e) => {
+                                    let reason = format!("The PC couldn't switch screens: {e:#}.");
+                                    let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: reason.clone() }).await;
+                                    let _ = ctl_send.finish();
+                                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                                    anyhow::bail!(reason);
+                                }
+                            }
+                            if caps & proto::caps::HOST_FEATURES != 0
+                                && let Some(sc) = screen.as_ref()
+                            {
+                                let (screens, current) = sc.screens();
+                                proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
+                            }
+                            restart = Some("sharing the new screen");
                         }
                         if let Some(why) = restart {
                             tracing::info!("{why}");
