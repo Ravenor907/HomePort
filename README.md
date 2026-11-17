@@ -236,7 +236,11 @@ with the same key to install over the app.
 
 ```
 homeport run | pair | devices | forget <name> | doctor | id | selftest
+homeport autostart on|off | service start|restart|check | update | quit
 ```
+
+As a Flatpak: `flatpak run --command=homeport io.github.ravenor907.Homeport <command>`.
+`update` installs a new version right away (it otherwise comes by itself).
 
 `HOMEPORT_TEST_PATTERN=1 homeport run` streams a test picture instead of the
 screen and only logs input (for testing without KDE).
