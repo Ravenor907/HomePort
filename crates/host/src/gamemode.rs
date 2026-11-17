@@ -48,9 +48,9 @@ pub fn screen_size() -> (u32, u32) {
 // ------------------------------------------------------------------ uinput --
 
 const EV_SYN: u16 = 0;
-const EV_KEY: u16 = 1;
+pub(crate) const EV_KEY: u16 = 1;
 const EV_REL: u16 = 2;
-const EV_ABS: u16 = 3;
+pub(crate) const EV_ABS: u16 = 3;
 const REL_X: u16 = 0;
 const REL_Y: u16 = 1;
 const REL_HWHEEL: u16 = 6;
@@ -62,25 +62,26 @@ const ABS_Y: u16 = 1;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
-const KEY_LEFTSHIFT: u16 = 42;
+pub(crate) const KEY_LEFTSHIFT: u16 = 42;
 const ABS_MAX: i32 = 65535;
 const BUS_VIRTUAL: u16 = 0x06;
+pub(crate) const BUS_USB: u16 = 0x03;
 
 const UI_DEV_CREATE: libc::c_ulong = 0x5501;
 const UI_DEV_DESTROY: libc::c_ulong = 0x5502;
 const UI_DEV_SETUP: libc::c_ulong = 0x405c_5503;
-const UI_ABS_SETUP: libc::c_ulong = 0x401c_5504;
-const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
-const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
+pub(crate) const UI_ABS_SETUP: libc::c_ulong = 0x401c_5504;
+pub(crate) const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
+pub(crate) const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
 const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
-const UI_SET_ABSBIT: libc::c_ulong = 0x4004_5567;
+pub(crate) const UI_SET_ABSBIT: libc::c_ulong = 0x4004_5567;
 
 #[repr(C)]
-struct InputId {
-    bustype: u16,
-    vendor: u16,
-    product: u16,
-    version: u16,
+pub(crate) struct InputId {
+    pub bustype: u16,
+    pub vendor: u16,
+    pub product: u16,
+    pub version: u16,
 }
 
 #[repr(C)]
@@ -91,19 +92,19 @@ struct UinputSetup {
 }
 
 #[repr(C)]
-struct AbsInfo {
-    value: i32,
-    minimum: i32,
-    maximum: i32,
-    fuzz: i32,
-    flat: i32,
-    resolution: i32,
+pub(crate) struct AbsInfo {
+    pub value: i32,
+    pub minimum: i32,
+    pub maximum: i32,
+    pub fuzz: i32,
+    pub flat: i32,
+    pub resolution: i32,
 }
 
 #[repr(C)]
-struct UinputAbsSetup {
-    code: u16,
-    absinfo: AbsInfo,
+pub(crate) struct UinputAbsSetup {
+    pub code: u16,
+    pub absinfo: AbsInfo,
 }
 
 #[repr(C)]
@@ -115,12 +116,18 @@ struct RawEvent {
 }
 
 /// One virtual input device.
-struct Device {
+pub(crate) struct Device {
     file: File,
 }
 
 impl Device {
     fn create(name: &str, product: u16, setup: impl FnOnce(&File) -> Result<()>) -> Result<Self> {
+        Self::create_as(name, InputId { bustype: BUS_VIRTUAL, vendor: 0x1209, product, version: 1 }, setup)
+    }
+
+    /// A device that says it is `id` (a controller has to look like a known
+    /// one for games and Steam to treat it as such).
+    pub(crate) fn create_as(name: &str, id: InputId, setup: impl FnOnce(&File) -> Result<()>) -> Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -129,7 +136,7 @@ impl Device {
             .context("can't make virtual input devices (/dev/uinput)")?;
         setup(&file)?;
         let mut s = UinputSetup {
-            id: InputId { bustype: BUS_VIRTUAL, vendor: 0x1209, product, version: 1 },
+            id,
             name: [0; 80],
             ff_effects_max: 0,
         };
@@ -139,7 +146,7 @@ impl Device {
         Ok(Self { file })
     }
 
-    fn send(&mut self, events: &[(u16, u16, i32)]) -> Result<()> {
+    pub(crate) fn send(&mut self, events: &[(u16, u16, i32)]) -> Result<()> {
         let mut buf = Vec::with_capacity((events.len() + 1) * std::mem::size_of::<RawEvent>());
         for &(kind, code, value) in events.iter().chain([(EV_SYN, 0, 0)].iter()) {
             let e = RawEvent { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, kind, code, value };
@@ -167,14 +174,14 @@ fn ioctl(f: &File, req: libc::c_ulong, arg: libc::c_ulong) -> Result<()> {
     Ok(())
 }
 
-fn ioctl_ptr<T>(f: &File, req: libc::c_ulong, arg: &T) -> Result<()> {
+pub(crate) fn ioctl_ptr<T>(f: &File, req: libc::c_ulong, arg: &T) -> Result<()> {
     // SAFETY: a uinput request reading a struct of the size its number encodes.
     let r = unsafe { libc::ioctl(f.as_raw_fd(), req, arg as *const T) };
     anyhow::ensure!(r >= 0, "uinput request {req:#x} failed: {}", std::io::Error::last_os_error());
     Ok(())
 }
 
-fn bits(f: &File, req: libc::c_ulong, codes: impl IntoIterator<Item = u16>) -> Result<()> {
+pub(crate) fn bits(f: &File, req: libc::c_ulong, codes: impl IntoIterator<Item = u16>) -> Result<()> {
     for c in codes {
         ioctl(f, req, c as libc::c_ulong)?;
     }

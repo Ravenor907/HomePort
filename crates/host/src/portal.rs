@@ -19,23 +19,74 @@ use ashpd::desktop::{
 use homeport_proto::InputEvent;
 use std::os::fd::OwnedFd;
 
+/// One shared screen.
+#[derive(Debug, Clone)]
+pub struct Shared {
+    pub node_id: u32,
+    /// Size in desktop (logical) pixels.
+    pub width: u32,
+    pub height: u32,
+    pub position: (i32, i32),
+}
+
 pub struct ScreenSession {
     rd: RemoteDesktop,
     session: Session<RemoteDesktop>,
-    pub node_id: u32,
-    /// Size of the shared screen in desktop (logical) pixels.
-    pub width: u32,
-    pub height: u32,
+    /// Every screen KDE shares, left to right; the picture shows `current`.
+    pub screens: Vec<Shared>,
+    current: std::sync::atomic::AtomicUsize,
     /// PipeWire connection that carries the screen frames.
     pub pipewire_fd: Option<OwnedFd>,
     /// The pointer travels apart from the picture (the phone draws it).
     pub cursor_apart: bool,
 }
 
+/// How many screens are plugged in and on (from /sys, which the Flatpak sees).
+pub fn connected_screens() -> usize {
+    let Ok(dir) = std::fs::read_dir("/sys/class/drm") else { return 1 };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains('-'))
+        .filter(|e| std::fs::read_to_string(e.path().join("status")).is_ok_and(|s| s.trim() == "connected"))
+        .filter(|e| std::fs::read_to_string(e.path().join("enabled")).map_or(true, |s| s.trim() == "enabled"))
+        .count()
+        .max(1)
+}
+
 impl ScreenSession {
     /// `cursor_apart`: leave the mouse pointer out of the picture and send it
     /// separately, if KDE can.
     pub async fn start(paths: &Paths, cursor_apart: bool) -> Result<Self> {
+        // The remembered permission is reused as it was given: one screen,
+        // unless it was given for all of them.
+        let all = paths.all_screens().exists();
+        Self::start_with(paths, cursor_apart, all).await
+    }
+
+    /// Asks for permission again, for every screen if `all` (someone is at the PC).
+    /// If it isn't allowed, the earlier permission stays as it was.
+    pub async fn ask_again(paths: &Paths, all: bool) -> Result<Self> {
+        let old_token = std::fs::read(paths.restore_token()).ok();
+        let old_all = paths.all_screens().exists();
+        let _ = std::fs::remove_file(paths.restore_token());
+        let r = Self::start_with(paths, false, all).await;
+        let keep_all = match &r {
+            Ok(_) => all,
+            Err(_) => {
+                if let Some(t) = old_token {
+                    let _ = write_private(&paths.restore_token(), &t);
+                }
+                old_all
+            }
+        };
+        if keep_all {
+            write_private(&paths.all_screens(), b"1")?;
+        } else {
+            let _ = std::fs::remove_file(paths.all_screens());
+        }
+        r
+    }
+
+    async fn start_with(paths: &Paths, cursor_apart: bool, all: bool) -> Result<Self> {
         let rd = RemoteDesktop::new()
             .await
             .context("KDE's remote desktop service isn't available")?;
@@ -62,7 +113,7 @@ impl ScreenSession {
             SelectSourcesOptions::default()
                 .set_cursor_mode(if cursor_apart { CursorMode::METADATA } else { CursorMode::EMBEDDED })
                 .set_sources(SourceType::MONITOR)
-                .set_multiple(false),
+                .set_multiple(all),
         )
         .await
         .context("couldn't ask to share the screen")?;
@@ -88,26 +139,48 @@ impl ScreenSession {
             devices.contains(DeviceType::POINTER) && devices.contains(DeviceType::KEYBOARD),
             "keyboard and mouse access was not given on the PC"
         );
-        let stream = resp
+        let mut screens: Vec<Shared> = resp
             .streams()
-            .first()
-            .context("no screen was shared")?
-            .clone();
-        let (w, h) = stream.size().unwrap_or((1920, 1080));
+            .iter()
+            .map(|st| {
+                let (w, h) = st.size().unwrap_or((1920, 1080));
+                Shared {
+                    node_id: st.pipe_wire_node_id(),
+                    width: w.max(1) as u32,
+                    height: h.max(1) as u32,
+                    position: st.position().unwrap_or((0, 0)),
+                }
+            })
+            .collect();
+        anyhow::ensure!(!screens.is_empty(), "no screen was shared");
+        screens.sort_by_key(|s| (s.position.0, s.position.1));
+        // Start on the main screen: the one at the desktop's top-left corner, else the first.
+        let first = screens.iter().position(|s| s.position == (0, 0)).unwrap_or(0);
         let fd = sc
             .open_pipe_wire_remote(&session, Default::default())
             .await
             .context("couldn't open the screen video connection")?;
 
-        Ok(Self {
-            rd,
-            session,
-            node_id: stream.pipe_wire_node_id(),
-            width: w.max(1) as u32,
-            height: h.max(1) as u32,
-            pipewire_fd: Some(fd),
-            cursor_apart,
-        })
+        Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart })
+    }
+
+    /// The screen the picture shows.
+    pub fn shown(&self) -> &Shared {
+        let i = self.current.load(std::sync::atomic::Ordering::Relaxed);
+        &self.screens[i.min(self.screens.len() - 1)]
+    }
+
+    pub fn current_index(&self) -> usize {
+        self.current.load(std::sync::atomic::Ordering::Relaxed).min(self.screens.len() - 1)
+    }
+
+    /// Shows another screen; false if there is no such screen.
+    pub fn choose(&self, i: usize) -> bool {
+        if i >= self.screens.len() {
+            return false;
+        }
+        self.current.store(i, std::sync::atomic::Ordering::Relaxed);
+        true
     }
 
     pub async fn send(&self, ev: &InputEvent) -> Result<()> {
@@ -119,12 +192,13 @@ impl ScreenSession {
                     .await?
             }
             InputEvent::PointerTo { x, y } => {
-                let x = (x.clamp(0.0, 1.0) as f64) * self.width as f64;
-                let y = (y.clamp(0.0, 1.0) as f64) * self.height as f64;
+                let shown = self.shown();
+                let x = (x.clamp(0.0, 1.0) as f64) * shown.width as f64;
+                let y = (y.clamp(0.0, 1.0) as f64) * shown.height as f64;
                 self.rd
                     .notify_pointer_motion_absolute(
                         s,
-                        self.node_id,
+                        shown.node_id,
                         x,
                         y,
                         NotifyPointerMotionAbsoluteOptions::default(),

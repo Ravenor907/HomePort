@@ -9,9 +9,12 @@ mod control;
 mod files;
 mod portal;
 mod gamemode;
+mod gamepad;
 mod screen;
 mod server;
+mod shortcuts;
 mod tray;
+mod update;
 mod mute;
 mod video;
 mod wake;
@@ -64,6 +67,7 @@ async fn real_main() -> Result<()> {
             tokio::spawn(control::serve(server.clone()));
             tokio::spawn(tray::run(server.clone()));
             tokio::spawn(autostart::first_run());
+            tokio::spawn(update::run(server.clone()));
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             tokio::select! {
                 r = s.run() => r?,

@@ -394,7 +394,8 @@ impl App {
             if !st.permission_remembered {
                 ui.indent("perm", |ui| {
                     if ui.add_enabled(!busy, big_button("Allow screen sharing", ACCENT)).clicked() {
-                        self.act(&ctx, Request::SetUpPermission, "Screen sharing is allowed.");
+                        let all_screens = st.screens_connected > 1;
+                        self.act(&ctx, Request::SetUpPermission { all_screens }, "Screen sharing is allowed.");
                     }
                     if busy {
                         ui.label(RichText::new("Waiting for you to answer KDE's window…").weak());
@@ -515,6 +516,21 @@ impl App {
             );
         });
         ui.add_space(10.0);
+        card(ui, |ui| {
+            ui.label(RichText::new("Updates").size(17.0).strong());
+            ui.checkbox(&mut draft.auto_update, "Install updates by themselves");
+            ui.label(
+                RichText::new(format!(
+                    "Version {}. New versions install while no one is connected, and Homeport restarts by itself.",
+                    st.version
+                ))
+                .weak(),
+            );
+            if let Some(u) = &st.update_status {
+                ui.label(u);
+            }
+        });
+        ui.add_space(10.0);
         let changed = *draft != st.settings;
         let draft_now = draft.clone();
         ui.horizontal(|ui| {
@@ -538,9 +554,28 @@ impl App {
             if let Some(m) = &st.permission_message {
                 ui.label(RichText::new(m).weak());
             }
+            if st.screens_connected > 1 {
+                ui.add_space(4.0);
+                ui.label(if st.all_screens {
+                    format!(
+                        "This PC has {} screens and all of them are shared: phones and other PCs pick one from their menu.",
+                        st.screens_connected
+                    )
+                } else {
+                    format!(
+                        "This PC has {} screens. To switch between them from a phone or another PC, share all of them: \
+                         click below, then in KDE's window select every screen, tick \"remember\" and click Allow.",
+                        st.screens_connected
+                    )
+                });
+                if !st.all_screens && ui.add_enabled(!busy, egui::Button::new("Share all screens")).clicked() {
+                    self.act(&ctx, Request::SetUpPermission { all_screens: true }, "All screens are shared.");
+                }
+            }
             ui.horizontal(|ui| {
                 if ui.add_enabled(!busy, egui::Button::new("Ask KDE now")).clicked() {
-                    self.act(&ctx, Request::SetUpPermission, "Screen sharing is allowed.");
+                    let all_screens = st.all_screens;
+                    self.act(&ctx, Request::SetUpPermission { all_screens }, "Screen sharing is allowed.");
                 }
                 if st.permission_remembered && ui.button("Forget permission").clicked() {
                     self.act(&ctx, Request::ResetPermission, "Permission forgotten. KDE will ask again.");

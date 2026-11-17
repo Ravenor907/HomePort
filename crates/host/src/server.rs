@@ -43,6 +43,7 @@ pub struct Live {
     pub permission_message: Option<String>,
     pub encoder_labels: Vec<String>,
     pub transfers: Vec<TransferView>,
+    pub update_status: Option<String>,
 }
 
 pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
@@ -120,10 +121,22 @@ impl Server {
         }
     }
 
-    /// Asks KDE for screen and input permission now (someone is at the PC).
-    pub async fn set_up_permission(&self) -> Result<()> {
-        let r = ScreenSession::start(&self.paths, false).await;
+    /// Asks KDE for screen and input permission now (someone is at the PC);
+    /// for every screen if `all_screens`.
+    pub async fn set_up_permission(&self, all_screens: bool) -> Result<()> {
+        let r = if all_screens {
+            ScreenSession::ask_again(&self.paths, true).await
+        } else {
+            ScreenSession::start(&self.paths, false).await
+        };
         let msg = match &r {
+            Ok(s) if s.screens.len() > 1 => {
+                format!("Screen sharing is allowed and remembered for {} screens.", s.screens.len())
+            }
+            Ok(_) if all_screens => {
+                let _ = std::fs::remove_file(self.paths.all_screens());
+                "Screen sharing is allowed and remembered for one screen (only one was chosen).".to_string()
+            }
             Ok(_) => "Screen sharing is allowed and remembered.".to_string(),
             Err(e) => format!("Not allowed: {e:#}"),
         };
@@ -326,6 +339,24 @@ impl Server {
                 }
             }
         };
+        // What else this PC can do, for phones that understand it.
+        if caps & proto::caps::HOST_FEATURES != 0 {
+            let screens = screen.as_ref().map(Screen::screens);
+            let mut bits = 0;
+            if crate::gamepad::available() {
+                bits |= proto::features::GAMEPADS;
+            }
+            if screens.as_ref().is_some_and(|s| s.0.len() > 1) {
+                bits |= proto::features::SCREENS;
+            }
+            let desktop = crate::shortcuts::Desktop::current();
+            let shortcuts = if test_pattern { proto::Shortcut::ALL.to_vec() } else { desktop.shortcuts() };
+            let game_mode = desktop == crate::shortcuts::Desktop::GameMode;
+            proto::write_msg(&mut ctl_send, &HostMsg::Features { bits, shortcuts, game_mode }).await?;
+            if let Some((screens, current)) = screens.filter(|s| s.0.len() > 1) {
+                proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
+            }
+        }
         self.event(format!("{} connected.", device.name));
         self.notify(&format!("{} is controlling this PC.", device.name));
         *self.session_conn.lock().unwrap() = Some((session_no, conn.clone(), device.name.clone()));
@@ -380,7 +411,12 @@ impl Server {
         let (msg_tx, mut msg_rx) = mpsc::channel::<Result<ClientMsg>>(256);
         let reader = tokio::spawn(async move {
             loop {
-                let m = proto::read_client_msg(&mut ctl_recv).await;
+                let m = proto::read_client_msg_lenient(&mut ctl_recv).await;
+                // Something from a newer phone: skip it.
+                if m.as_ref().is_err_and(|e| e.is::<proto::UnknownMsg>()) {
+                    tracing::debug!("skipped a message from a newer phone");
+                    continue;
+                }
                 let done = !matches!(m, Ok(Some(_)));
                 let item = match m {
                     Ok(Some(m)) => Ok(m),
@@ -403,6 +439,8 @@ impl Server {
         let mut speakers_muted: Option<crate::mute::SpeakerMute> = None;
         let mut audio_tried = std::time::Instant::now();
         let screen = Arc::new(screen);
+        // Controllers from the other side (removed when the session ends).
+        let pads = Arc::new(Mutex::new(crate::gamepad::Pads::default()));
         let mut video: Option<Video> = None;
         // The pointer, when the phone draws it: the current video's updates, and what the phone has.
         let mut cursor_rx: Option<watch::Receiver<CursorState>> = None;
@@ -539,7 +577,40 @@ impl Server {
                             }
                             ClientMsg::Hello { .. } => {}
                             ClientMsg::Bye => return Ok(()),
-                            ClientMsg::Shortcut(_) | ClientMsg::Gamepad { .. } | ClientMsg::GamepadGone { .. } | ClientMsg::ChooseScreen { .. } => {}
+                            ClientMsg::Shortcut(sc) => {
+                                use crate::shortcuts::{Desktop, Press, press};
+                                match (press(Desktop::current(), sc), screen.as_ref()) {
+                                    (Some(Press::Keys(keys)), Some(scr)) => {
+                                        if let Err(e) = press_keys(scr, &keys).await {
+                                            tracing::debug!("shortcut not delivered: {e:#}");
+                                        }
+                                    }
+                                    (Some(Press::Guide { with_a }), Some(_)) => {
+                                        let pads = pads.clone();
+                                        tokio::spawn(async move {
+                                            if let Err(e) = pads.lock().await.press_guide(with_a).await {
+                                                tracing::info!("couldn't press the Steam button: {e:#}");
+                                            }
+                                        });
+                                    }
+                                    (p, _) => tracing::info!("shortcut {sc:?}: {p:?}"),
+                                }
+                            }
+                            ClientMsg::Gamepad { pad, state } => pads.lock().await.set(pad, &state),
+                            ClientMsg::GamepadGone { pad } => pads.lock().await.remove(pad),
+                            ClientMsg::ChooseScreen { index } => {
+                                if let Some(sc) = screen.as_ref()
+                                    && sc.screens().0.len() > 1
+                                    && sc.choose(index as usize)
+                                {
+                                    tracing::info!("showing screen {}", index + 1);
+                                    if let Some(v) = video.take() { v.stop().await; }
+                                    video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
+                                    self.update_session_video(&video, &settings);
+                                    let (screens, current) = sc.screens();
+                                    proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
+                                }
+                            }
                         }
                     }
                 }
@@ -550,6 +621,7 @@ impl Server {
         reader.abort();
         incoming_files.abort();
         drop(audio);
+        drop(pads);
         drop(clipboard);
         {
             let mut sc = self.session_conn.lock().unwrap();
@@ -829,6 +901,20 @@ async fn start_video(
         }
     });
     Ok(Video { pipeline, sender, encoder: encoder.label.clone(), width: w, height: h })
+}
+
+/// Holds the keys down in order, then lets go in reverse (a shortcut).
+async fn press_keys(screen: &Screen, keys: &[u32]) -> Result<()> {
+    for &code in keys {
+        screen.send(&proto::InputEvent::Key { code, pressed: true }).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    for &code in keys.iter().rev() {
+        screen.send(&proto::InputEvent::Key { code, pressed: false }).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
 }
 
 /// Starts the PC's sound and tells the phone; `None` if it can't (the session goes on silent).

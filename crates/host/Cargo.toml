@@ -21,7 +21,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 data-encoding.workspace = true
 rand.workspace = true
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "file_chooser", "background"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "file_chooser", "background", "flatpak"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 futures-util = { version = "0.3", default-features = false }
 qrcode = { version = "0.14", default-features = false }

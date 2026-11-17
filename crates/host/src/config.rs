@@ -48,6 +48,11 @@ impl Paths {
     pub fn restore_token(&self) -> PathBuf {
         self.state.join("restore-token")
     }
+    /// Present when the remembered screen permission covers all screens
+    /// (asked with "share all screens"), so they can be switched remotely.
+    pub fn all_screens(&self) -> PathBuf {
+        self.state.join("share-all-screens")
+    }
     pub fn pairing_offer(&self) -> PathBuf {
         self.state.join("pairing.json")
     }
@@ -114,6 +119,8 @@ pub struct Settings {
     pub notifications: bool,
     /// Upper limit on video bitrate, whatever the phone asks for.
     pub max_kbps: u32,
+    /// Install new versions by themselves (when no one is connected).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -123,7 +130,7 @@ impl Default for Settings {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "SteamOS PC".into());
-        Self { name, accept_connections: true, use_relays: true, notifications: true, max_kbps: 40_000 }
+        Self { name, accept_connections: true, use_relays: true, notifications: true, max_kbps: 40_000, auto_update: true }
     }
 }
 
@@ -139,6 +146,7 @@ impl Settings {
             use_relays: self.use_relays,
             notifications: self.notifications,
             max_kbps: self.max_kbps,
+            auto_update: self.auto_update,
         }
     }
 
@@ -151,6 +159,7 @@ impl Settings {
             use_relays: v.use_relays,
             notifications: v.notifications,
             max_kbps: v.max_kbps.clamp(1_000, 100_000),
+            auto_update: v.auto_update,
         }
     }
 }

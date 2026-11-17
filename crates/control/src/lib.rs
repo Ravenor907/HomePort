@@ -56,7 +56,11 @@ pub enum Request {
     /// Ends the current session from the PC.
     Disconnect,
     /// Asks KDE for screen-sharing permission now, while someone is at the PC.
-    SetUpPermission,
+    /// `all_screens`: ask for every screen, so phones can switch between them.
+    SetUpPermission {
+        #[serde(default)]
+        all_screens: bool,
+    },
     /// Forgets the remembered permission (KDE will ask again).
     ResetPermission,
     /// Sends files to the connected phone. With no paths, KDE's file picker opens.
@@ -103,6 +107,15 @@ pub struct Status {
     /// Files being sent or received right now.
     #[serde(default)]
     pub transfers: Vec<TransferView>,
+    /// Screens plugged into this PC.
+    #[serde(default)]
+    pub screens_connected: u32,
+    /// The remembered permission covers all screens.
+    #[serde(default)]
+    pub all_screens: bool,
+    /// Plain words about updating, e.g. "Updating…" (Flatpak only).
+    #[serde(default)]
+    pub update_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -125,6 +138,13 @@ pub struct SettingsView {
     pub notifications: bool,
     /// Upper limit on video bitrate, whatever the phone asks for.
     pub max_kbps: u32,
+    /// Install new versions by themselves.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

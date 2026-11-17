@@ -101,8 +101,8 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
             server.disconnect("Disconnected from the PC.").await;
             Reply::Ok
         }
-        Request::SetUpPermission => {
-            server.set_up_permission().await?;
+        Request::SetUpPermission { all_screens } => {
+            server.set_up_permission(all_screens).await?;
             Reply::Ok
         }
         Request::SendFiles { paths } => {
@@ -131,6 +131,7 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
         }
         Request::ResetPermission => {
             let _ = std::fs::remove_file(server.paths.restore_token());
+            let _ = std::fs::remove_file(server.paths.all_screens());
             server.live.lock().unwrap().permission_message = None;
             server.event("The remembered screen permission was cleared.");
             Reply::Ok
@@ -184,5 +185,8 @@ pub fn status(server: &Server) -> Result<Status> {
         encoders: live.encoder_labels.clone(),
         log: live.log.iter().cloned().collect(),
         transfers: live.transfers.clone(),
+        screens_connected: crate::portal::connected_screens() as u32,
+        all_screens: server.paths.all_screens().exists(),
+        update_status: live.update_status.clone(),
     })
 }
