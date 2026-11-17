@@ -99,6 +99,12 @@ The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.
   shut down (tested: an MSI MS-7E07 wakes from both); some need Wake-on-LAN
   turned on in the BIOS. After waking, the PC renews its
   connection at once, so the phone usually connects within seconds.
+- On TCL TVs (and some others) an "auto-start" block can stop the helper from
+  starting by itself after the TV restarts or the app updates. Opening it once
+  starts it; to allow auto-start over the network:
+  `adb shell appops set app.homeport.wakehelper AUTO_START allow`. Also turn off
+  Android 14's low-power standby, which cuts apps' network in standby:
+  `adb shell settings put global low_power_standby_enabled 0`.
 - The helper keeps a log (on its screen, and in the phone's Settings) that
   also shows when the TV paused it, to see whether it stays up in standby.
 - Only phones paired with the helper can use it; it only sends wake packets

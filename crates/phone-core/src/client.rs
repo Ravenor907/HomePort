@@ -378,7 +378,7 @@ impl Client {
                     Err(e) => {
                         break match rconn.close_reason() {
                             Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"not paired" => {
-                                "This PC doesn't know this phone any more (it was unpaired on the PC). Pair it again.".into()
+                                "This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".into()
                             }
                             _ => format!("Connection lost: {e}"),
                         };

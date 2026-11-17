@@ -249,7 +249,13 @@ pub struct PairingOffer {
     /// BLAKE3 hash of the secret.
     pub secret_hash: String,
     pub expires_at: u64,
+    /// Wrong codes tried so far (the offer ends after [`PAIRING_TRIES`]).
+    #[serde(default)]
+    pub wrong: u32,
 }
+
+/// Wrong codes allowed before the current pairing code stops working.
+pub const PAIRING_TRIES: u32 = 10;
 
 pub const PAIRING_OFFER_SECS: u64 = 10 * 60;
 
@@ -261,6 +267,7 @@ pub fn save_offer(paths: &Paths, secret: &[u8]) -> Result<PairingOffer> {
     let offer = PairingOffer {
         secret_hash: hash_secret(secret),
         expires_at: now_secs() + PAIRING_OFFER_SECS,
+        wrong: 0,
     };
     write_private(&paths.pairing_offer(), &serde_json::to_vec(&offer)?)?;
     Ok(offer)
@@ -292,6 +299,11 @@ pub fn take_offer(paths: &Paths, secret: &[u8]) -> Result<bool> {
     let ok: bool = hash_secret(secret).as_bytes().ct_eq(offer.secret_hash.as_bytes()).into();
     if ok {
         fs::remove_file(&p)?;
+    } else if offer.wrong + 1 >= PAIRING_TRIES {
+        let _ = fs::remove_file(&p);
+    } else {
+        let next = PairingOffer { wrong: offer.wrong + 1, ..offer };
+        write_private(&p, &serde_json::to_vec(&next)?)?;
     }
     Ok(ok)
 }
@@ -326,9 +338,19 @@ mod tests {
     }
 
     #[test]
+    fn offer_ends_after_too_many_wrong_codes() {
+        let p = temp_paths("tries");
+        save_offer(&p, b"right-secret").unwrap();
+        for _ in 0..PAIRING_TRIES {
+            assert!(!take_offer(&p, b"wrong-secret").unwrap());
+        }
+        assert!(!take_offer(&p, b"right-secret").unwrap(), "offer must be gone after too many wrong codes");
+    }
+
+    #[test]
     fn expired_offer_is_refused() {
         let p = temp_paths("expired");
-        let offer = PairingOffer { secret_hash: hash_secret(b"s"), expires_at: 1 };
+        let offer = PairingOffer { secret_hash: hash_secret(b"s"), expires_at: 1, wrong: 0 };
         write_private(&p.pairing_offer(), &serde_json::to_vec(&offer).unwrap()).unwrap();
         assert!(!take_offer(&p, b"s").unwrap());
     }

@@ -352,7 +352,7 @@ impl App {
                     v.accept_connections = true;
                     self.act(&ctx, Request::SetSettings { settings: v }, "Phones can connect again.");
                 }
-            } else if st.devices.is_empty() && ui.add(big_button("Pair a phone", ACCENT)).clicked() {
+            } else if st.devices.is_empty() && ui.add(big_button("Pair a phone or PC", ACCENT)).clicked() {
                 self.open_pairing(st);
             }
         });
@@ -438,7 +438,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Phones").size(24.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(big_button("Pair a phone", ACCENT)).clicked() {
+                if ui.add(big_button("Pair a phone or PC", ACCENT)).clicked() {
                     self.open_pairing(st);
                 }
             });
@@ -611,7 +611,7 @@ impl App {
                 });
                 return;
             }
-            ui.label(RichText::new("Pair a phone").size(20.0).strong());
+            ui.label(RichText::new("Pair a phone or PC").size(20.0).strong());
             ui.label("In the Homeport app on your phone, tap Add PC, then Scan code.");
             ui.add_space(8.0);
             match st.pairing_secs_left {
