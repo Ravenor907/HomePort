@@ -79,7 +79,8 @@ impl RemoteUi {
             picture: [0, 0],
             mods: egui::Modifiers::NONE,
             last_pointer: None,
-            bar_open: false,
+            // Development aid: HOMEPORT_MENU_OPEN=1 starts with the menu open (screenshots).
+            bar_open: std::env::var_os("HOMEPORT_MENU_OPEN").is_some(),
             fullscreen: false,
         }
     }
