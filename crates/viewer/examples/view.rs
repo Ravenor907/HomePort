@@ -2,7 +2,12 @@
 //!   view find                       list Homeport PCs on the network
 //!   view pair <pc-id> <short-code>  pair with one
 //!   view watch <pc-id> [secs]       connect, decode the video, play the sound, print what arrived
+//!   view find-all                   also list wake helpers that show a pairing code
+//!   view pair-helper <id> <code>    pair with a wake helper
+//!   view wake <pc-id>               wake a paired PC (this network and wake helpers)
 //! VIEWER_DIR sets where the viewer keeps its key (default ./viewer-data).
+//! With watch: SHORTCUT=<number> presses that shortcut after 2 s, SCREEN=<n>
+//! shows screen n; this device's controllers go to the PC (NO_PADS=1: not).
 use homeport_viewer::{Remote, Status};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,9 +36,45 @@ fn main() -> anyhow::Result<()> {
                 w.fetch_add(1, Ordering::Relaxed);
             }))?;
             println!("connected after {} ms", t.elapsed().as_millis());
+            if std::env::var_os("NO_PADS").is_some() {
+                v.set_controllers(false);
+            }
             let (mut frames, mut first) = (0u32, None);
             let mut size = (0, 0);
+            let (mut said_features, mut said_screens, mut pressed) = (false, None, false);
+            let mut pads = 0;
             while t.elapsed() < Duration::from_secs(secs) {
+                if let Some(f) = v.features()
+                    && !said_features
+                {
+                    println!("features: {f:?}");
+                    said_features = true;
+                }
+                if let Some(s) = v.screens()
+                    && said_screens.as_ref() != Some(&s)
+                {
+                    println!("screens: {s:?}");
+                    said_screens = Some(s);
+                }
+                if let Some(m) = v.take_wake_info() {
+                    println!("wake info: {}", m.iter().map(homeport_proto::mac_to_string).collect::<Vec<_>>().join(","));
+                    let _ = r.set_macs(&args[1], m);
+                }
+                if v.controllers_active() != pads {
+                    pads = v.controllers_active();
+                    println!("controllers in use: {pads}");
+                }
+                if !pressed && t.elapsed() > Duration::from_secs(2) {
+                    pressed = true;
+                    if let Some(n) = std::env::var("SHORTCUT").ok().and_then(|n| n.parse().ok()).and_then(homeport_proto::Shortcut::from_number) {
+                        println!("pressing {n:?}");
+                        v.shortcut(n);
+                    }
+                    if let Some(n) = std::env::var("SCREEN").ok().and_then(|n| n.parse().ok()) {
+                        println!("showing screen {n}");
+                        v.choose_screen(n);
+                    }
+                }
                 if let Some(f) = v.take_frame() {
                     frames += 1;
                     size = (f.width, f.height);
@@ -55,7 +96,21 @@ fn main() -> anyhow::Result<()> {
                 v.rtt_ms()
             );
         }
-        _ => println!("view find | pair <pc-id> <code> | watch <pc-id> [secs]"),
+        Some("find-all") => {
+            for (id, name, helper) in Remote::discover_all() {
+                println!("{}{name}\t{id}", if helper { "wake helper: " } else { "" });
+            }
+        }
+        Some("pair-helper") => {
+            let r = Remote::open(dir.as_ref())?;
+            println!("paired with {}", r.pair_helper(&args[1], &args[2], "Test viewer")?);
+        }
+        Some("wake") => {
+            let r = Remote::open(dir.as_ref())?;
+            let pc = r.pcs().into_iter().find(|p| p.id == args[1]).ok_or_else(|| anyhow::anyhow!("not paired"))?;
+            println!("{}", r.wake(&pc)?);
+        }
+        _ => println!("view find | find-all | pair <pc-id> <code> | pair-helper <id> <code> | watch <pc-id> [secs] | wake <pc-id>"),
     }
     Ok(())
 }

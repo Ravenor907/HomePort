@@ -4,6 +4,8 @@
 #   Homeport-<version>.flatpak    the PC app: double-click it and Discover installs it
 #   Homeport-<version>.apk        the phone app, signed with the personal key
 #   Homeport-Wake-Helper-<version>.apk  the wake helper for a TV at home, same key
+# Then it puts the same files on the update site (tools/publish-updates.sh),
+# from which installed PCs, phones and wake helpers update themselves.
 # Before running: set the version, write RELEASE_NOTES.md, commit and push to main.
 # Run:  tools/release.sh
 # If the release already exists, its files and notes are replaced.
@@ -69,4 +71,8 @@ else
   gh release create "v$v" "${files[@]}" --repo "$repo" --target "$sha" \
     --title "Homeport $v" --notes-file RELEASE_NOTES.md
 fi
-echo "Done: https://github.com/$repo/releases/tag/v$v"
+echo "Released: https://github.com/$repo/releases/tag/v$v"
+
+echo "== The update site"
+tools/publish-updates.sh "$v" "$flatpak_file" "$apk" "$helper_apk"
+echo "Done."

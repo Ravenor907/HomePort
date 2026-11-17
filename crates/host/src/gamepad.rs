@@ -59,8 +59,10 @@ struct Pad {
 impl Pad {
     fn create(n: u8) -> Result<Self> {
         // An Xbox 360 controller's identity, so SDL, Steam and games map it right.
+        // (The name starts with "Homeport" so a device viewing this one never
+        // reads it back as one of its own controllers.)
         let id = InputId { bustype: BUS_USB, vendor: 0x045e, product: 0x028e, version: 0x0110 };
-        let dev = Device::create_as(&format!("Microsoft X-Box 360 pad {n}"), id, |f| {
+        let dev = Device::create_as(&format!("Homeport controller {n}"), id, |f| {
             bits(f, UI_SET_EVBIT, [EV_KEY, EV_ABS])?;
             bits(f, UI_SET_KEYBIT, BUTTONS.iter().map(|b| b.1))?;
             bits(f, UI_SET_ABSBIT, [ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y])?;
