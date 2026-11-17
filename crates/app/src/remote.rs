@@ -142,7 +142,12 @@ impl RemoteUi {
             let _ = remote.forget(&id);
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("Tip: in Game Mode, add Homeport to Steam as a non-Steam game to use other PCs from there.").weak());
+        super::card(ui, |ui| {
+            ui.label(RichText::new("From Game Mode").strong());
+            ui.label("Once, in Desktop Mode: open the app menu, right-click Homeport and choose \"Add to Steam\". Then start Homeport from your Library in Game Mode.");
+            ui.label("While connected: Steam + X opens the keyboard; touch or move the pointer to the top edge for Disconnect.");
+            ui.label("Other PCs can reach this one in Desktop Mode and in Game Mode.");
+        });
 
         if self.adding {
             self.add_modal(ui.ctx(), this_name, me);
@@ -414,8 +419,17 @@ impl RemoteUi {
             self.last_pointer = Some(p);
             viewer.input(InputEvent::PointerTo { x: to_pc(p), y: to_pc_y(p) });
         }
+        // Text arrives also for keys pressed on a keyboard (already sent as keys);
+        // on its own it comes from an on-screen keyboard (Steam's in Game Mode).
+        let typed_with_keys = events.iter().any(|e| {
+            matches!(e, egui::Event::Key { pressed: true, key, physical_key, .. }
+                if keys::evdev(physical_key.unwrap_or(*key)).is_some())
+        });
         for ev in events {
             match ev {
+                egui::Event::Text(text) if !typed_with_keys && !text.is_empty() => {
+                    viewer.input(InputEvent::Text { text });
+                }
                 egui::Event::PointerButton { pos, button: b, pressed, .. } if pic.contains(pos) || !pressed => {
                     let code = match b {
                         egui::PointerButton::Primary => button::LEFT,

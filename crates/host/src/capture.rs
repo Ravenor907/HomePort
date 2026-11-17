@@ -87,12 +87,12 @@ struct Callbacks {
     frame: extern "C" fn(*const c_void, *const u8, u32, u32, u32, u32),
     cursor: extern "C" fn(*const c_void, i32, i32, c_int),
     shape: extern "C" fn(*const c_void, *const u8, u32, u32, i32, i32),
-    size: extern "C" fn(*const c_void, u32, u32),
+    size: extern "C" fn(*const c_void, u32, u32, u32),
     failed: extern "C" fn(*const c_void, *const c_char),
 }
 
 unsafe extern "C" {
-    fn hp_capture_start(fd: c_int, node_id: u32, fps: u32, cb: *const Callbacks) -> *mut c_void;
+    fn hp_capture_start(fd: c_int, node_id: u32, target: *const std::ffi::c_char, fps: u32, cb: *const Callbacks) -> *mut c_void;
     fn hp_capture_stop(c: *mut c_void);
 }
 
@@ -113,6 +113,8 @@ struct Shared {
     interval: Duration,
     /// Picture size (width << 32 | height), for placing the pointer.
     size: AtomicU64,
+    /// Size and format agreed with the screen, known before any picture.
+    negotiated: Mutex<Option<Layout>>,
     cursor: watch::Sender<CursorState>,
     failed: Mutex<Option<String>>,
 }
@@ -210,9 +212,12 @@ extern "C" fn on_shape(ud: *const c_void, rgba: *const u8, w: u32, h: u32, hot_x
     });
 }
 
-extern "C" fn on_size(ud: *const c_void, w: u32, h: u32) {
+extern "C" fn on_size(ud: *const c_void, w: u32, h: u32, format: u32) {
     let sh = unsafe { &*(ud as *const Shared) };
     sh.size.store(((w as u64) << 32) | h as u64, Ordering::Relaxed);
+    if let Some(format) = PixelFormat::from_c(format) {
+        *lock(&sh.negotiated) = Some(Layout { width: w, height: h, format });
+    }
 }
 
 extern "C" fn on_failed(ud: *const c_void, why: *const c_char) {
@@ -237,14 +242,17 @@ unsafe impl Send for Capture {}
 unsafe impl Sync for Capture {}
 
 impl Capture {
-    /// Starts reading `node_id` over the portal's PipeWire connection `fd`.
-    pub fn start(fd: &OwnedFd, node_id: u32, fps: u32) -> Result<Self> {
+    /// Starts reading `node_id` over the portal's PipeWire connection `fd`,
+    /// or, without `fd`, the node named `target` (gamescope in Game Mode).
+    pub fn start(fd: Option<&OwnedFd>, node_id: u32, target: Option<&str>, fps: u32) -> Result<Self> {
+        let target = target.map(std::ffi::CString::new).transpose()?;
         let (cursor, _) = watch::channel(CursorState::default());
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot::default()),
             ready: Condvar::new(),
             interval: Duration::from_secs_f64(1.0 / fps.max(1) as f64),
             size: AtomicU64::new(0),
+            negotiated: Mutex::new(None),
             cursor,
             failed: Mutex::new(None),
         });
@@ -256,7 +264,15 @@ impl Capture {
             size: on_size,
             failed: on_failed,
         });
-        let handle = unsafe { hp_capture_start(fd.as_raw_fd(), node_id, fps, &*callbacks) };
+        let handle = unsafe {
+            hp_capture_start(
+                fd.map_or(-1, |f| f.as_raw_fd()),
+                node_id,
+                target.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+                fps,
+                &*callbacks,
+            )
+        };
         anyhow::ensure!(!handle.is_null(), "couldn't connect to the shared screen (PipeWire)");
         Ok(Self { handle, shared, _callbacks: callbacks })
     }
@@ -286,6 +302,21 @@ impl Capture {
             }
             if let Some(why) = self.failed() {
                 anyhow::bail!(why);
+            }
+            // A still screen may send nothing (gamescope paints only on change):
+            // start with a black picture of the agreed size; the real one follows.
+            if Instant::now() + timeout > until + Duration::from_millis(1500)
+                && let Some(l) = *lock(&self.shared.negotiated)
+            {
+                let mut slot = lock(&self.shared.slot);
+                if slot.first.is_none() {
+                    slot.frame = Some(RawFrame { layout: l, data: vec![0; l.width as usize * l.height as usize * 4] });
+                    slot.first = Some(l);
+                    drop(slot);
+                    self.shared.ready.notify_all();
+                    tracing::info!("the screen is still; starting with a black picture");
+                }
+                return Ok(l);
             }
             anyhow::ensure!(Instant::now() < until, "the shared screen sent no picture");
             tokio::time::sleep(Duration::from_millis(10)).await;

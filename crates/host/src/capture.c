@@ -33,7 +33,7 @@ struct hp_callbacks {
 	/* The pointer's look: RGBA pixels (straight alpha), or w = h = 0 when it is hidden. */
 	void (*shape)(void *ud, const uint8_t *rgba, uint32_t w, uint32_t h, int32_t hot_x, int32_t hot_y);
 	/* The picture size, known before any picture or pointer arrives. */
-	void (*size)(void *ud, uint32_t w, uint32_t h);
+	void (*size)(void *ud, uint32_t w, uint32_t h, uint32_t format);
 	/* The stream stopped for good. */
 	void (*failed)(void *ud, const char *why);
 };
@@ -186,7 +186,7 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
 		return;
 	}
 	c->have_format = 1;
-	c->cb.size(c->cb.ud, c->info.size.width, c->info.size.height);
+	c->cb.size(c->cb.ud, c->info.size.width, c->info.size.height, c->format);
 
 	uint8_t buffer[1024];
 	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
@@ -239,8 +239,11 @@ static const struct pw_core_events core_events = {
 void hp_capture_stop(struct hp_capture *c);
 
 /* Starts capturing node `node_id` over the portal's connection `fd` (which is
- * duplicated, so the caller keeps its own). Returns NULL on failure. */
-struct hp_capture *hp_capture_start(int fd, uint32_t node_id, uint32_t fps, const struct hp_callbacks *cb)
+ * duplicated, so the caller keeps its own). With `fd` < 0 it connects to
+ * PipeWire itself and captures the node named `target` (Game Mode: gamescope's
+ * picture). Returns NULL on failure. */
+struct hp_capture *hp_capture_start(int fd, uint32_t node_id, const char *target, uint32_t fps,
+				    const struct hp_callbacks *cb)
 {
 	/* Pictures are large (15 MB at 1440p) and every video restart allocates
 	 * new ones. glibc otherwise starts keeping such blocks in its heap after
@@ -262,21 +265,29 @@ struct hp_capture *hp_capture_start(int fd, uint32_t node_id, uint32_t fps, cons
 		goto error;
 
 	pw_thread_loop_lock(c->loop);
-	int own = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-	if (own < 0) {
-		pw_thread_loop_unlock(c->loop);
-		goto error;
+	if (fd >= 0) {
+		int own = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+		if (own < 0) {
+			pw_thread_loop_unlock(c->loop);
+			goto error;
+		}
+		c->core = pw_context_connect_fd(c->context, own, NULL, 0);
+	} else {
+		/* In the Flatpak only "managers" may use other programs' streams. */
+		c->core = pw_context_connect(c->context,
+			pw_properties_new(PW_KEY_MEDIA_CATEGORY, "Manager", NULL), 0);
 	}
-	c->core = pw_context_connect_fd(c->context, own, NULL, 0);
 	if (c->core == NULL) {
 		pw_thread_loop_unlock(c->loop);
 		goto error;
 	}
 	pw_core_add_listener(c->core, &c->core_listener, &core_events, c);
-	c->stream = pw_stream_new(c->core, "Homeport",
-		pw_properties_new(PW_KEY_MEDIA_TYPE, "Video",
+	struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video",
 				  PW_KEY_MEDIA_CATEGORY, "Capture",
-				  PW_KEY_MEDIA_ROLE, "Screen", NULL));
+				  PW_KEY_MEDIA_ROLE, "Screen", NULL);
+	if (target != NULL)
+		pw_properties_set(props, PW_KEY_TARGET_OBJECT, target);
+	c->stream = pw_stream_new(c->core, "Homeport", props);
 	if (c->stream == NULL) {
 		pw_thread_loop_unlock(c->loop);
 		goto error;
@@ -297,7 +308,7 @@ struct hp_capture *hp_capture_start(int fd, uint32_t node_id, uint32_t fps, cons
 			&SPA_RECTANGLE(1920, 1080), &SPA_RECTANGLE(1, 1), &SPA_RECTANGLE(16384, 16384)),
 		SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(
 			&SPA_FRACTION(fps, 1), &SPA_FRACTION(0, 1), &SPA_FRACTION(1000, 1)));
-	int res = pw_stream_connect(c->stream, PW_DIRECTION_INPUT, node_id,
+	int res = pw_stream_connect(c->stream, PW_DIRECTION_INPUT, target != NULL ? PW_ID_ANY : node_id,
 		PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 1);
 	pw_thread_loop_unlock(c->loop);
 	if (res < 0)

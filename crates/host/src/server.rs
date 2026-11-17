@@ -6,6 +6,7 @@ use crate::clipboard::Clipboard;
 use crate::config::{self, PairedList, Paths, Settings};
 use crate::files;
 use crate::portal::ScreenSession;
+use crate::screen::Screen;
 use crate::video::{self, Encoder, Frame, Pipeline, PipelineConfig};
 use anyhow::{Context, Result};
 use homeport_proto::{self as proto, ClientMsg, FileOffer, FileReply, HostMsg, PairRequest, PairResponse};
@@ -309,12 +310,16 @@ impl Server {
         let screen = if test_pattern {
             None
         } else {
-            match ScreenSession::start(&self.paths, draws_cursor).await {
+            match Screen::start(&self.paths, draws_cursor).await {
                 Ok(s) => Some(s),
                 Err(e) => {
-                    let text = format!(
-                        "The PC couldn't share its screen: {e:#}. Open Homeport on the PC and choose \"Allow screen sharing\" once."
-                    );
+                    let text = if crate::gamemode::active() {
+                        format!("The PC is in Game Mode and couldn't share its screen: {e:#}.")
+                    } else {
+                        format!(
+                            "The PC couldn't share its screen: {e:#}. Open Homeport on the PC and choose \"Allow screen sharing\" once."
+                        )
+                    };
                     self.event(format!("{} couldn't connect: screen sharing isn't allowed yet.", device.name));
                     let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: text.clone() }).await;
                     anyhow::bail!(text);
@@ -388,7 +393,7 @@ impl Server {
             }
         });
 
-        let cursor_apart = screen.as_ref().is_some_and(|s| s.cursor_apart);
+        let cursor_apart = screen.as_ref().is_some_and(|s| s.cursor_apart());
         // The PC's sound, for phones that play it (not with the test picture).
         let wants_audio = wants_audio && !test_pattern;
         let mut audio: Option<Audio> = None;
@@ -788,23 +793,20 @@ impl Video {
 async fn start_video(
     conn: &Connection,
     ctl: &mut iroh::endpoint::SendStream,
-    screen: &Option<ScreenSession>,
+    screen: &Option<Screen>,
     encoders: &[Encoder],
     s: &StreamSettings,
 ) -> Result<Video> {
     let encoder = video::choose(encoders, &s.codecs)
         .context("no video encoder works for this phone's video formats")?;
-    let (sw, sh) = screen.as_ref().map(|x| (x.width, x.height)).unwrap_or((1920, 1080));
+    let (sw, sh) = screen.as_ref().map(|x| (x.width(), x.height())).unwrap_or((1920, 1080));
     let (w, h) = video::fit(sw, sh, s.max_width, s.max_height);
     tracing::info!(encoder = %encoder.label, width = w, height = h, kbps = s.kbps(), relay = s.on_relay, "starting video");
     proto::write_msg(ctl, &HostMsg::VideoFormat { codec: encoder.codec, width: w, height: h, fps: s.fps() }).await?;
 
     let (tx, rx) = mpsc::channel::<Frame>(3);
     let source = match screen {
-        Some(sc) => video::Source::PipeWire {
-            fd: sc.pipewire_fd.as_ref().context("screen connection is gone")?,
-            node_id: sc.node_id,
-        },
+        Some(sc) => sc.source()?,
         None => video::Source::TestPattern,
     };
     let pipeline = Pipeline::start(

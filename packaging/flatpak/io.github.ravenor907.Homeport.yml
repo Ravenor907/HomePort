@@ -18,6 +18,12 @@ finish-args:
   - --talk-name=org.kde.klipper                 # the clipboard
   - --talk-name=org.freedesktop.Notifications   # "a file arrived"
   - --filesystem=xdg-download                   # received files are saved in Downloads
+  # Game Mode: gamescope's picture (PipeWire) and a virtual mouse and keyboard (/dev/uinput).
+  - --filesystem=xdg-run/pipewire-0
+  - --device=all
+  # Starting in Desktop Mode and Game Mode: a systemd user service.
+  - --filesystem=xdg-config/systemd:create
+  - --talk-name=org.freedesktop.systemd1
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:

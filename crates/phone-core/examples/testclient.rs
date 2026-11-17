@@ -167,7 +167,9 @@ fn main() -> anyhow::Result<()> {
                         s.send(homeport_proto::ClientMsg::RequestKeyframe);
                     }
                 }
-                if quiet {
+                // NO_INPUT=1: send no input at all (safe against a real screen).
+                if std::env::var_os("NO_INPUT").is_some() {
+                } else if quiet {
                     let t = t0.elapsed().as_secs_f32();
                     if t > 1.0 && t < secs as f32 - 1.0 {
                         s.input(InputEvent::PointerTo { x: 0.5 + 0.05 * (t * 3.0).cos(), y: 0.5 + 0.05 * (t * 3.0).sin() });

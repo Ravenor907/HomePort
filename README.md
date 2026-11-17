@@ -78,9 +78,13 @@ desktops with the Flatpak): **Remote PCs** in the Homeport window.
   (its speakers go quiet meanwhile), keyboard, mouse, touch and clipboard.
   Move the pointer to the top edge for the bar with **Disconnect**.
 - Video is decoded by ffmpeg, on the graphics card when it can.
-- A device can be *controlled* only in Desktop Mode (Game Mode has no screen
-  sharing). *Controlling* works in both; for Game Mode, add Homeport to
-  Steam as a non-Steam game.
+- **Game Mode, both ways.** A PC or handheld in Game Mode can be controlled:
+  Homeport shares gamescope's picture (its PipeWire stream) and points and
+  types through virtual devices (/dev/uinput, as Steam does). It starts as a
+  systemd user service (graphical-session.target), so it runs in Desktop Mode
+  and Game Mode. To control other PCs *from* Game Mode, add Homeport to Steam
+  once (Desktop Mode: right-click it in the app menu → Add to Steam); Steam +
+  X opens the keyboard.
 
 ## Waking the PC
 

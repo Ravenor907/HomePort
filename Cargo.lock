@@ -1825,6 +1825,7 @@ dependencies = [
  "homeport-proto",
  "iroh",
  "ksni",
+ "libc",
  "pkg-config",
  "qrcode",
  "rand 0.9.5",

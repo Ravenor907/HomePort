@@ -8,6 +8,8 @@ mod config;
 mod control;
 mod files;
 mod portal;
+mod gamemode;
+mod screen;
 mod server;
 mod tray;
 mod mute;
@@ -51,6 +53,11 @@ async fn real_main() -> Result<()> {
     let paths = Paths::new()?;
     match args.first().map(String::as_str) {
         Some("run") => {
+            // One copy at a time (it may be started both as a service and from the window).
+            if homeport_control::call(&homeport_control::Request::Status).is_ok() {
+                println!("Homeport is already running.");
+                return Ok(());
+            }
             let settings = config::load_settings(&paths)?;
             let server = server::bind(paths, settings).await?;
             let s = server.clone();

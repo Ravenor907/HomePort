@@ -206,7 +206,8 @@ pub struct Pipeline {
 /// Where frames come from.
 pub enum Source<'a> {
     /// The shared screen, from the portal's PipeWire connection.
-    PipeWire { fd: &'a OwnedFd, node_id: u32 },
+    /// The portal's stream (`fd` + `node_id`), or a PipeWire node by name (`target`, Game Mode).
+    PipeWire { fd: Option<&'a OwnedFd>, node_id: u32, target: Option<&'a str> },
     /// A moving test picture (for `homeport selftest`).
     TestPattern,
 }
@@ -235,8 +236,8 @@ impl Pipeline {
         encode.args(cfg.encoder.input_args());
         let mut capture = None;
         let filter = match &cfg.source {
-            Source::PipeWire { fd, node_id } => {
-                let c = Capture::start(fd, *node_id, cfg.fps)?;
+            Source::PipeWire { fd, node_id, target } => {
+                let c = Capture::start(*fd, *node_id, *target, cfg.fps)?;
                 let l = c.first_layout(Duration::from_secs(10)).await?;
                 encode.args(["-use_wallclock_as_timestamps", "1", "-f", "rawvideo", "-pix_fmt", l.format.ffmpeg()]);
                 encode.args(["-s".into(), format!("{}x{}", l.width, l.height)]);

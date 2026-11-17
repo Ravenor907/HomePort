@@ -1,37 +1,115 @@
-//! Starting at login when Homeport runs as a Flatpak: KDE does it, through the
-//! desktop portal (a normal install uses a systemd service instead).
+//! Starting Homeport whenever someone is logged in, as a Flatpak (a normal
+//! install uses its own systemd service instead).
+//!
+//! It is a systemd user service tied to graphical-session.target, which both
+//! Desktop Mode (Plasma) and Game Mode (gamescope-session) start, so phones
+//! and other PCs can reach the PC in either mode. (KDE's start-at-login, used
+//! before 0.6, only runs in Desktop Mode; it is turned off when this is set up.)
 
 use anyhow::{Context, Result};
 use ashpd::desktop::background::Background;
+use std::path::PathBuf;
 
-/// Asks KDE to start (or stop starting) `homeport run` at login, and remembers the choice.
-pub async fn set(on: bool) -> Result<()> {
-    let reply = Background::request()
-        .reason("Start Homeport when you log in, so your phone can connect.")
-        .auto_start(on)
+fn unit_name() -> String {
+    format!("{}.service", homeport_control::app_id())
+}
+
+/// ~/.config/systemd/user on the real home (the Flatpak has access to just this).
+fn unit_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user")
+}
+
+fn unit_text() -> String {
+    let id = homeport_control::app_id();
+    format!(
+        "[Unit]\n\
+         Description=Homeport (lets your phone and other PCs reach this one)\n\
+         PartOf=graphical-session.target\n\
+         After=graphical-session.target\n\
+         \n\
+         [Service]\n\
+         ExecStart=/usr/bin/flatpak run --command=homeport {id} run\n\
+         Restart=on-failure\n\
+         RestartSec=5\n\
+         \n\
+         [Install]\n\
+         WantedBy=graphical-session.target\n"
+    )
+}
+
+/// Asks systemd to read its unit files again.
+async fn reload_systemd() -> Result<()> {
+    let bus = zbus::Connection::session().await?;
+    bus.call_method(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        Some("org.freedesktop.systemd1.Manager"),
+        "Reload",
+        &(),
+    )
+    .await
+    .context("systemd didn't reload")?;
+    Ok(())
+}
+
+/// Turns KDE's own start-at-login entry off (it would start a second copy in Desktop Mode).
+async fn stop_kde_autostart() {
+    let r = Background::request()
+        .reason("Homeport now starts by itself in Desktop Mode and Game Mode.")
+        .auto_start(false)
         .command(["homeport", "run"])
         .dbus_activatable(false)
         .send()
-        .await
-        .context("couldn't ask KDE to start Homeport at login")?
-        .response()
-        .context("KDE didn't answer")?;
-    anyhow::ensure!(!on || reply.auto_start(), "KDE didn't allow Homeport to start at login");
+        .await;
+    if let Err(e) = r {
+        tracing::info!("couldn't turn off KDE's start-at-login entry: {e}");
+    }
+}
+
+/// Starts (or stops starting) Homeport whenever someone is logged in, and remembers the choice.
+pub async fn set(on: bool) -> Result<()> {
+    let dir = unit_dir();
+    let unit = dir.join(unit_name());
+    let wants = dir.join("graphical-session.target.wants");
+    let link = wants.join(unit_name());
+    if on {
+        std::fs::create_dir_all(&wants).context("can't write systemd's settings (~/.config/systemd/user)")?;
+        std::fs::write(&unit, unit_text())?;
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(format!("../{}", unit_name()), &link)?;
+    } else {
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&unit);
+    }
+    if let Err(e) = reload_systemd().await {
+        tracing::info!("{e:#} (it takes effect at the next login)");
+    }
+    stop_kde_autostart().await;
     let file = homeport_control::autostart_file();
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d)?;
     }
     std::fs::write(&file, if on { "on" } else { "off" })?;
     Ok(())
 }
 
-/// The first time the Flatpak runs, turn on starting at login (as the old installer did).
+/// Whether starting at login is on (as set here).
+pub fn is_on() -> bool {
+    unit_dir().join("graphical-session.target.wants").join(unit_name()).exists()
+}
+
+/// At start: the first time, turn on starting at login; after an update from
+/// 0.5 or older, move it from KDE's start-at-login to the service.
 pub async fn first_run() {
-    if homeport_control::flatpak_id().is_none() || homeport_control::autostart_file().exists() {
+    if homeport_control::flatpak_id().is_none() {
         return;
     }
-    match set(true).await {
-        Ok(()) => tracing::info!("Homeport will start at login"),
-        Err(e) => tracing::warn!("{e:#}"),
+    let choice = std::fs::read_to_string(homeport_control::autostart_file()).ok();
+    let want = choice.as_deref().map(str::trim) != Some("off");
+    if want && !is_on() {
+        match set(true).await {
+            Ok(()) => tracing::info!("Homeport will start in Desktop Mode and Game Mode"),
+            Err(e) => tracing::warn!("{e:#}"),
+        }
     }
 }
