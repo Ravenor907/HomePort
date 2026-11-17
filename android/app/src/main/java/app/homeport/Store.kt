@@ -129,6 +129,11 @@ class Store(context: Context) {
         get() = prefs.getLong("clipSyncedAt", 0)
         set(v) = prefs.edit().putLong("clipSyncedAt", v).apply()
 
+    /** Mute the PC's speakers while connected (its sound plays on the phone). */
+    var mutePc: Boolean
+        get() = prefs.getBoolean("mutePc", true)
+        set(v) = prefs.edit().putBoolean("mutePc", v).apply()
+
     var showLatency: Boolean
         get() = prefs.getBoolean("showLatency", true)
         set(v) = prefs.edit().putBoolean("showLatency", v).apply()

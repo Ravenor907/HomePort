@@ -43,6 +43,13 @@ like Google Remote Desktop.
 | ⌨ Keyboard | Phone keyboard, plus Esc, Tab, Ctrl, Alt, Super, arrows, F-keys |
 | Phone Back button | Show or hide the toolbar |
 
+## Sound
+
+The PC's sound plays on the phone (Opus, about 10 ms packets). By default the
+PC's own speakers are muted while a phone is connected and come back on when
+it disconnects (phone Settings → Sound). If Homeport stops mid-session, it
+unmutes them the next time it starts.
+
 ## Clipboard and files
 
 - **Clipboard (text):** text copied on the PC goes to the phone's clipboard

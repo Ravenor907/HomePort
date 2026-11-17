@@ -86,6 +86,8 @@ fn main() -> anyhow::Result<()> {
                     draws_cursor: std::env::var_os("EMBED").is_none(),
                     // NO_AUDIO=1: don't ask for the PC's sound.
                     audio: std::env::var_os("NO_AUDIO").is_none(),
+                    // MUTE=1: mute the PC's speakers meanwhile.
+                    mute_pc: std::env::var_os("MUTE").is_some(),
                 },
             )?;
             println!("connected after {} ms", start.elapsed().as_millis());

@@ -29,6 +29,8 @@ object Core {
     @JvmStatic external fun connect(
         handle: Long, hostId: String, deviceName: String,
         maxWidth: Int, maxHeight: Int, kbps: Int, fps: Int, hevc: Boolean, cacheDir: String,
+        /** Mute the PC's own speakers while its sound plays here. */
+        mutePc: Boolean,
     ): Long
 
     /** A connection only for sending files (Share menu); use sendFile, nextEvent and disconnect on it. */

@@ -10,6 +10,7 @@ mod files;
 mod portal;
 mod server;
 mod tray;
+mod mute;
 mod video;
 mod wake;
 

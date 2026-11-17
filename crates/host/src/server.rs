@@ -134,6 +134,7 @@ impl Server {
     pub async fn run(self: Arc<Self>) -> Result<()> {
         let enc = self.refresh_encoders().await;
         self.live.lock().unwrap().encoder_labels = enc.iter().map(|e| e.label.clone()).collect();
+        crate::mute::recover(&self.paths.state);
         self.event("Homeport started and is waiting for phones.");
         // After sleep, renew the network connection at once rather than waiting
         // to notice, so a phone that just woke this PC can reach it quickly.
@@ -371,6 +372,10 @@ impl Server {
         // The PC's sound, for phones that play it (not with the test picture).
         let wants_audio = wants_audio && !test_pattern;
         let mut audio: Option<Audio> = None;
+        // Muted while the phone gets the sound (dropped, so undone, when the session ends).
+        let wants_mute = caps & proto::caps::MUTE_PC_SPEAKERS != 0;
+        tracing::debug!(wants_audio, wants_mute, caps, "sound settings from the phone");
+        let mut speakers_muted: Option<crate::mute::SpeakerMute> = None;
         let mut audio_tried = std::time::Instant::now();
         let screen = Arc::new(screen);
         let mut video: Option<Video> = None;
@@ -382,6 +387,9 @@ impl Server {
             self.update_session_video(&video, &settings);
             if wants_audio {
                 audio = start_audio(&conn, &mut ctl_send).await?;
+                if wants_mute && audio.is_some() {
+                    speakers_muted = crate::mute::SpeakerMute::start(&self.paths.state);
+                }
             }
             let mut health = tokio::time::interval(Duration::from_secs(1));
             let mut stop_armed = true;
@@ -440,6 +448,9 @@ impl Server {
                         {
                             audio_tried = std::time::Instant::now();
                             audio = start_audio(&conn, &mut ctl_send).await?;
+                            if wants_mute && audio.is_some() && speakers_muted.is_none() {
+                                speakers_muted = crate::mute::SpeakerMute::start(&self.paths.state);
+                            }
                         }
                         let on_relay = self.update_session_path(&conn);
                         let mut restart = None;

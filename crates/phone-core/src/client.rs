@@ -36,6 +36,8 @@ pub struct ConnectOptions {
     pub draws_cursor: bool,
     /// Play the PC's sound on the phone.
     pub audio: bool,
+    /// Mute the PC's own speakers meanwhile.
+    pub mute_pc: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -272,7 +274,7 @@ impl Client {
                 fps: opts.fps,
                 draws_cursor: opts.draws_cursor,
                 audio: opts.audio,
-                caps: proto::caps::WAKE_INFO,
+                caps: proto::caps::WAKE_INFO | if opts.mute_pc { proto::caps::MUTE_PC_SPEAKERS } else { 0 },
             },
         ))?;
 

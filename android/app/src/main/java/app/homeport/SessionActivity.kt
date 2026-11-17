@@ -219,7 +219,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             val s = try {
                 Core.connect(
                     Core.client(store), id, deviceName(), maxW, maxH, store.kbps, store.fps,
-                    Decoder.hasHardwareHevc(), cacheDir.absolutePath,
+                    Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
                 )
             } catch (e: Exception) {
                 runOnUiThread { if (attempt == my) end(e.message ?: "Couldn't reach the PC.") }

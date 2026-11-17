@@ -174,6 +174,8 @@ pub enum HostMsg {
 pub mod caps {
     /// The phone takes [`super::HostMsg::WakeInfo`].
     pub const WAKE_INFO: u32 = 1;
+    /// While the PC's sound plays on the phone, mute the PC's own speakers.
+    pub const MUTE_PC_SPEAKERS: u32 = 2;
 }
 
 /// Length of the sound in each audio datagram.

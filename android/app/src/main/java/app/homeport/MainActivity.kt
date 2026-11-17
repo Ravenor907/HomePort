@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -530,6 +531,7 @@ class MainActivity : AppCompatActivity() {
         var lock by remember { mutableStateOf(store.appLock) }
         var confirmWake by remember { mutableStateOf(store.confirmWake) }
         var latency by remember { mutableStateOf(store.showLatency) }
+        var mutePc by remember { mutableStateOf(store.mutePc) }
         val qualities = listOf(
             Triple("Best", 25000, 60), Triple("Balanced", 12000, 60), Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
         )
@@ -568,6 +570,13 @@ class MainActivity : AppCompatActivity() {
                     headlineContent = { Text("Show connection speed") },
                     leadingContent = { Icon(Icons.Default.Speed, null) },
                     trailingContent = { Switch(latency, { latency = it; store.showLatency = it }) },
+                )
+                SectionTitle("Sound")
+                ListItem(
+                    headlineContent = { Text("Mute the PC's speakers while connected") },
+                    supportingContent = { Text("The PC's sound plays only on this phone. Its speakers come back on when you disconnect.") },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.VolumeOff, null) },
+                    trailingContent = { Switch(mutePc, { mutePc = it; store.mutePc = it }) },
                 )
                 SectionTitle("Security")
                 ListItem(

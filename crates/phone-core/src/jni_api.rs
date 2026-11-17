@@ -113,6 +113,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
     fps: jint,
     hevc: jboolean,
     cache_dir: JString<'l>,
+    mute_pc: jboolean,
 ) -> jlong {
     let (host_id, name) = (string(&mut env, &host_id), string(&mut env, &name));
     let cache_dir = std::path::PathBuf::from(string(&mut env, &cache_dir));
@@ -135,6 +136,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         cache_dir,
         draws_cursor: true,
         audio: true,
+        mute_pc: mute_pc != 0,
     };
     match c.connect(&host_id, opts) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,
