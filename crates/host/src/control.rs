@@ -4,7 +4,7 @@ use crate::config::{self, PairedList, Settings};
 use crate::server::Server;
 use anyhow::{Context, Result};
 use homeport_control::{Device, NetworkView, Reply, Request, Status};
-use homeport_proto::{PAIR_SECRET_LEN, PairingCode};
+use homeport_proto::{PairingCode, short_code};
 use rand::RngCore;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
@@ -48,9 +48,9 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
     Ok(match req {
         Request::Status => Reply::Status(Box::new(status(server)?)),
         Request::StartPairing => {
-            let (code, secs) = start_pairing(server)?;
-            server.event("Waiting for a phone to scan the pairing code.");
-            Reply::Pairing { code, expires_in_secs: secs }
+            let (code, short_code, secs) = start_pairing(server)?;
+            server.event("Waiting for a phone or PC to pair.");
+            Reply::Pairing { code, expires_in_secs: secs, short_code }
         }
         Request::CancelPairing => {
             config::cancel_offer(&server.paths);
@@ -138,15 +138,22 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
     })
 }
 
-pub fn start_pairing(server: &Server) -> Result<(String, u64)> {
-    let mut secret = [0u8; PAIR_SECRET_LEN];
-    rand::rng().fill_bytes(&mut secret);
-    config::save_offer(&server.paths, &secret)?;
+/// A new pairing offer: the QR text for phones and the short code for PCs and
+/// handhelds (both carry the same secret). Returns (QR text, short code, seconds valid).
+pub fn start_pairing(server: &Server) -> Result<(String, String, u64)> {
+    let (code, short) = new_offer(&server.paths, &server.endpoint.id().to_string())?;
     server.bump();
-    Ok((
-        PairingCode { host_id: server.endpoint.id().to_string(), secret, helper: false }.encode(),
-        config::PAIRING_OFFER_SECS,
-    ))
+    Ok((code, short, config::PAIRING_OFFER_SECS))
+}
+
+/// Saves a new one-time offer and returns (QR text, short code as shown).
+pub fn new_offer(paths: &config::Paths, host_id: &str) -> Result<(String, String)> {
+    let mut random = [0u8; short_code::LEN];
+    rand::rng().fill_bytes(&mut random);
+    let short = short_code::from_random(&random);
+    let secret = short_code::secret(&short);
+    config::save_offer(paths, &secret)?;
+    Ok((PairingCode { host_id: host_id.to_string(), secret, helper: false }.encode(), short_code::display(&short)))
 }
 
 pub fn status(server: &Server) -> Result<Status> {

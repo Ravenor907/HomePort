@@ -16,8 +16,6 @@ mod wake;
 
 use anyhow::Result;
 use config::{PairedList, Paths};
-use homeport_proto::{PAIR_SECRET_LEN, PairingCode};
-use rand::RngCore;
 
 const HELP: &str = "\
 Homeport — control this PC from your phone
@@ -114,10 +112,7 @@ async fn real_main() -> Result<()> {
 }
 
 fn pair(paths: &Paths) -> Result<()> {
-    let mut secret = [0u8; PAIR_SECRET_LEN];
-    rand::rng().fill_bytes(&mut secret);
-    config::save_offer(paths, &secret)?;
-    let code = PairingCode { host_id: server::host_id(paths)?.to_string(), secret, helper: false }.encode();
+    let (code, short) = control::new_offer(paths, &server::host_id(paths)?.to_string())?;
     let qr = qrcode::QrCode::new(code.as_bytes())?;
     let art = qr
         .render::<qrcode::render::unicode::Dense1x2>()
@@ -128,6 +123,7 @@ fn pair(paths: &Paths) -> Result<()> {
     println!("{art}");
     println!("Scan this with the Homeport app on your phone (Add PC → Scan code).");
     println!("Or type this code in the app:\n\n  {code}\n");
+    println!("On another PC or handheld (Homeport → Remote PCs → Add a PC), type:  {short}\n");
     println!("The code works once, for the next 10 minutes. `homeport run` must be running.");
     Ok(())
 }

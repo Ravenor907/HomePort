@@ -67,7 +67,13 @@ pub enum Request {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
     Status(Box<Status>),
-    Pairing { code: String, expires_in_secs: u64 },
+    Pairing {
+        code: String,
+        expires_in_secs: u64,
+        /// The same offer as a short code to type on another PC or handheld (`K7Q-M2X-9PD`).
+        #[serde(default)]
+        short_code: String,
+    },
     Ok,
     Error { message: String },
 }
@@ -186,7 +192,7 @@ mod tests {
             let s = serde_json::to_string(&r).unwrap();
             assert_eq!(serde_json::from_str::<Request>(&s).unwrap(), r);
         }
-        let reply = Reply::Pairing { code: "homeport1:x:y".into(), expires_in_secs: 600 };
+        let reply = Reply::Pairing { code: "homeport1:x:y".into(), expires_in_secs: 600, short_code: "K7Q-M2X-9PD".into() };
         let s = serde_json::to_string(&reply).unwrap();
         assert!(s.contains("\"result\":\"pairing\""));
         assert_eq!(serde_json::from_str::<Reply>(&s).unwrap(), reply);

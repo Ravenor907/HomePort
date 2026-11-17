@@ -135,6 +135,26 @@ impl Server {
         let enc = self.refresh_encoders().await;
         self.live.lock().unwrap().encoder_labels = enc.iter().map(|e| e.label.clone()).collect();
         crate::mute::recover(&self.paths.state);
+        // Answer "is there a Homeport PC here?" from devices on the home network.
+        {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let sock = match tokio::net::UdpSocket::bind(("0.0.0.0", proto::DISCOVERY_PORT)).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::info!("not findable on the home network: {e}");
+                        return;
+                    }
+                };
+                let mut buf = [0u8; 64];
+                while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+                    if &buf[..n] == proto::DISCOVER_ASK {
+                        let reply = proto::discover_reply(&me.endpoint.id().to_string(), &me.settings().name);
+                        let _ = sock.send_to(&reply, from).await;
+                    }
+                }
+            });
+        }
         self.event("Homeport started and is waiting for phones.");
         // After sleep, renew the network connection at once rather than waiting
         // to notice, so a phone that just woke this PC can reach it quickly.

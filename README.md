@@ -66,6 +66,22 @@ unmutes them the next time it starts.
 - Only paired phones can send files, names are cleaned (no folders), and a
   name that's taken gets a number, e.g. `photo (1).jpg`.
 
+## Using another PC from this one
+
+PC to PC, handheld to PC and PC to handheld (SteamOS, Bazzite and other Linux
+desktops with the Flatpak): **Remote PCs** in the Homeport window.
+
+- **Add a PC** looks for Homeport PCs on the home network (UDP port 47321).
+  Pick one, and type the short code it shows under "Pair a phone"
+  (`K7Q-M2X-9PD`; the same offer as its QR code).
+- **Connect** fills the window with the other PC: its picture, its sound
+  (its speakers go quiet meanwhile), keyboard, mouse, touch and clipboard.
+  Move the pointer to the top edge for the bar with **Disconnect**.
+- Video is decoded by ffmpeg, on the graphics card when it can.
+- A device can be *controlled* only in Desktop Mode (Game Mode has no screen
+  sharing). *Controlling* works in both; for Game Mode, add Homeport to
+  Steam as a non-Steam game.
+
 ## Waking the PC
 
 The PC can sleep; the phone wakes it with Wake-on-LAN, then connects.

@@ -158,6 +158,39 @@ impl Client {
         Ok(())
     }
 
+    /// Pairs with a PC found on the home network, using the short code it shows
+    /// (`K7Q-M2X-9PD`). For PCs and handhelds, which have no camera for the QR.
+    pub fn pair_short(&self, host_id: &str, short: &str, device_name: &str) -> Result<Paired> {
+        let short = proto::short_code::normalize(short).context("that isn't a whole code (9 letters and digits)")?;
+        let code = PairingCode { host_id: host_id.to_string(), secret: proto::short_code::secret(&short), helper: false };
+        self.pair(&code.encode(), device_name)
+    }
+
+    /// Homeport PCs on the home network: (id, name), found within `wait`.
+    pub fn discover(wait: Duration) -> Vec<(String, String)> {
+        let Ok(sock) = std::net::UdpSocket::bind(("0.0.0.0", 0)) else { return vec![] };
+        let _ = sock.set_broadcast(true);
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
+        let mut found: Vec<(String, String)> = vec![];
+        let start = Instant::now();
+        let mut asked = 0;
+        let mut buf = [0u8; 512];
+        while start.elapsed() < wait {
+            // Ask a few times: a broadcast can get lost on Wi-Fi.
+            if asked < 3 && start.elapsed() >= Duration::from_millis(400 * asked) {
+                let _ = sock.send_to(proto::DISCOVER_ASK, ("255.255.255.255", proto::DISCOVERY_PORT));
+                asked += 1;
+            }
+            if let Ok((n, _)) = sock.recv_from(&mut buf)
+                && let Some(pc) = proto::parse_discover_reply(&buf[..n])
+                && !found.iter().any(|f| f.0 == pc.0)
+            {
+                found.push(pc);
+            }
+        }
+        found
+    }
+
     /// Pairs with a PC, or a wake helper, using the code from its QR.
     pub fn pair(&self, code: &str, device_name: &str) -> Result<Paired> {
         let code = PairingCode::decode(code)?;

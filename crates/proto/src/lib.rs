@@ -81,6 +81,77 @@ impl PairingCode {
     }
 }
 
+/// Finding Homeport PCs on the home network (to pair a PC or handheld): a
+/// device broadcasts [`DISCOVER_ASK`] to UDP [`DISCOVERY_PORT`]; each PC
+/// answers with [`discover_reply`]. Only the PC's public id and name are told;
+/// connecting still needs pairing.
+pub const DISCOVERY_PORT: u16 = 47321;
+pub const DISCOVER_ASK: &[u8] = b"HOMEPORT-FIND-1";
+const DISCOVER_HERE: &str = "HOMEPORT-HERE-1";
+
+pub fn discover_reply(host_id: &str, name: &str) -> Vec<u8> {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+    format!("{DISCOVER_HERE}\n{host_id}\n{name}").into_bytes()
+}
+
+/// Reads an answer: (PC id, name).
+pub fn parse_discover_reply(d: &[u8]) -> Option<(String, String)> {
+    let s = std::str::from_utf8(d).ok()?;
+    let mut it = s.splitn(3, '\n');
+    (it.next()? == DISCOVER_HERE).then_some(())?;
+    let id = it.next()?.trim();
+    let name = it.next().unwrap_or("").trim();
+    (!id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| (id.to_string(), if name.is_empty() { "PC".into() } else { name.to_string() }))
+}
+
+/// Short pairing codes, typed by hand on a device without a camera (a PC or a
+/// handheld pairing with another PC): 9 letters and digits, shown as
+/// `K7Q-M2X-9PD`. The pairing secret is derived from the code, so the QR code
+/// for phones and the short code work for the same offer. With the PC's
+/// limits (one code at a time, 10 minutes, a pause after each wrong try) 45
+/// bits are far beyond guessing.
+pub mod short_code {
+    /// Crockford's base 32: no I, L, O or U, so nothing is easily misread.
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    pub const LEN: usize = 9;
+
+    /// A code from random bytes (one per character).
+    pub fn from_random(bytes: &[u8; LEN]) -> String {
+        bytes.iter().map(|b| ALPHABET[(b & 31) as usize] as char).collect()
+    }
+
+    /// Reads what someone typed: any case, spaces or dashes, and the
+    /// look-alikes O→0 and I/L→1. None if it isn't a whole code.
+    pub fn normalize(s: &str) -> Option<String> {
+        let mut out = String::new();
+        for c in s.chars() {
+            let c = match c.to_ascii_uppercase() {
+                ' ' | '-' | '_' => continue,
+                'O' => '0',
+                'I' | 'L' => '1',
+                c => c,
+            };
+            if !ALPHABET.contains(&(c as u8)) || !c.is_ascii() {
+                return None;
+            }
+            out.push(c);
+        }
+        (out.len() == LEN).then_some(out)
+    }
+
+    /// `K7QM2X9PD` → `K7Q-M2X-9PD`.
+    pub fn display(code: &str) -> String {
+        let c: Vec<char> = code.chars().collect();
+        c.chunks(3).map(|g| g.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+    }
+
+    /// The pairing secret for a (normalized) code.
+    pub fn secret(code: &str) -> [u8; super::PAIR_SECRET_LEN] {
+        *blake3::hash(format!("homeport short code 1:{code}").as_bytes()).as_bytes()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PairRequest {
     pub secret: [u8; PAIR_SECRET_LEN],
@@ -581,6 +652,30 @@ mod tests {
         let s = helper.encode();
         assert!(s.starts_with("homeportwake1:abc123:"));
         assert_eq!(PairingCode::decode(&s).unwrap(), helper);
+    }
+
+    #[test]
+    fn discovery_messages() {
+        let r = discover_reply("abc123", "Desktop\n\u{7}");
+        assert_eq!(parse_discover_reply(&r), Some(("abc123".into(), "Desktop".into())));
+        assert_eq!(parse_discover_reply(b"HOMEPORT-HERE-1\nab c\nx"), None);
+        assert_eq!(parse_discover_reply(b"nope"), None);
+        assert_eq!(parse_discover_reply(b"HOMEPORT-HERE-1\nabc\n"), Some(("abc".into(), "PC".into())));
+    }
+
+    #[test]
+    fn short_codes() {
+        let code = short_code::from_random(&[0, 1, 31, 32, 255, 10, 18, 23, 27]);
+        assert_eq!(code.len(), short_code::LEN);
+        assert_eq!(short_code::normalize(&short_code::display(&code)), Some(code.clone()));
+        assert_eq!(short_code::normalize("k7q-m2x-9pd").as_deref(), Some("K7QM2X9PD"));
+        assert_eq!(short_code::normalize("O1L I23 456").as_deref(), Some("011123456"));
+        assert_eq!(short_code::normalize("K7Q-M2X-9P"), None);
+        assert_eq!(short_code::normalize("K7Q-M2X-9PU"), None);
+        assert_eq!(short_code::normalize("K7Q-M2X-9PÉ"), None);
+        assert_eq!(short_code::display("K7QM2X9PD"), "K7Q-M2X-9PD");
+        assert_eq!(short_code::secret("K7QM2X9PD"), short_code::secret("K7QM2X9PD"));
+        assert_ne!(short_code::secret("K7QM2X9PD"), short_code::secret("K7QM2X9PE"));
     }
 
     #[test]

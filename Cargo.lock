@@ -1797,6 +1797,8 @@ dependencies = [
  "eframe",
  "egui_extras",
  "homeport-control",
+ "homeport-proto",
+ "homeport-viewer",
  "qrcode",
 ]
 
@@ -1855,10 +1857,22 @@ name = "homeport-proto"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "data-encoding",
  "postcard",
  "serde",
  "tokio",
+]
+
+[[package]]
+name = "homeport-viewer"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "homeport-phone-core",
+ "homeport-proto",
+ "pkg-config",
+ "tracing",
 ]
 
 [[package]]

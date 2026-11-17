@@ -6,6 +6,8 @@ use homeport_control::{self as ctl, Reply, Request, Status};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod remote;
+
 const ACCENT: Color32 = Color32::from_rgb(47, 111, 237);
 const GOOD: Color32 = Color32::from_rgb(34, 160, 90);
 const WARN: Color32 = Color32::from_rgb(214, 140, 20);
@@ -37,6 +39,7 @@ fn main() -> eframe::Result {
 enum Page {
     Home,
     Phones,
+    Remote,
     Settings,
     Activity,
     Help,
@@ -54,6 +57,8 @@ struct Shared {
 
 struct Pairing {
     code: String,
+    /// The same offer as a short code, for another PC or handheld.
+    short: String,
     qr: Option<qrcode::QrCode>,
     /// `last_paired` when the offer opened, to spot a new pairing.
     paired_before: Option<(String, u64)>,
@@ -72,6 +77,7 @@ struct App {
     start_at_login: Option<bool>,
     /// Development aid: HOMEPORT_SCREENSHOT=file.ppm saves the window and quits.
     shot: Option<(String, u32)>,
+    remote: remote::RemoteUi,
 }
 
 impl App {
@@ -111,6 +117,7 @@ impl App {
             confirm_forget: None,
             start_at_login: service_enabled(),
             shot: std::env::var("HOMEPORT_SCREENSHOT").ok().map(|p| (p, 0)),
+            remote: remote::RemoteUi::new(),
         }
     }
 
@@ -134,9 +141,10 @@ impl App {
 
     fn open_pairing(&mut self, status: &Status) {
         match ctl::call(&Request::StartPairing) {
-            Ok(Reply::Pairing { code, .. }) => {
+            Ok(Reply::Pairing { code, short_code, .. }) => {
                 let qr = qrcode::QrCode::new(code.as_bytes()).ok();
-                self.pairing = Some(Pairing { code, qr, paired_before: status.last_paired.clone(), done: None });
+                self.pairing =
+                    Some(Pairing { code, short: short_code, qr, paired_before: status.last_paired.clone(), done: None });
             }
             Ok(Reply::Error { message }) => self.toast(&message, false),
             Err(e) => self.toast(&e.to_string(), false),
@@ -156,6 +164,7 @@ impl eframe::App for App {
             if *frames == 0 {
                 self.page = match std::env::var("HOMEPORT_PAGE").as_deref() {
                     Ok("phones") => Page::Phones,
+                    Ok("remote") => Page::Remote,
                     Ok("settings") => Page::Settings,
                     Ok("activity") => Page::Activity,
                     Ok("help") => Page::Help,
@@ -164,7 +173,14 @@ impl eframe::App for App {
             }
             *frames += 1;
             ctx.request_repaint();
-            if *frames == 40 {
+            // HOMEPORT_CONNECT=<pc id>: connect to that remote PC first (screenshots of the viewer).
+            if *frames == 2
+                && let Ok(id) = std::env::var("HOMEPORT_CONNECT")
+            {
+                self.remote.connect_id(&ctx, &id, "Screenshot");
+            }
+            let at: u32 = std::env::var("HOMEPORT_SCREENSHOT_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+            if *frames == at {
                 let path = path.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
                     let mut out = format!("P6\n{} {}\n255\n", image.width(), image.height()).into_bytes();
@@ -181,6 +197,12 @@ impl eframe::App for App {
             (sh.status.clone(), sh.error.clone(), sh.toast.clone(), sh.busy)
         };
 
+        // Connected to another PC: it fills the window.
+        if self.remote.viewing() {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.remote.view(ui));
+            return;
+        }
+
         egui::Panel::left("nav")
             .exact_size(200.0)
             .resizable(false)
@@ -188,6 +210,16 @@ impl eframe::App for App {
             .show(ui, |ui| self.nav(ui, status.as_ref()));
 
         egui::CentralPanel::default_margins().show(ui, |ui| {
+            // Using other PCs works even when this PC's own Homeport isn't running.
+            if self.page == Page::Remote {
+                let name = status.as_ref().map(|s| s.pc_name.clone()).unwrap_or_else(this_device_name);
+                let me = status.as_ref().map(|s| s.pc_id.clone());
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.set_max_width(660.0);
+                    self.remote.page(ui, &name, me.as_deref());
+                });
+                return;
+            }
             let Some(st) = status.as_ref() else {
                 not_running(ui, error.as_deref());
                 return;
@@ -201,6 +233,7 @@ impl eframe::App for App {
                 match self.page {
                     Page::Home => self.home(ui, st, busy),
                     Page::Phones => self.phones(ui, st),
+                    Page::Remote => {}
                     Page::Settings => self.settings(ui, st, busy),
                     Page::Activity => activity(ui, st),
                     Page::Help => help(ui),
@@ -244,6 +277,7 @@ impl App {
         for (page, label) in [
             (Page::Home, "Home"),
             (Page::Phones, "Phones"),
+            (Page::Remote, "Remote PCs"),
             (Page::Settings, "Settings"),
             (Page::Activity, "Activity"),
             (Page::Help, "Help"),
@@ -599,6 +633,13 @@ impl App {
                             ui.ctx().copy_text(p.code.clone());
                         }
                     });
+                    if !p.short.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label("Pairing another PC or handheld? In Homeport there, choose Remote PCs → Add a PC and type:");
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new(&p.short).size(28.0).strong().monospace());
+                        });
+                    }
                 }
                 None => {
                     ui.label("This code has expired or was used.");
@@ -925,6 +966,11 @@ fn service_enabled() -> Option<bool> {
 
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// This device's name for others when its own Homeport isn't running.
+fn this_device_name() -> String {
+    std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "PC".into())
 }
 
 fn now_f64() -> f64 {

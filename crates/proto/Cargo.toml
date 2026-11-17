@@ -10,6 +10,7 @@ postcard.workspace = true
 anyhow.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 data-encoding.workspace = true
+blake3 = "1"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

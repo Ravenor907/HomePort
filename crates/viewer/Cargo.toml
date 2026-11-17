@@ -1,0 +1,16 @@
+[package]
+name = "homeport-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Seeing and using another Homeport PC from this one (PC to PC, handheld to PC).
+
+[dependencies]
+homeport-phone-core = { path = "../phone-core" }
+homeport-proto.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+pkg-config = "0.3"
