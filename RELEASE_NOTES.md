@@ -1,18 +1,12 @@
 **New**
-- Smooth zoom: pinch in and the picture follows the cursor, which stays in the middle of the phone screen. The phone now draws the PC's pointer itself, so it moves the instant your finger does instead of waiting for the video. Moving the mouse at the PC moves the view too.
-- The PC app is now a Flatpak: download one file, double-click it, and Discover installs it. It starts at login and SteamOS updates leave it alone.
-
-**Fixed**
-- Back on Android 16 closes the open menu or keyboard first again, instead of ending the session.
-- Unlocking with your fingerprint works on Android 8 and 8.1 (it could crash there).
-- A phone that forgot this PC (or was unpaired on it) is told to pair again, instead of "Connection lost".
-- When a phone drops off without saying goodbye, the PC notices within 15 seconds (it took about 30).
+- Hear the PC on your phone: its sound plays along with the picture. The PC's own speakers go quiet while you're connected (a switch in the phone's Settings → Sound) and come back on when you disconnect.
+- Wake the PC from anywhere: after you've connected once, a PC's card on the phone shows **Wake PC**. At home the phone wakes it directly; from anywhere, a TV at home does it with the new **Homeport Wake Helper** app. Works from sleep, and on many PCs from shut down. The phone asks for your fingerprint or screen lock first.
+- Use another PC or handheld from this one: **Remote PCs** in the Homeport window finds Homeport PCs on your network; pair with the short code they show (like `K7Q-M2X-9PD`), then see, hear and use them. Also from Game Mode, with Homeport added to Steam as a non-Steam game.
+- Paste the phone's clipboard on the PC: **Send → Paste phone clipboard** in the phone's toolbar.
+- Received files go to a **Homeport** folder inside Downloads, on the PC and the phone.
 
 **Install**
-- Phone: download `Homeport-0.4.apk` on the phone and install it. It goes over 0.3 and keeps your pairing.
-- PC: download `Homeport-0.4.flatpak`, double-click it, then click **Install** in Discover. Open **Homeport** from the app menu.
-- Coming from the 0.3 PC install: to keep your pairing, run this once before opening the new app, then remove the old one from starting at login:
-  `mkdir -p ~/.var/app/io.github.ravenor907.Homeport/config && cp -r ~/.config/homeport ~/.var/app/io.github.ravenor907.Homeport/config/`
-  `systemctl --user disable --now app-homeport-app.homeport@autostart.service`
-  KDE asks once more to allow screen sharing (tick **remember**).
-- Phone and PC work with each other's older versions, but the smooth pointer needs both on 0.4.
+- Phone: `Homeport-0.5.apk`, installed over 0.4. Your pairing stays.
+- PC or handheld: `Homeport-0.5.flatpak`, double-click it in Desktop Mode and click **Install** in Discover (it updates 0.4).
+- TV (Android TV or Google TV, optional): `Homeport-Wake-Helper-0.5.apk`. Open it, choose **Pair a phone**, and on the phone go to Settings → Waking your PC → Add a wake helper. Keep the TV connected in standby (on TCL: Settings → System → Power & Energy → Energy Modes → **Increased**).
+- A PC can only be controlled in Desktop Mode. Phone and PC work with each other's older versions; the new features need both on 0.5.
