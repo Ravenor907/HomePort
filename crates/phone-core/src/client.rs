@@ -392,6 +392,9 @@ impl Client {
                                 Event::WakeInfo { macs }
                             }
                             HostMsg::Features { bits, shortcuts, game_mode } => {
+                                // Shortcuts of later versions are left out.
+                                let shortcuts: Vec<proto::Shortcut> =
+                                    shortcuts.into_iter().filter_map(proto::Shortcut::from_number).collect();
                                 if let Ok(mut c) = can.lock() {
                                     c.bits = bits;
                                     c.shortcuts = shortcuts.clone();

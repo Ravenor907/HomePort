@@ -25,7 +25,7 @@ pub async fn run(server: Arc<Server>) {
     }
 }
 
-fn set_status(server: &Server, text: Option<String>) {
+pub fn set_status(server: &Server, text: Option<String>) {
     let mut live = server.live.lock().unwrap();
     if live.update_status != text {
         live.update_status = text;
@@ -34,12 +34,36 @@ fn set_status(server: &Server, text: Option<String>) {
     }
 }
 
-/// Waits until updates may be installed: switched on and no one connected.
+/// Restarts into the newly installed version. As the service, exiting with an
+/// error code makes systemd start it again; otherwise the service is started
+/// (its new copy waits for this one to leave) before this copy leaves. Without
+/// a service, the new version starts at the next login.
+pub async fn restart_into_new(server: &Server) {
+    if crate::autostart::running_as_service().await {
+        server.event("Restarting into the new version.");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::process::exit(75);
+    }
+    match crate::autostart::service_now(false).await {
+        Ok(()) => {
+            server.event("Handing over to the new version.");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::process::exit(0);
+        }
+        Err(e) => {
+            tracing::info!("can't restart by itself: {e:#}");
+            set_status(server, Some("Updated. The new version starts the next time you log in.".into()));
+        }
+    }
+}
+
+/// Waits until updates may be installed: switched on and no one connected
+/// (or connecting, or sending files).
 async fn wait_until_free(server: &Server) {
     let mut said_off = false;
     loop {
         let on = server.settings().auto_update;
-        if on && !server.has_session() {
+        if on && !server.busy() {
             return;
         }
         if !on && !said_off {
@@ -88,13 +112,17 @@ async fn watch(server: &Arc<Server>) -> Result<()> {
                 continue;
             }
         }
-        // The new version is on disk: restart into it (systemd starts it again),
-        // unless someone connected in the meantime.
+        // The new version is on disk: restart into it, unless someone
+        // connected in the meantime.
         wait_until_free(server).await;
         set_status(server, Some("Updated. Restarting…".into()));
         server.event("Homeport was updated and restarts now.");
         tokio::time::sleep(Duration::from_millis(500)).await;
-        std::process::exit(75);
+        if server.busy() {
+            // Someone just connected: wait for them, then restart.
+            wait_until_free(server).await;
+        }
+        restart_into_new(server).await;
     }
     Ok(())
 }

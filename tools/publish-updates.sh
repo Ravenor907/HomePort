@@ -72,7 +72,13 @@ dl="https://github.com/$updates_repo/releases/download/v$v"
 [ -n "$local_dir" ] && dl="$site_url"
 sum() { sha256sum "$1" | cut -d' ' -f1; }
 # The "New" list of the release notes, as plain text.
-notes=$(awk '/^\*\*New\*\*/{on=1; next} /^\*\*/{on=0} on && /^- /' RELEASE_NOTES.md | sed 's/\*\*//g; s/`//g' | head -c 1500)
+notes=$(python3 -c '
+import re
+text = open("RELEASE_NOTES.md", encoding="utf-8").read()
+new = text.split("**New**", 1)[-1].split("\n**", 1)[0]
+lines = [l for l in new.splitlines() if l.startswith("- ")]
+print(re.sub(r"\*\*|`", "", "\n".join(lines))[:1500])
+')
 V="$v" NOTES="$notes" DL="$dl" \
   PHONE_SUM="$(sum "$apk")" HELPER_SUM="$(sum "$helper_apk")" FLATPAK_SUM="$(sum "$flatpak_file")" \
   python3 -c '

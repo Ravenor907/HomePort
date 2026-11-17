@@ -5,11 +5,15 @@
 //!
 //! A controller only counts once it is used (a button, or a stick or trigger
 //! pushed well away from rest), so idle or duplicate devices never show up as
-//! extra controllers on the other PC.
+//! extra controllers on the other PC. Devices Steam asks games to ignore
+//! (SDL_GAMECONTROLLER_IGNORE_DEVICES, set when Steam starts Homeport and
+//! stands in for them with its own virtual controller) are left out too.
 
 use homeport_proto::{PadState, pad};
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -51,6 +55,11 @@ const KEYS: [(u16, u32); 15] = [
 ];
 const BTN_TL2: u16 = 0x138;
 const BTN_TR2: u16 = 0x139;
+const BTN_NORTH: u16 = 0x133;
+const BTN_WEST: u16 = 0x134;
+/// Sony and Nintendo drivers send the top face button as BTN_NORTH, where
+/// Xbox-style ones send it as BTN_Y.
+const NORTH_IS_TOP: [u16; 2] = [0x054c, 0x057e];
 
 /// _IOC(read, 'E', nr, len).
 const fn eviocg(nr: u64, len: u64) -> libc::c_ulong {
@@ -95,6 +104,42 @@ fn abs_info(f: &File, code: u16) -> Option<AbsInfo> {
     (r >= 0 && a.maximum > a.minimum).then_some(a)
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct InputId {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+}
+
+fn device_id(f: &File) -> InputId {
+    let mut id = InputId::default();
+    // SAFETY: EVIOCGID fills one input_id.
+    unsafe { libc::ioctl(f.as_raw_fd(), eviocg(0x02, 8), &mut id as *mut InputId) };
+    id
+}
+
+/// Vendor/product pairs in SDL's list format: "0x045e/0x028e,0x28de/0x11ff".
+fn sdl_list(var: &str) -> Option<Vec<(u16, u16)>> {
+    let v = std::env::var(var).ok()?;
+    let hex = |s: &str| u16::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok();
+    Some(
+        v.split(',')
+            .filter_map(|p| p.split_once('/'))
+            .filter_map(|(a, b)| Some((hex(a)?, hex(b)?)))
+            .collect(),
+    )
+}
+
+/// Whether Steam (or the user) asked games to leave this controller alone.
+fn ignored(vendor: u16, product: u16) -> bool {
+    if sdl_list("SDL_GAMECONTROLLER_IGNORE_DEVICES").is_some_and(|l| l.contains(&(vendor, product))) {
+        return true;
+    }
+    sdl_list("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").is_some_and(|l| !l.is_empty() && !l.contains(&(vendor, product)))
+}
+
 fn device_name(f: &File) -> String {
     let mut buf = [0u8; 128];
     // SAFETY: EVIOCGNAME writes at most the buffer's length.
@@ -124,6 +169,10 @@ struct Device {
     state: PadState,
     /// Which controller it is on the other PC, once used.
     slot: Option<u8>,
+    /// The top and left face buttons are the other way round (Sony, Nintendo).
+    swap_xy: bool,
+    /// Events may have been missed: read the whole state again.
+    stale: bool,
 }
 
 impl Device {
@@ -139,6 +188,11 @@ impl Device {
         let name = device_name(&file);
         // Homeport's own virtual devices are for the other direction.
         if name.starts_with("Homeport") {
+            return None;
+        }
+        let id = device_id(&file);
+        if ignored(id.vendor, id.product) {
+            tracing::info!("controller left out (Steam stands in for it): {name}");
             return None;
         }
         let mut info = vec![None; ABS_COUNT];
@@ -173,9 +227,54 @@ impl Device {
             values,
             state: PadState::default(),
             slot: None,
+            swap_xy: NORTH_IS_TOP.contains(&id.vendor),
+            stale: true,
         };
+        d.resync();
         d.state = d.compute();
         Some(d)
+    }
+
+    /// Reads which keys are down and where every axis is, from the kernel.
+    fn resync(&mut self) {
+        self.stale = false;
+        let mut keys = vec![0u8; 0x300 / 8];
+        // SAFETY: EVIOCGKEY writes at most the buffer's length.
+        let r = unsafe { libc::ioctl(self.file.as_raw_fd(), eviocg(0x18, keys.len() as u64), keys.as_mut_ptr()) };
+        if r >= 0 {
+            self.keys = 0;
+            for code in KEYS.iter().map(|k| k.0).chain([BTN_TL2, BTN_TR2]) {
+                self.key(code, has_bit(&keys, code as usize));
+            }
+        }
+        for code in 0..ABS_COUNT {
+            if self.abs[code].is_some()
+                && let Some(a) = abs_info(&self.file, code as u16)
+            {
+                self.values[code] = a.value;
+            }
+        }
+    }
+
+    fn key(&mut self, code: u16, down: bool) {
+        let code = match code {
+            BTN_NORTH if self.swap_xy => BTN_WEST,
+            BTN_WEST if self.swap_xy => BTN_NORTH,
+            c => c,
+        };
+        match code {
+            BTN_TL2 => self.digital_triggers.0 = down,
+            BTN_TR2 => self.digital_triggers.1 = down,
+            _ => {
+                if let Some((_, bit)) = KEYS.iter().find(|k| k.0 == code) {
+                    if down {
+                        self.keys |= bit;
+                    } else {
+                        self.keys &= !bit;
+                    }
+                }
+            }
+        }
     }
 
     /// -32768..32767 from the device's range.
@@ -246,23 +345,14 @@ impl Device {
                 // SAFETY: each chunk is one whole input_event from the kernel.
                 let e = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<RawEvent>()) };
                 match (e.kind, e.code) {
-                    (EV_KEY, BTN_TL2) => self.digital_triggers.0 = e.value != 0,
-                    (EV_KEY, BTN_TR2) => self.digital_triggers.1 = e.value != 0,
-                    (EV_KEY, code) => {
-                        if let Some((_, bit)) = KEYS.iter().find(|k| k.0 == code) {
-                            if e.value != 0 {
-                                self.keys |= bit;
-                            } else {
-                                self.keys &= !bit;
-                            }
-                        }
-                    }
+                    (EV_KEY, code) => self.key(code, e.value != 0),
                     (EV_ABS, code) if (code as usize) < ABS_COUNT => self.values[code as usize] = e.value,
-                    (EV_SYN, SYN_DROPPED) => {
-                        // Events were lost: start from rest again.
-                        self.keys = 0;
-                    }
+                    // Events were lost: read the whole state at the next report.
+                    (EV_SYN, SYN_DROPPED) => self.stale = true,
                     (EV_SYN, SYN_REPORT) => {
+                        if self.stale {
+                            self.resync();
+                        }
                         let s = self.compute();
                         if s != self.state {
                             self.state = s;
@@ -296,6 +386,9 @@ pub enum Change {
 pub struct Gamepads {
     devices: Vec<Device>,
     last_scan: Option<Instant>,
+    /// Devices that aren't controllers (by node identity), so they aren't
+    /// opened again at every scan.
+    not_pads: HashMap<PathBuf, (u64, i64)>,
 }
 
 impl Gamepads {
@@ -317,12 +410,27 @@ impl Gamepads {
             .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event")))
             .collect();
         paths.sort();
+        self.not_pads.retain(|p, _| paths.contains(p));
         for p in paths {
             if self.devices.iter().any(|d| d.path == p) {
                 continue;
             }
-            if let Some(d) = Device::open(p) {
-                self.devices.push(d);
+            // A node that was looked at and isn't a controller: unless it was
+            // replaced by a new device since.
+            let node = std::fs::metadata(&p).map(|m| (m.ino(), m.ctime())).ok();
+            if node.is_some() && self.not_pads.get(&p) == node.as_ref() {
+                continue;
+            }
+            match Device::open(p.clone()) {
+                Some(d) => self.devices.push(d),
+                None => {
+                    // Not readable yet may mean its permissions aren't set up: try again later.
+                    if let Some(n) = node
+                        && std::fs::File::open(&p).is_ok()
+                    {
+                        self.not_pads.insert(p, n);
+                    }
+                }
             }
         }
     }
@@ -377,6 +485,10 @@ impl Gamepads {
     /// Forgets which controllers were in use (they count again once used).
     /// Returns the ones the other PC should drop.
     pub fn release_all(&mut self) -> Vec<Change> {
+        for d in &mut self.devices {
+            // What happens meanwhile isn't read: read the state again later.
+            d.stale = true;
+        }
         self.devices.iter_mut().filter_map(|d| d.slot.take()).map(Change::Gone).collect()
     }
 }
@@ -391,6 +503,18 @@ mod tests {
         assert_eq!(eviocg(0x06, 128), 0x8080_4506);
         assert_eq!(eviocg(0x40, 24), 0x8018_4540);
         assert_eq!(std::mem::size_of::<RawEvent>(), 24);
+    }
+
+    #[test]
+    fn sdl_lists() {
+        // SAFETY: tests in this module don't read these variables concurrently.
+        unsafe { std::env::set_var("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x028e, 0x28DE/0x1205") };
+        assert!(ignored(0x045e, 0x028e));
+        assert!(ignored(0x28de, 0x1205));
+        assert!(!ignored(0x054c, 0x0ce6));
+        unsafe { std::env::remove_var("SDL_GAMECONTROLLER_IGNORE_DEVICES") };
+        assert!(!ignored(0x045e, 0x028e));
+        assert_eq!(std::mem::size_of::<InputId>(), 8);
     }
 
     #[test]

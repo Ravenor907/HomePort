@@ -386,9 +386,13 @@ pub enum HostMsg {
     WakeInfo { macs: Vec<[u8; 6]> },
     /// What this PC can do (sent right after [`HostMsg::Welcome`] to phones
     /// with [`caps::HOST_FEATURES`]): [`features`] bits, the shortcuts it
-    /// knows right now, and whether it is in Game Mode. Sent again if that
-    /// changes. Added in 0.6.
-    Features { bits: u32, shortcuts: Vec<Shortcut>, game_mode: bool },
+    /// knows right now (by [`Shortcut::number`], so later shortcuts don't
+    /// trouble older phones: unknown numbers are skipped), and whether it is
+    /// in Game Mode. Added in 0.6.
+    ///
+    /// This message and [`HostMsg::Screens`] never change shape: more needs a
+    /// new message (which older phones skip) or a new [`features`] bit.
+    Features { bits: u32, shortcuts: Vec<u8>, game_mode: bool },
     /// The screens the PC can show and which one is showing (sent to phones
     /// with [`caps::HOST_FEATURES`] when there is more than one). Added in 0.6.
     Screens { screens: Vec<ScreenInfo>, current: u32 },
@@ -1068,7 +1072,7 @@ mod tests {
             assert_eq!(decode_client_msg(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
         }
         for m in [
-            HostMsg::Features { bits: features::GAMEPADS, shortcuts: vec![Shortcut::Lock], game_mode: true },
+            HostMsg::Features { bits: features::GAMEPADS, shortcuts: vec![Shortcut::Lock.number(), 250], game_mode: true },
             HostMsg::Screens { screens: vec![ScreenInfo { name: "DP-1".into(), width: 2560, height: 1440 }], current: 0 },
         ] {
             assert_eq!(postcard::from_bytes::<HostMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);

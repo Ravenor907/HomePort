@@ -111,6 +111,47 @@ pub async fn service_now(restart: bool) -> Result<()> {
     Ok(())
 }
 
+/// True when this copy is the service's own (so systemd starts it again after
+/// it exits with an error code). Checked with systemd itself: the process it
+/// started for this copy (SYSTEMD_EXEC_PID, seen from inside the sandbox too)
+/// must belong to Homeport's service, not to some other start-up entry.
+pub async fn running_as_service() -> bool {
+    let Some(pid) = std::env::var("SYSTEMD_EXEC_PID").ok().and_then(|p| p.parse::<u32>().ok()) else { return false };
+    let check = async {
+        let bus = zbus::Connection::session().await?;
+        let path: zbus::OwnedObjectPath = bus
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "GetUnitByPID",
+                &(pid,),
+            )
+            .await?
+            .body()
+            .deserialize()?;
+        let id: zbus::OwnedVariant = bus
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                path.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.systemd1.Unit", "Id"),
+            )
+            .await?
+            .body()
+            .deserialize()?;
+        anyhow::Ok(String::try_from(id).unwrap_or_default())
+    };
+    match check.await {
+        Ok(id) => id == unit_name(),
+        Err(e) => {
+            tracing::debug!("couldn't ask systemd which service this is: {e:#}");
+            false
+        }
+    }
+}
+
 /// Whether starting at login is on (as set here).
 pub fn is_on() -> bool {
     unit_dir().join("graphical-session.target.wants").join(unit_name()).exists()

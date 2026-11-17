@@ -78,10 +78,14 @@ impl ScreenSession {
                 old_all
             }
         };
-        if keep_all {
-            write_private(&paths.all_screens(), b"1")?;
+        let saved = if keep_all {
+            write_private(&paths.all_screens(), b"1")
         } else {
             let _ = std::fs::remove_file(paths.all_screens());
+            Ok(())
+        };
+        if let Err(e) = saved {
+            tracing::warn!("couldn't note that all screens are shared: {e:#}");
         }
         r
     }

@@ -57,10 +57,17 @@ async fn real_main() -> Result<()> {
     let paths = Paths::new()?;
     match args.first().map(String::as_str) {
         Some("run") => {
-            // One copy at a time (it may be started both as a service and from the window).
-            if homeport_control::call(&homeport_control::Request::Status).is_ok() {
-                println!("Homeport is already running.");
-                return Ok(());
+            // One copy at a time (it may be started both as a service and from
+            // the window). A copy that is handing over to this one (after an
+            // update) leaves within moments, so wait a little for that.
+            let mut waited = 0;
+            while homeport_control::call(&homeport_control::Request::Status).is_ok() {
+                if waited >= 40 {
+                    println!("Homeport is already running.");
+                    return Ok(());
+                }
+                waited += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
             let settings = config::load_settings(&paths)?;
             let server = server::bind(paths, settings).await?;
@@ -89,6 +96,11 @@ async fn real_main() -> Result<()> {
         Some("service") => match args.get(1).map(String::as_str) {
             Some("start") => autostart::service_now(false).await,
             Some("restart") => autostart::service_now(true).await,
+            // Whether this command runs as part of the service (for tests).
+            Some("check") => {
+                println!("{}", if autostart::running_as_service().await { "service" } else { "not the service" });
+                Ok(())
+            }
             _ => anyhow::bail!("say start or restart: homeport service start|restart"),
         },
         Some("devices") => {

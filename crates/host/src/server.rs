@@ -351,6 +351,7 @@ impl Server {
             }
             let desktop = crate::shortcuts::Desktop::current();
             let shortcuts = if test_pattern { proto::Shortcut::ALL.to_vec() } else { desktop.shortcuts() };
+            let shortcuts = shortcuts.into_iter().map(proto::Shortcut::number).collect();
             let game_mode = desktop == crate::shortcuts::Desktop::GameMode;
             proto::write_msg(&mut ctl_send, &HostMsg::Features { bits, shortcuts, game_mode }).await?;
             if let Some((screens, current)) = screens.filter(|s| s.0.len() > 1) {
@@ -585,10 +586,10 @@ impl Server {
                                             tracing::debug!("shortcut not delivered: {e:#}");
                                         }
                                     }
-                                    (Some(Press::Guide { with_a }), Some(_)) => {
+                                    (Some(Press::Guide { with_a }), _) => {
                                         let pads = pads.clone();
                                         tokio::spawn(async move {
-                                            if let Err(e) = pads.lock().await.press_guide(with_a).await {
+                                            if let Err(e) = crate::gamepad::press_guide(&pads, with_a).await {
                                                 tracing::info!("couldn't press the Steam button: {e:#}");
                                             }
                                         });
@@ -724,6 +725,14 @@ impl Server {
     /// True while a phone is connected (files can be sent to it).
     pub fn has_session(&self) -> bool {
         self.session_conn.lock().unwrap().is_some()
+    }
+
+    /// True while anyone is connected, connecting, or sending files: no time
+    /// to restart.
+    pub fn busy(&self) -> bool {
+        self.has_session()
+            || self.current.try_lock().map(|c| c.is_some()).unwrap_or(true)
+            || !self.live.lock().unwrap().transfers.is_empty()
     }
 
     /// Sends files to the connected phone, one after another.

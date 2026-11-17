@@ -164,34 +164,42 @@ impl Pads {
         }
     }
 
-    /// Presses the Steam button (with A for the quick access menu) on a
-    /// controller: the other side's first one, or one made for this.
-    pub async fn press_guide(&mut self, with_a: bool) -> Result<()> {
-        let fresh = self.pads.iter().all(Option::is_none) && self.shortcut_pad.is_none();
-        let p = match self.pads.iter_mut().flatten().next() {
-            Some(p) => p,
-            None => {
-                if self.shortcut_pad.is_none() {
-                    self.shortcut_pad = Some(Pad::create(pad::MAX_PADS + 1)?);
-                }
-                self.shortcut_pad.as_mut().expect("just made")
-            }
-        };
-        if fresh {
-            // Steam needs a moment to notice a new controller.
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+    /// Gets a controller ready for pressing the Steam button: the other
+    /// side's first one, or one made for this. True if it was just made
+    /// (Steam needs a moment to notice it).
+    pub fn prepare_guide(&mut self) -> Result<bool> {
+        if self.pads.iter().any(Option::is_some) || self.shortcut_pad.is_some() {
+            return Ok(false);
         }
-        let base = p.last;
-        let held = |b: u32| PadState { buttons: base.buttons | b, ..base };
-        p.set(&held(pad::GUIDE))?;
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        if with_a {
-            p.set(&held(pad::GUIDE | pad::A))?;
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            p.set(&held(pad::GUIDE))?;
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
-        p.set(&base)?;
-        Ok(())
+        self.shortcut_pad = Some(Pad::create(pad::MAX_PADS + 1)?);
+        Ok(true)
     }
+
+    /// Holds `held` (Steam button bits) on that controller, on top of what
+    /// its real buttons do.
+    pub fn hold_guide(&mut self, held: u32) -> Result<()> {
+        let Some(p) = self.pads.iter_mut().flatten().next().or(self.shortcut_pad.as_mut()) else { return Ok(()) };
+        let mut s = p.last;
+        s.buttons = (s.buttons & !(pad::GUIDE | pad::A)) | held;
+        p.set(&s)
+    }
+}
+
+/// Presses the Steam button (with A for the quick access menu), without
+/// holding the controllers while waiting, so other input keeps flowing.
+pub async fn press_guide(pads: &tokio::sync::Mutex<Pads>, with_a: bool) -> Result<()> {
+    if pads.lock().await.prepare_guide()? {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let mut steps = vec![(pad::GUIDE, 80)];
+    if with_a {
+        steps.extend([(pad::GUIDE | pad::A, 80), (pad::GUIDE, 40)]);
+    }
+    steps.push((0, 0));
+    for (held, wait) in steps {
+        pads.lock().await.hold_guide(held)?;
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+    }
+    Ok(())
+
 }

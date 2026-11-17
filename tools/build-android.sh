@@ -7,7 +7,8 @@ TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
 
 echo "== Building the phone core (Rust) for Android"
-distrobox enter homeport-build -- sh -c "export ANDROID_NDK_HOME='$NDK'; cd '$PWD' && \
+# CARGO_TARGET_DIR (if set) is passed on, so this can build beside another cargo build.
+distrobox enter homeport-build -- sh -c "export ANDROID_NDK_HOME='$NDK' ${CARGO_TARGET_DIR:+CARGO_TARGET_DIR='$CARGO_TARGET_DIR'}; cd '$PWD' && \
   ~/.cargo/bin/cargo ndk -t arm64-v8a -t x86_64 -t armeabi-v7a -t x86 -P 26 -o android/app/src/main/jniLibs build --release -p homeport-phone-core"
 find android/app/src/main/jniLibs -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
 

@@ -98,13 +98,9 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
             Reply::Ok
         }
         Request::Restart => {
-            anyhow::ensure!(!server.has_session(), "Someone is connected; try again when they're done.");
-            server.event("Restarting to run the newly installed version.");
-            tokio::spawn(async {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                // systemd starts it again (or the window does).
-                std::process::exit(75);
-            });
+            anyhow::ensure!(!server.busy(), "Someone is connected; try again when they're done.");
+            let server = server.clone();
+            tokio::spawn(async move { crate::update::restart_into_new(&server).await });
             Reply::Ok
         }
         Request::Disconnect => {

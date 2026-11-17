@@ -20,6 +20,8 @@ for g in android/app/build.gradle.kts android/wakehelper/build.gradle.kts; do
   grep -q "versionName = \"$v\"" "$g" || { echo "$g doesn't say versionName = \"$v\""; exit 1; }
 done
 
+[ -d "$HOME/.config/homeport/flatpak-gpg" ] || { echo "The update key (~/.config/homeport/flatpak-gpg) is missing: PCs couldn't update themselves from this release"; exit 1; }
+
 echo "== Checking that this is what's on GitHub's main"
 git fetch -q origin main
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "Switch to main first"; exit 1; }
