@@ -92,7 +92,9 @@ desktops with the Flatpak): **Remote PCs** in the Homeport window.
   - **Controller**: this device's controller (a handheld's own, or any
     plugged in) works as an Xbox controller on the other PC, for games and
     Steam; it counts once a button is pressed. Switch it off to use the
-    controller on this device.
+    controller on this device. On a Steam Deck-style handheld, start Homeport
+    from Steam (Game Mode, or Desktop Mode after "Add to Steam"), because
+    Steam only hands the built-in controls to games it started.
 - **Wake** on a PC's card wakes it when it sleeps (shown once this device has
   connected to it): the wake signal goes out on this network, and through
   each wake helper paired under **Wake helpers** (on the TV choose **Pair a
