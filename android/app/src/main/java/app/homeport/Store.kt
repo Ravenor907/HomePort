@@ -111,6 +111,11 @@ class Store(context: Context) {
         get() = prefs.getFloat("pointerSpeed", 1f)
         set(v) = prefs.edit().putFloat("pointerSpeed", v).apply()
 
+    /** Ask for the phone's fingerprint/face/screen lock before waking a PC. */
+    var confirmWake: Boolean
+        get() = prefs.getBoolean("confirmWake", true)
+        set(v) = prefs.edit().putBoolean("confirmWake", v).apply()
+
     var appLock: Boolean
         get() = prefs.getBoolean("appLock", false)
         set(v) = prefs.edit().putBoolean("appLock", v).apply()

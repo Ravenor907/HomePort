@@ -68,7 +68,8 @@ class MainActivity : AppCompatActivity() {
         unlocked = !store.appLock
         // A pairing code can also arrive in the launch intent (tests, sharing).
         intent.getStringExtra("pairCode")?.let { scanned = it }
-        intent.getStringExtra("wake")?.let { waking = it }
+        // Confirmed in onResume (a prompt can't show before the screen does).
+        pendingWake = intent.getStringExtra("wake")
         setContent {
             HomeportTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -80,13 +81,59 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra("wake")?.let { waking = it }
+        intent.getStringExtra("wake")?.let { pendingWake = it }
         intent.getStringExtra("pairCode")?.let { scanned = it }
     }
 
     override fun onResume() {
         super.onResume()
-        if (!unlocked) askUnlock()
+        if (!unlocked) askUnlock() else confirmWake()
+    }
+
+    /** A PC waiting to be woken once the user confirms it's them. */
+    private var pendingWake: String? = null
+    private var confirming = false
+
+    private fun requestWake(id: String) {
+        pendingWake = id
+        if (unlocked) confirmWake()
+    }
+
+    /**
+     * Wakes [pendingWake] after the phone's fingerprint, face or screen lock, so
+     * someone holding the unlocked phone can't turn the PC on. Phones without a
+     * screen lock have nothing to check against and wake straight away.
+     */
+    private fun confirmWake() {
+        val id = pendingWake ?: return
+        if (confirming) return
+        val pc = store.pcs().firstOrNull { it.id == id } ?: run { pendingWake = null; return }
+        val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (!store.confirmWake || BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
+            pendingWake = null
+            waking = id
+            return
+        }
+        confirming = true
+        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                confirming = false
+                pendingWake = null
+                waking = id
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                // Cancelled or locked out: don't wake.
+                confirming = false
+                pendingWake = null
+            }
+        }).authenticate(
+            BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Wake ${pc.name}")
+                .setSubtitle("Confirm it's you")
+                .setAllowedAuthenticators(auth)
+                .build(),
+        )
     }
 
     override fun onStop() {
@@ -98,11 +145,14 @@ class MainActivity : AppCompatActivity() {
         val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
         if (BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
             unlocked = true // No lock set up on the phone: nothing to check against.
+            confirmWake()
             return
         }
         BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 unlocked = true
+                // That was the same check: a waiting wake goes ahead.
+                pendingWake?.let { waking = it; pendingWake = null }
             }
         }).authenticate(
             BiometricPrompt.PromptInfo.Builder()
@@ -148,7 +198,7 @@ class MainActivity : AppCompatActivity() {
             Screen.Home -> HomeScreen(
                 pcs = pcs,
                 onConnect = { connect(it) },
-                onWake = { waking = it.id },
+                onWake = { requestWake(it.id) },
                 onAdd = { screen = Screen.AddPc },
                 onSettings = { screen = Screen.Settings },
                 onHelp = { screen = Screen.Help },
@@ -478,6 +528,7 @@ class MainActivity : AppCompatActivity() {
         var speed by remember { mutableFloatStateOf(store.pointerSpeed) }
         var quality by remember { mutableIntStateOf(store.kbps) }
         var lock by remember { mutableStateOf(store.appLock) }
+        var confirmWake by remember { mutableStateOf(store.confirmWake) }
         var latency by remember { mutableStateOf(store.showLatency) }
         val qualities = listOf(
             Triple("Best", 25000, 60), Triple("Balanced", 12000, 60), Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
@@ -524,6 +575,12 @@ class MainActivity : AppCompatActivity() {
                     supportingContent = { Text("Ask for your fingerprint, face or screen lock when Homeport opens.") },
                     leadingContent = { Icon(Icons.Default.Lock, null) },
                     trailingContent = { Switch(lock, { lock = it; store.appLock = it }) },
+                )
+                ListItem(
+                    headlineContent = { Text("Confirm before waking a PC") },
+                    supportingContent = { Text("Ask for your fingerprint, face or screen lock when you tap Wake PC.") },
+                    leadingContent = { Icon(Icons.Default.PowerSettingsNew, null) },
+                    trailingContent = { Switch(confirmWake, { confirmWake = it; store.confirmWake = it }) },
                 )
                 SectionTitle("About")
                 ListItem(
