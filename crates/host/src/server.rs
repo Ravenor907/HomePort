@@ -27,6 +27,9 @@ pub struct Server {
     /// The running session: its number, phone id, and a way to end it with a reason.
     current: Mutex<Option<(u64, String, tokio::sync::oneshot::Sender<String>)>>,
     next_session: std::sync::atomic::AtomicU64,
+    /// Held by the session that has the screen, until its screen is closed:
+    /// a phone taking over waits for it, so KDE never has two stand-ins.
+    screen_owner: Arc<tokio::sync::Mutex<()>>,
     /// The running session's number, connection and phone name (for sending files).
     session_conn: std::sync::Mutex<Option<(u64, Connection, String)>>,
     next_transfer: std::sync::atomic::AtomicU64,
@@ -67,6 +70,7 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
         encoders: Mutex::new(vec![]),
         current: Mutex::new(None),
         next_session: std::sync::atomic::AtomicU64::new(1),
+        screen_owner: Arc::new(tokio::sync::Mutex::new(())),
         session_conn: std::sync::Mutex::new(None),
         next_transfer: std::sync::atomic::AtomicU64::new(1),
         live: std::sync::Mutex::new(Live::default()),
@@ -320,6 +324,12 @@ impl Server {
         // HOMEPORT_TEST_PATTERN=1 streams a test picture and ignores input
         // (development only: lets the whole path be tested without KDE).
         let test_pattern = std::env::var_os("HOMEPORT_TEST_PATTERN").is_some();
+        // A session being taken over still has the screen for a moment.
+        let screen_turn = if test_pattern {
+            None
+        } else {
+            tokio::time::timeout(Duration::from_secs(10), self.screen_owner.clone().lock_owned()).await.ok()
+        };
         let screen = if test_pattern {
             None
         } else {
@@ -439,7 +449,7 @@ impl Server {
             }
         });
 
-        let cursor_apart = screen.as_ref().is_some_and(|s| s.cursor_apart());
+        let mut cursor_apart = screen.as_ref().is_some_and(|s| s.cursor_apart());
         // The PC's sound, for phones that play it (not with the test picture).
         let wants_audio = wants_audio && !test_pattern;
         let mut audio: Option<Audio> = None;
@@ -468,6 +478,7 @@ impl Server {
                 }
             }
             let mut health = tokio::time::interval(Duration::from_secs(1));
+            health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut stop_armed = true;
             // The phone pings every second; this long without a word means it is gone
             // (QUIC alone takes about 30 s to notice).
@@ -555,7 +566,8 @@ impl Server {
                         } else {
                             monitor_changed = 0;
                         }
-                        if monitor_changed >= 3 {
+                        // Going off waits longer: a monitor may drop out for a moment.
+                        if monitor_changed >= if stand_in { 3 } else { 5 } {
                             monitor_changed = 0;
                             tracing::info!(
                                 "{}",
@@ -568,8 +580,16 @@ impl Server {
                                 old.close().await;
                             }
                             tokio::time::sleep(Duration::from_millis(500)).await;
-                            match Screen::start(&self.paths, draws_cursor).await {
-                                Ok(sc) => screen = Arc::new(Some(sc)),
+                            let started = tokio::time::timeout(Duration::from_secs(30), Screen::start(&self.paths, draws_cursor))
+                                .await
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("the PC took too long")));
+                            // The phone's pings waited meanwhile; don't count that as silence.
+                            last_heard = std::time::Instant::now();
+                            match started {
+                                Ok(sc) => {
+                                    cursor_apart = sc.cursor_apart();
+                                    screen = Arc::new(Some(sc));
+                                }
                                 Err(e) => {
                                     let reason = format!("The PC couldn't switch screens: {e:#}.");
                                     let _ = proto::write_msg(&mut ctl_send, &HostMsg::Bye { reason: reason.clone() }).await;
@@ -689,6 +709,7 @@ impl Server {
         if let Ok(Some(s)) = Arc::try_unwrap(screen) {
             s.close().await;
         }
+        drop(screen_turn);
         {
             let mut cur = self.current.lock().await;
             if cur.as_ref().is_some_and(|(n, _, _)| *n == session_no) {

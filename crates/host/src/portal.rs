@@ -84,18 +84,48 @@ fn remembered_size(paths: &Paths) -> Option<(u32, u32)> {
 
 /// Gives KDE's stand-in screen this size (KDE keeps the setting, so later
 /// stand-ins come up at it). Done with KDE's own `kscreen-doctor`, run by
-/// systemd outside the sandbox: add the size as a custom mode, then pick it.
+/// systemd outside the sandbox: add the size as a custom mode, pick it, and
+/// check that the screen really has it.
 async fn resize_stand_in(w: u32, h: u32) -> Result<()> {
     anyhow::ensure!(crate::shortcuts::Desktop::current() == crate::shortcuts::Desktop::Kde, "only KDE can do this");
     let id = homeport_control::app_id();
-    let out = format!("output.virtual-xdp-kde-{id}");
-    let exec = format!(
-        "/bin/sh -c 'kscreen-doctor {out}.mode.{w}x{h}@60 || {{ kscreen-doctor {out}.addCustomMode.{w}.{h}.60000.full && kscreen-doctor {out}.mode.{w}x{h}@60; }}'"
+    // KDE lists it as "Virtual-virtual-xdp-kde-<app>" (with "-1" etc. while an
+    // older one still exists); the newest is last. kscreen-doctor splits its
+    // arguments at dots, so the screen is named by its number, not that name.
+    let script = format!(
+        r#"#!/bin/sh
+# Written by Homeport: gives KDE's stand-in screen for Homeport the size $1 x $2.
+w=$1 h=$2
+list() {{ kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'; }}
+out=$(list | awk '/^Output:/ && index($3, "virtual-xdp-kde-{id}") {{ n = $2 }} END {{ print n }}')
+[ -n "$out" ] || {{ echo "no stand-in screen found"; exit 1; }}
+size() {{ list | awk -v n="$out" '/^Output:/ {{ on = ($2 == n) }} on && /Geometry:/ {{ print $3; exit }}'; }}
+[ "$(size)" = "${{w}}x${{h}}" ] && exit 0
+# kscreen-doctor's exit code can't be trusted: look at the size instead.
+kscreen-doctor "output.$out.mode.${{w}}x${{h}}@60" >/dev/null 2>&1
+sleep 0.3
+[ "$(size)" = "${{w}}x${{h}}" ] && exit 0
+kscreen-doctor "output.$out.addCustomMode.$w.$h.60000.full" >/dev/null 2>&1
+sleep 0.3
+kscreen-doctor "output.$out.mode.${{w}}x${{h}}@60" >/dev/null 2>&1
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$(size)" = "${{w}}x${{h}}" ] && exit 0
+  sleep 0.2
+done
+echo "screen $out is $(size), not ${{w}}x${{h}}"
+exit 1
+"#
     );
+    let dir = crate::autostart::unit_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{id}.StandIn.sh"));
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
+        std::fs::write(&path, &script)?;
+    }
     crate::hostjob::run(
         &format!("{id}.StandIn.service"),
         "Homeport stand-in screen size (the monitor is off)",
-        &exec,
+        &format!("/bin/sh {} {w} {h}", path.display()),
         &["QT_QPA_PLATFORM=wayland"],
         std::time::Duration::from_secs(15),
     )
@@ -145,8 +175,6 @@ impl ScreenSession {
             .await
             .context("KDE's remote desktop service isn't available")?;
         let sc = Screencast::new().await.context("KDE's screen sharing service isn't available")?;
-        let session = rd.create_session(Default::default()).await?;
-
         let token = std::fs::read_to_string(paths.restore_token()).ok();
         let token = token.as_deref().map(str::trim).filter(|t| !t.is_empty());
 
@@ -162,101 +190,116 @@ impl ScreenSession {
             tracing::info!("no monitor is on: asking KDE for a stand-in screen");
         }
 
-        rd.select_devices(
-            &session,
-            SelectDevicesOptions::default()
-                .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
-                .set_persist_mode(PersistMode::ExplicitlyRevoked)
-                .set_restore_token(token),
-        )
-        .await
-        .context("couldn't ask for keyboard and mouse access")?;
+        let session = rd.create_session(Default::default()).await?;
+        // Whatever fails from here on, the session must end: KDE keeps a
+        // stand-in screen for as long as its session lives.
+        let started = async {
 
-        let cursor_apart =
-            cursor_apart && sc.available_cursor_modes().await.is_ok_and(|m| m.contains(CursorMode::METADATA));
-        sc.select_sources(
-            &session,
-            SelectSourcesOptions::default()
-                .set_cursor_mode(if cursor_apart { CursorMode::METADATA } else { CursorMode::EMBEDDED })
-                .set_sources(if stand_in { SourceType::VIRTUAL } else { SourceType::MONITOR })
-                .set_multiple(all && !stand_in),
-        )
-        .await
-        .context("couldn't ask to share the screen")?;
-
-        tracing::info!(
-            restoring = token.is_some(),
-            "asking KDE for screen and input access (a window may appear on the PC)"
-        );
-        let request = async { rd.start(&session, None, Default::default()).await?.response() };
-        let resp = if stand_in {
-            // If KDE forgot the permission, its question opens on the switched-off
-            // monitor, where nobody can answer it: give up instead of waiting.
-            match tokio::time::timeout(std::time::Duration::from_secs(20), request).await {
-                Ok(r) => r.context("screen sharing was not allowed on the PC")?,
-                Err(_) => {
-                    let _ = session.close().await;
-                    anyhow::bail!(
-                        "KDE asked for permission again, on the switched-off monitor. Turn the monitor on, then connect and choose Allow once"
-                    );
-                }
-            }
-        } else {
-            request.await.context("screen sharing was not allowed on the PC")?
-        };
-
-        if let Some(new_token) = resp.restore_token() {
-            write_private(&paths.restore_token(), new_token.as_bytes())?;
-        } else {
-            tracing::warn!("KDE didn't return a restore token; it will ask again next time");
-        }
-
-        let devices = resp.devices();
-        anyhow::ensure!(
-            devices.contains(DeviceType::POINTER) && devices.contains(DeviceType::KEYBOARD),
-            "keyboard and mouse access was not given on the PC"
-        );
-        let mut screens: Vec<Shared> = resp
-            .streams()
-            .iter()
-            .map(|st| {
-                let (w, h) = st.size().unwrap_or((1920, 1080));
-                Shared {
-                    node_id: st.pipe_wire_node_id(),
-                    width: w.max(1) as u32,
-                    height: h.max(1) as u32,
-                    position: st.position().unwrap_or((0, 0)),
-                }
-            })
-            .collect();
-        anyhow::ensure!(!screens.is_empty(), "no screen was shared");
-        screens.sort_by_key(|s| (s.position.0, s.position.1));
-        // Start on the main screen: the one at the desktop's top-left corner, else the first.
-        let first = screens.iter().position(|s| s.position == (0, 0)).unwrap_or(0);
-        if stand_in {
-            // KDE makes it 1920x1080; match the monitor from last time instead.
-            if let Some((w, h)) = remembered_size(paths)
-                && (w, h) != (screens[0].width, screens[0].height)
-            {
-                match resize_stand_in(w, h).await {
-                    Ok(()) => {
-                        tracing::info!("stand-in screen set to {w}x{h}, like the monitor last time");
-                        screens[0].width = w;
-                        screens[0].height = h;
-                    }
-                    Err(e) => tracing::warn!("couldn't make the stand-in screen {w}x{h}: {e:#}"),
-                }
-            }
-        } else {
-            let main = &screens[first];
-            let _ = write_private(&paths.last_screen(), format!("{}x{}", main.width, main.height).as_bytes());
-        }
-        let fd = sc
-            .open_pipe_wire_remote(&session, Default::default())
+            rd.select_devices(
+                &session,
+                SelectDevicesOptions::default()
+                    .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
+                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                    .set_restore_token(token),
+            )
             .await
-            .context("couldn't open the screen video connection")?;
+            .context("couldn't ask for keyboard and mouse access")?;
 
-        Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart, stand_in })
+            let cursor_apart =
+                cursor_apart && sc.available_cursor_modes().await.is_ok_and(|m| m.contains(CursorMode::METADATA));
+            sc.select_sources(
+                &session,
+                SelectSourcesOptions::default()
+                    .set_cursor_mode(if cursor_apart { CursorMode::METADATA } else { CursorMode::EMBEDDED })
+                    .set_sources(if stand_in { SourceType::VIRTUAL } else { SourceType::MONITOR })
+                    .set_multiple(all && !stand_in),
+            )
+            .await
+            .context("couldn't ask to share the screen")?;
+
+            tracing::info!(
+                restoring = token.is_some(),
+                "asking KDE for screen and input access (a window may appear on the PC)"
+            );
+            let request = async { rd.start(&session, None, Default::default()).await?.response() };
+            let resp = if stand_in {
+                // If KDE forgot the permission, its question opens on the switched-off
+                // monitor, where nobody can answer it: give up instead of waiting.
+                match tokio::time::timeout(std::time::Duration::from_secs(20), request).await {
+                    Ok(r) => r.context("screen sharing was not allowed on the PC")?,
+                    Err(_) => {
+                        anyhow::bail!(
+                            "the PC asked for permission again, on the switched-off monitor. Turn the monitor on, then connect and choose Allow once"
+                        );
+                    }
+                }
+            } else {
+                request.await.context("screen sharing was not allowed on the PC")?
+            };
+
+            if let Some(new_token) = resp.restore_token() {
+                write_private(&paths.restore_token(), new_token.as_bytes())?;
+            } else {
+                tracing::warn!("KDE didn't return a restore token; it will ask again next time");
+            }
+
+            let devices = resp.devices();
+            anyhow::ensure!(
+                devices.contains(DeviceType::POINTER) && devices.contains(DeviceType::KEYBOARD),
+                "keyboard and mouse access was not given on the PC"
+            );
+            let mut screens: Vec<Shared> = resp
+                .streams()
+                .iter()
+                .map(|st| {
+                    let (w, h) = st.size().unwrap_or((1920, 1080));
+                    Shared {
+                        node_id: st.pipe_wire_node_id(),
+                        width: w.max(1) as u32,
+                        height: h.max(1) as u32,
+                        position: st.position().unwrap_or((0, 0)),
+                    }
+                })
+                .collect();
+            anyhow::ensure!(!screens.is_empty(), "no screen was shared");
+            screens.sort_by_key(|s| (s.position.0, s.position.1));
+            // Start on the main screen: the one at the desktop's top-left corner, else the first.
+            let first = screens.iter().position(|s| s.position == (0, 0)).unwrap_or(0);
+            if stand_in {
+                // KDE makes it 1920x1080; match the monitor from last time instead.
+                if let Some((w, h)) = remembered_size(paths)
+                    && (w, h) != (screens[0].width, screens[0].height)
+                {
+                    match resize_stand_in(w, h).await {
+                        Ok(()) => {
+                            tracing::info!("stand-in screen set to {w}x{h}, like the monitor last time");
+                            screens[0].width = w;
+                            screens[0].height = h;
+                        }
+                        Err(e) => tracing::warn!("couldn't make the stand-in screen {w}x{h}: {e:#}"),
+                    }
+                }
+            } else {
+                let main = &screens[first];
+                let _ = write_private(&paths.last_screen(), format!("{}x{}", main.width, main.height).as_bytes());
+            }
+            let fd = sc
+                .open_pipe_wire_remote(&session, Default::default())
+                .await
+                .context("couldn't open the screen video connection")?;
+
+            anyhow::Ok((screens, first, fd, cursor_apart))
+        }
+        .await;
+        match started {
+            Ok((screens, first, fd, cursor_apart)) => {
+                Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart, stand_in })
+            }
+            Err(e) => {
+                let _ = session.close().await;
+                Err(e)
+            }
+        }
     }
 
     /// The screen the picture shows.
