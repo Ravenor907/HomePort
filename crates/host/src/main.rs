@@ -33,6 +33,7 @@ Usage:
   homeport autostart on|off Start at login or not (Flatpak)
   homeport service start|restart  Start the background service now (Flatpak)
   homeport update           Install a new version now, if there is one (Flatpak)
+  homeport quit             Stop the background program
   homeport doctor           Check that this PC has everything Homeport needs
   homeport id               Print this PC's public id
   homeport selftest         Compress a test picture for 3 seconds and report speed
@@ -96,7 +97,13 @@ async fn real_main() -> Result<()> {
         },
         Some("service") => match args.get(1).map(String::as_str) {
             Some("start") => autostart::service_now(false).await,
-            Some("restart") => autostart::service_now(true).await,
+            // A running copy restarts itself (systemd can't stop a Flatpak app);
+            // otherwise the service is started.
+            Some("restart") => match homeport_control::call(&homeport_control::Request::Restart) {
+                Ok(homeport_control::Reply::Ok) => Ok(()),
+                Ok(homeport_control::Reply::Error { message }) => anyhow::bail!(message),
+                _ => autostart::service_now(false).await,
+            },
             // Whether this command runs as part of the service (for tests).
             Some("check") => {
                 println!("{}", if autostart::running_as_service().await { "service" } else { "not the service" });
@@ -104,6 +111,11 @@ async fn real_main() -> Result<()> {
             }
             _ => anyhow::bail!("say start or restart: homeport service start|restart"),
         },
+        Some("quit") => {
+            // Nothing to do if it isn't running.
+            let _ = homeport_control::call(&homeport_control::Request::Quit);
+            Ok(())
+        }
         Some("update") => {
             update::install_now().await?;
             println!("Done. Homeport restarts into the new version when no one is connected.");

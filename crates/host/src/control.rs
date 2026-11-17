@@ -97,6 +97,15 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
             }
             Reply::Ok
         }
+        Request::Quit => {
+            let server = server.clone();
+            tokio::spawn(async move {
+                server.disconnect("Homeport on the PC was stopped.").await;
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                std::process::exit(0);
+            });
+            Reply::Ok
+        }
         Request::Restart => {
             anyhow::ensure!(!server.busy(), "Someone is connected; try again when they're done.");
             let server = server.clone();

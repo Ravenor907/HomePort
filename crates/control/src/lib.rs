@@ -68,6 +68,8 @@ pub enum Request {
     /// Restarts the background program (to run a newly installed version);
     /// refused while someone is connected. Added in 0.6.
     Restart,
+    /// Stops the background program (the service is being stopped). Added in 0.6.
+    Quit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

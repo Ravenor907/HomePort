@@ -29,6 +29,9 @@ fn unit_text() -> String {
          \n\
          [Service]\n\
          ExecStart=/usr/bin/flatpak run --command=homeport {id} run\n\
+         # Flatpak moves the app out of this service's processes, so stopping\n\
+         # it (logging out, switching to Game Mode) has to ask it to quit.\n\
+         ExecStop=/usr/bin/flatpak run --command=homeport {id} quit\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          \n\
@@ -112,9 +115,10 @@ pub async fn service_now(restart: bool) -> Result<()> {
 }
 
 /// True when this copy is the service's own (so systemd starts it again after
-/// it exits with an error code). Checked with systemd itself: the process it
-/// started for this copy (SYSTEMD_EXEC_PID, seen from inside the sandbox too)
-/// must belong to Homeport's service, not to some other start-up entry.
+/// it exits with an error code): the process systemd started for this copy
+/// (SYSTEMD_EXEC_PID, seen from inside the sandbox too) is the service's main
+/// process. (Flatpak moves its apps out of the service's process group, so
+/// asking systemd which unit the process belongs to doesn't tell.)
 pub async fn running_as_service() -> bool {
     let Some(pid) = std::env::var("SYSTEMD_EXEC_PID").ok().and_then(|p| p.parse::<u32>().ok()) else { return false };
     let check = async {
@@ -124,29 +128,29 @@ pub async fn running_as_service() -> bool {
                 Some("org.freedesktop.systemd1"),
                 "/org/freedesktop/systemd1",
                 Some("org.freedesktop.systemd1.Manager"),
-                "GetUnitByPID",
-                &(pid,),
+                "LoadUnit",
+                &(unit_name(),),
             )
             .await?
             .body()
             .deserialize()?;
-        let id: zbus::OwnedVariant = bus
+        let main: zbus::OwnedVariant = bus
             .call_method(
                 Some("org.freedesktop.systemd1"),
                 path.as_str(),
                 Some("org.freedesktop.DBus.Properties"),
                 "Get",
-                &("org.freedesktop.systemd1.Unit", "Id"),
+                &("org.freedesktop.systemd1.Service", "MainPID"),
             )
             .await?
             .body()
             .deserialize()?;
-        anyhow::Ok(String::try_from(id).unwrap_or_default())
+        anyhow::Ok(u32::try_from(main).unwrap_or(0))
     };
     match check.await {
-        Ok(id) => id == unit_name(),
+        Ok(main) => main == pid,
         Err(e) => {
-            tracing::debug!("couldn't ask systemd which service this is: {e:#}");
+            tracing::debug!("couldn't ask systemd about the service: {e:#}");
             false
         }
     }
@@ -165,7 +169,9 @@ pub async fn first_run() {
     }
     let choice = std::fs::read_to_string(homeport_control::autostart_file()).ok();
     let want = choice.as_deref().map(str::trim) != Some("off");
-    if want && !is_on() {
+    // Also when the service file is from an earlier version.
+    let current = std::fs::read_to_string(unit_dir().join(unit_name())).ok().as_deref() == Some(unit_text().as_str());
+    if want && (!is_on() || !current) {
         match set(true).await {
             Ok(()) => tracing::info!("Homeport will start in Desktop Mode and Game Mode"),
             Err(e) => tracing::warn!("{e:#}"),
