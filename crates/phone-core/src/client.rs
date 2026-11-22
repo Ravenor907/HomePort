@@ -424,7 +424,10 @@ impl Client {
                             Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"not paired" => {
                                 "This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".into()
                             }
-                            _ => format!("Connection lost: {e}"),
+                            _ => {
+                                tracing::info!("connection lost: {e:#}");
+                                "The connection to the PC was lost. It may be asleep, off, or out of reach.".into()
+                            }
                         };
                     }
                 }

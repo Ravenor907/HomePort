@@ -52,6 +52,8 @@ pos() {
 tapon() { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
 # Taps $1 until $2 shows (a tap can be lost while a screen is still starting).
 go() { local i; for i in 1 2 3 4 5 6; do tapon "$1"; for _ in 1 2 3 4; do [ -n "$(pos "$2")" ] && return 0; sleep 0.5; done; done; finish "FAIL: '$1' didn't lead to '$2'"; }
+# Presses $1 and holds it for 3.3 s (hold-to-confirm buttons).
+hold() { local p; mine; p=$(pos "$1"); [ -n "$p" ] || finish "FAIL: couldn't find '$1' on the screen"; sh_ input swipe $p $p 3300; }
 need() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do tapon "$@" && return 0; sleep 0.5; done; finish "FAIL: couldn't find '$1' on the screen"; }
 waitfor() { for _ in $(seq 1 "$2"); do [ -n "$(pos "$1")" ] && return 0; mine; sleep 1; done; return 1; }
 mark() { wc -l < "$T/host.log"; }
@@ -67,7 +69,7 @@ screen_wh() { sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | c
 # Taps a spot on the PC picture and counts the clicks the test PC got.
 clicks() { local n; n=$(mark); mine; for _ in $(seq 1 "$3"); do sh_ input tap "$1" "$2"; done; sleep 1.5
   since "$n" | grep -c 'Button { code: 272, pressed: true }'; }
-panel_open() { upright && return 0; [ -n "$(pos "End Session")" ] && return 0; need "Controls"; sleep 0.6; }
+panel_open() { upright && return 0; [ -n "$(pos "End Session (hold)")" ] && return 0; need "Controls"; sleep 0.6; }
 
 # ---- prepared off the phone (built from this exact commit) ----
 export CARGO_TARGET_DIR=$HOME/.cache/homeport/target-s25
@@ -127,7 +129,7 @@ n=$(clicks $px $py 2); [ "$n" -ge 2 ] && res "Tap after switching modes 6 times:
 
 if ! upright; then
   note "Break test 4 of 8: opening and closing the panel 6 times"
-  ok=0; for _ in 1 2 3 4 5 6; do tapon "Controls" && sleep 0.5 && [ -n "$(pos "End Session")" ] && tapon "Close" && sleep 0.5 && ok=$((ok+1)); done
+  ok=0; for _ in 1 2 3 4 5 6; do tapon "Controls" && sleep 0.5 && [ -n "$(pos "End Session (hold)")" ] && tapon "Close" && sleep 0.5 && ok=$((ok+1)); done
   [ $ok = 6 ] && res "Panel open/close x6: ok" || res "Panel open/close x6: FAIL ($ok of 6)"
 else res "Panel open/close: not run (phone upright; the panel is always shown)"; fi
 
@@ -150,11 +152,11 @@ since "$m" | grep -q ' connected\.' && res "Try again reconnects: ok (${i} s)" |
 sleep 2; n=$(clicks $px $py 2); [ "$n" -ge 2 ] && res "Taps after reconnecting: ok" || res "Taps after reconnecting: FAIL ($n of 2)"
 
 note "Break test 7 of 8: End Session and reconnect"
-panel_open; need "End Session"; sleep 1.5
+panel_open; hold "End Session (hold)"; sleep 1.5
 m=$(mark); need "Break Test PC"
 for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; mine; sleep 1; done
 since "$m" | grep -q ' connected\.' && res "End Session, then reconnect from the list: ok" || res "End Session, then reconnect: FAIL"
-sleep 2; panel_open; need "End Session"; sleep 1.5
+sleep 2; panel_open; hold "End Session (hold)"; sleep 1.5
 
 note "Break test 8 of 8: hold the icon to wake (test PC switched off)"
 stop_host
@@ -173,7 +175,7 @@ if [ -n "$ic" ]; then
   m=$(mark); start_host
   for i in $(seq 1 30); do since "$m" | grep -q ' connected\.' && break; mine; sleep 1; done
   since "$m" | grep -q ' connected\.' && res "When the PC came back the app connected by itself: ok (${i} s)" || res "After waking, the app connected by itself: FAIL"
-  sleep 2; panel_open; tapon "End Session"; sleep 2
+  sleep 2; panel_open; hold "End Session (hold)"; sleep 2
   ok=""; for i in $(seq 1 25); do [ -n "$(pos "Online")" ] && { ok=1; break; }; mine; sleep 1; done
   [ -n "$ok" ] && res "Card shows Online: ok" || res "Card shows Online: FAIL"
 else res "Hold to wake: FAIL (no wake icon on the card)"; fi

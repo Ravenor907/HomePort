@@ -1,5 +1,17 @@
 package app.homeport
 
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -76,6 +88,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** The remote-control screen: the PC's picture, touch controls and a floating toolbar. */
+private const val END_HOLD_MS = 3000
+
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private enum class Phase { Connecting, Live, Ended }
 
@@ -961,16 +975,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = { DevLog.i("panel", "End Session"); finish() },
-                    modifier = Modifier.height(32.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White),
-                ) {
-                    Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("End Session", fontSize = 12.sp)
-                }
+                HoldToEnd()
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
                 if (!always) IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
@@ -1043,6 +1048,51 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); resetZoom() }
                     OptionButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
                     OptionButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
+                }
+            }
+        }
+    }
+
+    /** A small round End Session button: hold it for 3 s (a ring fills) so it can't end the session by accident. */
+    @Composable
+    private fun HoldToEnd() {
+        val progress = remember { Animatable(0f) }
+        val scope = rememberCoroutineScope()
+        val haptic = LocalHapticFeedback.current
+        Box(
+            Modifier.size(40.dp)
+                .semantics {
+                    contentDescription = "End Session (hold)"
+                    customActions = listOf(CustomAccessibilityAction("End Session") { DevLog.i("panel", "End Session (accessibility)"); finish(); true })
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false).consume()
+                        val t0 = System.currentTimeMillis()
+                        scope.launch { progress.snapTo(0f); progress.animateTo(1f, tween(END_HOLD_MS, easing = LinearEasing)) }
+                        val up = withTimeoutOrNull(END_HOLD_MS.toLong()) { waitForUpOrCancellation() }
+                        if (up == null && System.currentTimeMillis() - t0 >= END_HOLD_MS - 50) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            DevLog.i("panel", "End Session (held)")
+                            finish()
+                        } else {
+                            scope.launch { progress.animateTo(0f, tween(150)) }
+                            if (System.currentTimeMillis() - t0 < 600) toast("Hold to end the session")
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFB71C1C)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.PowerSettingsNew, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+            Canvas(Modifier.size(40.dp)) {
+                val p = progress.value
+                if (p > 0f) {
+                    val w = 3.dp.toPx()
+                    drawArc(Color.White, -90f, 360f * p, false, topLeft = androidx.compose.ui.geometry.Offset(w / 2, w / 2),
+                        size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round))
                 }
             }
         }
@@ -1183,8 +1233,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Spacer(Modifier.height(8.dp))
                     Text(message, color = Color(0xFFCCCCCC), textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 520.dp))
                     Spacer(Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { DevLog.i("session", "reconnect attempt (Try again)"); connect() }) { Text("Try again") }
+                    Column(Modifier.widthIn(max = 320.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { DevLog.i("session", "reconnect attempt (Try again)"); connect() }, Modifier.fillMaxWidth()) { Text("Try again") }
                         // The PC may be asleep: wake it (MainActivity runs the steps, then connects).
                         val id = intent.getStringExtra("id")
                         if (id != null && store.pcs().any { it.id == id && it.macs.isNotEmpty() }) {
@@ -1195,13 +1245,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                                 )
                                 finish()
-                            }) {
+                            }, Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.PowerSettingsNew, null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Wake PC")
                             }
                         }
-                        OutlinedButton(onClick = { finish() }) { Text("Back", color = Color.White) }
+                        OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text("Back", color = Color.White) }
                     }
                 }
                 showQuality -> QualityPicker()
