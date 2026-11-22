@@ -8,13 +8,20 @@
 set -u
 cd "$(dirname "$0")/.."
 A=$HOME/Android/platform-tools/adb
-S=$($A devices -l | awk '/SM_S938U/ && /adb-tls-connect/ {print $1; exit}')
-H=$HOME/.local/bin/s25-hands-off
+# TARGET=s8 runs the same test on Claude's own test phone (no consent needed, no hands-off notice).
+TARGET=${TARGET:-s25}
+if [ "$TARGET" = s8 ]; then S=988e97324833353158; H=true; else
+S=$($A devices -l | awk '/SM_S938U/ && /adb-tls-connect/ {print $1; exit}'); H=$HOME/.local/bin/s25-hands-off; fi
 PKG=app.homeport.dev
-W=$HOME/.cache/homeport/s25-break
+W=$HOME/.cache/homeport/break-$TARGET
 T=$W/testpc
 OUT=$W/results.txt
 [ -n "$S" ] || { echo "The S25 isn't connected over Wi-Fi debugging"; exit 1; }
+if [ "$TARGET" = s8 ]; then
+  PATH=$HOME/.local/bin:$PATH s8 who | grep -q '^free' || { echo "The S8 is in use by another session"; exit 3; }
+  claude-station activity list 2>/dev/null | grep -qi 'device:s8' && { echo "Another session announced it is using the S8"; exit 3; }
+  PATH=$HOME/.local/bin:$PATH s8 claim "HomePort break test" >/dev/null
+fi
 mkdir -p "$W"; : > "$OUT"
 sh_() { $A -s "$S" shell "$@"; }
 note() { S25_KEEP_SOUND=1 $H note "$1" >/dev/null 2>&1; echo "$(date +%T) $1"; }
@@ -22,17 +29,19 @@ res() { echo "$1" | tee -a "$OUT"; }
 focus() { sh_ dumpsys window | grep -m1 mCurrentFocus; }
 host_pid=""; listen_pid=""; guard=""
 finish() {
-  sh_ am start -n com.anthropic.claude/.mainactivity.MainActivity >/dev/null 2>&1
-  S25_KEEP_SOUND=1 $H off >/dev/null 2>&1
+  if [ "$TARGET" = s25 ]; then sh_ am start -n com.anthropic.claude/.mainactivity.MainActivity >/dev/null 2>&1; S25_KEEP_SOUND=1 $H off >/dev/null 2>&1
+  else sh_ input keyevent KEYCODE_HOME >/dev/null 2>&1; PATH=$HOME/.local/bin:$PATH s8 release >/dev/null 2>&1; fi
   [ -n "$guard" ] && kill "$guard" 2>/dev/null
   sh_ pm uninstall $PKG >/dev/null 2>&1
   [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null
   [ -n "$listen_pid" ] && kill "$listen_pid" 2>/dev/null
   sh_ rm -f /sdcard/hp.xml >/dev/null 2>&1
   echo "$(date +%T) END: $1"; echo "== Results"; cat "$OUT"
+  if [ "$1" = "break test done" ] && ! grep -q FAIL "$OUT" && [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+    mkdir -p "$HOME/.cache/homeport/checked"; echo "$(date -Is) break test passed on $TARGET" > "$HOME/.cache/homeport/checked/$(git rev-parse HEAD)"; echo "Recorded a pass for $(git rev-parse --short HEAD)"; fi
   exit 0
 }
-mine() { $H released 2>/dev/null | grep -qi yes && finish "stopped: you took the phone back"; focus | grep -q "$PKG" || finish "stopped: another app was in front"; }
+mine() { [ "$TARGET" = s25 ] && $H released 2>/dev/null | grep -qi yes && finish "stopped: you took the phone back"; focus | grep -q "$PKG" || finish "stopped: another app was in front"; }
 pos() {
   local attr='(text|content-desc)="'"$1"'"'; [ "${2:-}" = -c ] && attr='class="'"$1"'"'
   sh_ "uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; grep -oE '<node [^>]*>' /sdcard/hp.xml" | grep -E "$attr" | head -1 |
@@ -84,13 +93,14 @@ $A -s "$S" install -r android/app/build/outputs/apk/debug/app-debug.apk >/dev/nu
 S25_KEEP_SOUND=1 $H on "Claude" "HomePort break test (test copy)" 6 >/dev/null 2>&1
 note "Break test 1 of 8: opening the test copy and pairing"
 sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
-S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!
+[ "$TARGET" = s25 ] && { S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!; }
+[ "$TARGET" = s8 ] && sh_ input keyevent KEYCODE_WAKEUP
 sleep 1; mine
 need "Add your PC"; sleep 0.8
 need "Type the code instead"; sleep 0.8
 need android.widget.EditText -c; sleep 0.5
 mine; sh_ input text "$code"; sleep 0.5
-mine; sh_ input swipe 720 1000 720 300 300; sleep 0.6
+read SW SH <<<"$(screen_wh)"; mine; sh_ input swipe $((SW/2)) $((SH/3)) $((SW/2)) $((SH/10)) 300; sleep 0.6
 need "Pair"
 waitfor "Connect now" 25 || finish "FAIL: pairing didn't finish"
 need "Connect now"
@@ -142,15 +152,26 @@ for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; mine; sle
 since "$m" | grep -q ' connected\.' && res "End Session, then reconnect from the list: ok" || res "End Session, then reconnect: FAIL"
 sleep 2; panel_open; need "End Session"; sleep 1.5
 
-note "Break test 8 of 8: Wake PC (test PC switched off)"
-stop_host; sleep 1; : > "$W/wake.log"
-if tapon "Wake PC"; then
-  for i in $(seq 1 10); do grep -q "ffffffffffff$mac" "$W/wake.log" && break; mine; sleep 1; done
-  w=$(grep -c "ffffffffffff$mac" "$W/wake.log")
-  [ "$w" -gt 0 ] && res "Wake PC sent wake signals for this PC's network card: ok ($w packets)" || res "Wake PC: FAIL (no wake signal for $mac reached the PC)"
-  start_host
-  for i in $(seq 1 30); do [ -z "$(pos "Wake PC")" ] && [ -n "$(pos "Test PC (break test)")$(pos "End Session")" ] && break; mine; sleep 1; done
-  sleep 2; res "After waking, the app noticed the PC is back: $( [ -z "$(pos "Waiting for Test PC (break test) to come online…")" ] && echo ok || echo FAIL)"
-else res "Wake PC: FAIL (no Wake PC button on the PC's card)"; fi
+note "Break test 8 of 8: hold the icon to wake (test PC switched off)"
+stop_host
+ok=""; for i in $(seq 1 30); do [ -n "$(pos "Hold the icon to wake")" ] && { ok=1; break; }; mine; sleep 1; done
+[ -n "$ok" ] && res "Card shows the PC as asleep within ${i} s: ok" || res "Card shows the PC as asleep: FAIL"
+sh_ screencap -p /sdcard/hp.png && $A -s "$S" pull /sdcard/hp.png "$W/card-asleep.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png
+ic=$(pos "Wake PC (hold)")
+if [ -n "$ic" ]; then
+  : > "$W/wake.log"; mine; sh_ input swipe $ic $ic 1000; sleep 2
+  [ "$(grep -c "ffffffffffff$mac" "$W/wake.log")" = 0 ] && res "A 1 s hold sends nothing: ok" || res "A 1 s hold sends nothing: FAIL (it woke the PC)"
+  : > "$W/wake.log"; mine; t0=$(date +%s.%N); sh_ input swipe $ic $ic 3300
+  for i in $(seq 1 20); do grep -q "ffffffffffff$mac" "$W/wake.log" && break; sleep 0.25; done
+  t1=$(date +%s.%N); w=$(grep -c "ffffffffffff$mac" "$W/wake.log")
+  [ "$w" -gt 0 ] && res "A 3 s hold sends the wake signal: ok ($w packets, first $(awk "BEGIN{printf \"%.1f\", $t1-$t0-3.3}") s after the hold)" || res "A 3 s hold: FAIL (no wake signal for $mac)"
+  sleep 4; w2=$(grep -c "ffffffffffff$mac" "$W/wake.log"); [ "$w2" -gt "$w" ] && res "Resent while waiting: ok ($w2 packets after 4 s)" || res "Resent while waiting: FAIL"
+  m=$(mark); start_host
+  for i in $(seq 1 30); do since "$m" | grep -q ' connected\.' && break; mine; sleep 1; done
+  since "$m" | grep -q ' connected\.' && res "When the PC came back the app connected by itself: ok (${i} s)" || res "After waking, the app connected by itself: FAIL"
+  sleep 2; panel_open; tapon "End Session"; sleep 2
+  ok=""; for i in $(seq 1 25); do [ -n "$(pos "Online")" ] && { ok=1; break; }; mine; sleep 1; done
+  [ -n "$ok" ] && res "Card shows Online: ok" || res "Card shows Online: FAIL"
+else res "Hold to wake: FAIL (no wake icon on the card)"; fi
 
 finish "break test done"
