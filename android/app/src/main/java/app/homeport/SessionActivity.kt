@@ -144,6 +144,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DevLog.init(this)
         store = Store(this)
         handleYFraction = store.handleYFraction
         pcName = intent.getStringExtra("name") ?: "your PC"
@@ -226,6 +227,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         shortcuts = emptyList()
         screens = emptyList()
         phase = Phase.Connecting
+        DevLog.i("session", "phase=Connecting attempt=$my pc=$pcName")
         message = "Connecting to $pcName…"
         updateLayers()
         val dm = resources.displayMetrics
@@ -238,11 +240,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
                 )
             } catch (e: Exception) {
+                DevLog.w("session", "connect failed: ${e.message}")
                 runOnUiThread { if (attempt == my) end(e.message ?: "Couldn't reach the PC.") }
                 return@thread
             }
             if (attempt != my) { Core.disconnect(s); return@thread }
             session = s
+            DevLog.i("session", "connected (core session open)")
             while (attempt == my) {
                 val bytes = Core.nextEvent(s, 50)
                 if (bytes == null) {
@@ -252,9 +256,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 when (val ev = Event.parse(bytes)) {
                     is Event.Frame -> synchronized(decLock) { decoder?.decode(ev.data, ev.offset, ev.ptsUs, ev.keyframe) }
                     is Event.VideoFormat -> runOnUiThread { applyFormat(ev) }
-                    is Event.Connected -> runOnUiThread { pcName = ev.hostName; message = "Waiting for the picture…" }
+                    is Event.Connected -> runOnUiThread { DevLog.i("session", "host says hello: ${ev.hostName}"); pcName = ev.hostName; message = "Waiting for the picture…" }
                     is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
-                    is Event.Notice -> runOnUiThread { message = ev.text }
+                    is Event.Notice -> runOnUiThread { DevLog.i("session", "notice: ${ev.text}"); message = ev.text }
                     is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
                     is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
                     is Event.TransferDone -> runOnUiThread { transferDone(ev) }
@@ -298,6 +302,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     private fun end(reason: String) {
+        DevLog.i("session", "phase=Ended reason=$reason")
         val s = session
         session = 0
         stopAudio()
@@ -317,8 +322,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             val d = decoder ?: return
             d.configure(f.hevc, f.width, f.height, f.fps)
         }
+        DevLog.i("session", "video format ${f.width}x${f.height} fps=${f.fps} hevc=${f.hevc}")
         if (phase != Phase.Live) {
             phase = Phase.Live
+            DevLog.i("session", "phase=Live")
             updateLayers()
             clipboardToPc()
         }
@@ -407,6 +414,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     override fun onDestroy() {
         attempt++
+        DevLog.i("session", "disconnect (screen closed)")
         val s = session
         session = 0
         stopAudio()
@@ -562,6 +570,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     override fun button(code: Int, pressed: Boolean) {
+        if (pressed) DevLog.i("touch", "click button=$code mode=${if (touchMode) "touch" else "trackpad"}")
         if (session != 0L) Core.button(session, code, pressed)
     }
 
@@ -695,6 +704,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                                             val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(1f)
                                             handleYFraction = (handleYPx / maxY).coerceIn(0f, 1f)
                                             store.handleYFraction = handleYFraction
+                                            DevLog.i("panel", "handle drag end y=${"%.2f".format(handleYFraction)}")
                                         }
                                         break
                                     }
@@ -757,6 +767,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PanelButton(Icons.Default.Keyboard, "Keyboard", keysVisible, Modifier.weight(1f)) {
                             keysVisible = !keysVisible
+                            DevLog.i("panel", "Keyboard visible=$keysVisible")
                             if (keysVisible) panelOpen = false
                             if (keysVisible) keyInput.show() else keyInput.hide()
                             updateLayers()
@@ -768,6 +779,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                             Modifier.weight(1f),
                         ) {
                             touchMode = !touchMode
+                            DevLog.i("panel", "mode switch touch=$touchMode")
                             gestures.touchMode = touchMode
                             following = false
                             placePointer()
@@ -775,13 +787,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PanelButton(Icons.Default.ContentCopy, "Copy", false, Modifier.weight(1f), tint = GoodGreen) { panelOpen = false; copyClipboard() }
-                        PanelButton(Icons.Default.ContentPaste, "Paste", false, Modifier.weight(1f), tint = GoodGreen) { panelOpen = false; pasteClipboard() }
+                        PanelButton(Icons.Default.ContentCopy, "Copy", false, Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
+                        PanelButton(Icons.Default.ContentPaste, "Paste", false, Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
                     }
                 }
                 // Secondary row
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallPanelButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { panelOpen = false; sendFiles() }
+                    SmallPanelButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
                     Box(Modifier.weight(1f)) {
                         SmallPanelButton(Icons.Default.Bolt, "Shortcuts", Modifier.fillMaxWidth(), enabled = shortcuts.isNotEmpty()) { shortcutMenu = true }
                         DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
@@ -791,6 +803,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                                     leadingIcon = { Icon(shortcutIcon(n), null) },
                                     onClick = {
                                         shortcutMenu = false
+                                        DevLog.i("panel", "Shortcut $n")
                                         if (session != 0L) Core.shortcut(session, n)
                                     },
                                 )
@@ -814,7 +827,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                                     onClick = {
                                         screenMenu = false
                                         if (session != 0L && i != currentScreen) {
-                                            currentScreen = i; resetZoom(); Core.chooseScreen(session, i)
+                                            DevLog.i("panel", "Screen $i"); currentScreen = i; resetZoom(); Core.chooseScreen(session, i)
                                         }
                                     },
                                 )
@@ -823,13 +836,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallPanelButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { resetZoom() }
-                    SmallPanelButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { panelOpen = false; showQuality = true; updateLayers() }
-                    SmallPanelButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { panelOpen = false; showHelp = true; updateLayers() }
+                    SmallPanelButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); resetZoom() }
+                    SmallPanelButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
+                    SmallPanelButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
                 }
             }
             Button(
-                onClick = { finish() },
+                onClick = { DevLog.i("panel", "End Session"); finish() },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White),
             ) {
@@ -988,7 +1001,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Text(message, color = Color(0xFFCCCCCC), textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 520.dp))
                     Spacer(Modifier.height(24.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { connect() }) { Text("Try again") }
+                        Button(onClick = { DevLog.i("session", "reconnect attempt (Try again)"); connect() }) { Text("Try again") }
                         // The PC may be asleep: wake it (MainActivity runs the steps, then connects).
                         val id = intent.getStringExtra("id")
                         if (id != null && store.pcs().any { it.id == id && it.macs.isNotEmpty() }) {
@@ -1039,6 +1052,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
                                 store.kbps = kbps; store.fps = fps
+                                DevLog.i("panel", "Quality choice $label kbps=$kbps fps=$fps")
                                 if (session != 0L) Core.setQuality(session, kbps, fps)
                                 showQuality = false; updateLayers()
                             }.padding(vertical = 10.dp, horizontal = 8.dp),

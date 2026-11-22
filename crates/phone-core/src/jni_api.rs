@@ -29,6 +29,26 @@ unsafe fn session<'a>(s: jlong) -> Option<&'a Session> {
     unsafe { (s as *const Session).as_ref() }
 }
 
+/// Starts the developer log (`<dir>/core.log`). Does nothing the second time.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_initLog<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, dir: JString<'l>) {
+    use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let dir = string(&mut env, &dir);
+    ONCE.call_once(|| {
+        let Ok(log) = homeport_proto::devlog::DevLog::open(std::path::Path::new(&dir).join("core.log"), 2 << 20) else {
+            return;
+        };
+        let log: &'static homeport_proto::devlog::DevLog = Box::leak(Box::new(log));
+        let layer = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(move || log.entry())
+            .with_filter(EnvFilter::new("info,homeport=debug,homeport_phone_core=debug,homeport_proto=debug,iroh=warn"));
+        let _ = tracing_subscriber::registry().with(layer).try_init();
+        tracing::info!("core log started");
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_generateKey<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jbyteArray {
     match env.byte_array_from_slice(&crate::generate_key()) {

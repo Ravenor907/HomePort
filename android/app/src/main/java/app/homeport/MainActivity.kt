@@ -99,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        DevLog.init(this)
         store = Store(this)
         unlocked = !store.appLock
         // A pairing code can also arrive in the launch intent (tests, sharing).
@@ -152,16 +153,19 @@ class MainActivity : AppCompatActivity() {
         checking = true
         if (manual) checkMessage = "Checking…"
         store.lastUpdateCheck = System.currentTimeMillis()
+        DevLog.i("update", "check start manual=$manual")
         thread(name = "homeport-update-check") {
             val r = runCatching { Updates.latest(BuildConfig.UPDATE_URL, "phone") }
             runOnUiThread {
                 checking = false
                 r.onSuccess { rel ->
                     val newer = Updates.isNewer(rel.version, BuildConfig.VERSION_NAME)
+                    DevLog.i("update", "check result latest=${rel.version} current=${BuildConfig.VERSION_NAME} newer=$newer")
                     if (newer && (upd is Upd.None || upd is Upd.Ready || upd is Upd.Failed)) upd = Upd.Ready(rel)
                     if (manual) checkMessage = if (newer) "Homeport ${rel.version} is ready: see the Home screen."
                         else "Homeport is up to date (${BuildConfig.VERSION_NAME})."
                 }.onFailure { e ->
+                    DevLog.w("update", "check failed: ${e.message}")
                     if (manual) checkMessage = "Couldn't check: ${e.message ?: "no connection"}."
                 }
             }
@@ -581,6 +585,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val parts = Core.pair(Core.client(store), c.filterNot { it.isWhitespace() }, deviceName()).split("\n")
                         val (id, name) = parts
+                        DevLog.i("pair", "success pc=$name kind=${parts.getOrNull(2)}")
                         // Either kind of code works on either screen.
                         if (parts.getOrNull(2) == "helper") {
                             store.saveHelper(Helper(id, name))
@@ -591,6 +596,7 @@ class MainActivity : AppCompatActivity() {
                             PairState.Done(name, pc)
                         }
                     } catch (e: Exception) {
+                        DevLog.w("pair", "failed: ${e.message}")
                         PairState.Failed(e.message ?: "Something went wrong.")
                     }
                 }
@@ -793,6 +799,13 @@ class MainActivity : AppCompatActivity() {
                     leadingContent = { Icon(Icons.Default.SystemUpdate, null) },
                     modifier = Modifier.clickable(enabled = !checking) { checkUpdates(manual = true) },
                 )
+                SectionTitle("Developer log")
+                ListItem(
+                    headlineContent = { Text("Developer log") },
+                    supportingContent = { Text("Detailed notes that help find problems. Stays on this phone.") },
+                    leadingContent = { Icon(Icons.Default.Info, null) },
+                    trailingContent = { TextButton(onClick = { shareDevLog() }) { Text("Share") } },
+                )
                 SectionTitle("About")
                 ListItem(
                     headlineContent = { Text("Homeport ${packageManager.getPackageInfo(packageName, 0).versionName}") },
@@ -801,6 +814,23 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+    }
+
+    /** Shares the developer log files as one plain-text message (the newest part, so it fits). */
+    private fun shareDevLog() {
+        val sb = StringBuilder()
+        for (f in DevLog.files()) {
+            val t = runCatching { f.readText() }.getOrDefault("")
+            sb.append("===== ").append(f.name).append(" =====\n").append(t.takeLast(200_000)).append('\n')
+        }
+        if (sb.isEmpty()) sb.append("The developer log is empty.")
+        DevLog.i("devlog", "share requested")
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "Homeport developer log")
+            putExtra(android.content.Intent.EXTRA_TEXT, sb.toString())
+        }
+        startActivity(android.content.Intent.createChooser(send, "Share developer log"))
     }
 
     // ------------------------------------------------------------ waking --

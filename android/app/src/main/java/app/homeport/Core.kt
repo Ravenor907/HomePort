@@ -6,6 +6,8 @@ object Core {
         System.loadLibrary("homeport_phone_core")
     }
 
+    /** Starts the Rust core's developer log in `dir` (core.log). Safe to call twice. */
+    @JvmStatic external fun initLog(dir: String)
     @JvmStatic external fun generateKey(): ByteArray
     @JvmStatic external fun create(secret: ByteArray): Long
     @JvmStatic external fun destroy(handle: Long)
