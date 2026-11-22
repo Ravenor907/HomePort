@@ -1,5 +1,6 @@
 package app.homeport
 
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
@@ -652,11 +653,14 @@ class MainActivity : AppCompatActivity() {
         val canWake = pc.macs.isNotEmpty() // Known once the phone has connected to this PC (since 0.5).
         val asleep = state == PcState.Offline && !isWaking
         ElevatedCard(onClick = onClick, Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 PcIcon(canWake, onWake)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(pc.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        pc.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.size(8.dp).clip(CircleShape).background(
@@ -669,17 +673,21 @@ class MainActivity : AppCompatActivity() {
                                 isWaking -> "Waking\u2026"
                                 state == PcState.Online -> "Online"
                                 state == PcState.Checking -> "Checking\u2026"
-                                pc.lastOnline > 0 -> "Asleep or off \u00b7 last online " + agoText(pc.lastOnline)
                                 else -> "Asleep or off"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     }
-                    if (asleep && canWake) {
-                        Text(
-                            "Hold the icon to wake",
-                            style = MaterialTheme.typography.bodySmall,
+                    // Second line only when the PC isn't answering: when it was last seen, and how to wake it.
+                    if (asleep) {
+                        val hint = listOfNotNull(
+                            if (pc.lastOnline > 0) "Last online " + agoText(pc.lastOnline) else null,
+                            if (canWake) "hold the icon to wake" else null,
+                        ).joinToString(" \u00b7 ").replaceFirstChar { it.uppercase() }
+                        if (hint.isNotEmpty()) Text(
+                            hint, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

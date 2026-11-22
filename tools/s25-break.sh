@@ -162,7 +162,7 @@ sleep 2; panel_open; hold "End Session (hold)"; sleep 1.5
 
 note "Break test 8 of 8: hold the icon to wake (test PC switched off)"
 stop_host
-ok=""; for i in $(seq 1 30); do [ -n "$(pos "Hold the icon to wake")" ] && { ok=1; break; }; mine; sleep 1; done
+ok=""; for i in $(seq 1 30); do [ -n "$(pos "Asleep or off")" ] && { ok=1; break; }; mine; sleep 1; done
 [ -n "$ok" ] && res "Card shows the PC as asleep within ${i} s: ok" || res "Card shows the PC as asleep: FAIL"
 sh_ screencap -p /sdcard/hp.png && $A -s "$S" pull /sdcard/hp.png "$W/card-asleep.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png
 ic=$(pos "Wake PC (hold)")
