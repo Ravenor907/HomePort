@@ -42,7 +42,7 @@ finish() {
     mkdir -p "$HOME/.cache/homeport/checked"; echo "$(date -Is) break test passed on $TARGET" > "$HOME/.cache/homeport/checked/$(git rev-parse HEAD)"; echo "Recorded a pass for $(git rev-parse --short HEAD)"; fi
   exit 0
 }
-mine() { [ "$TARGET" = s25 ] && $H released 2>/dev/null | grep -qi yes && finish "stopped: you took the phone back"; focus | grep -q "$PKG" || finish "stopped: another app was in front"; }
+mine() { [ "$TARGET" = s25 ] && $H released 2>/dev/null | grep -qi yes && finish "stopped: you took the phone back"; focus | grep -q "$PKG" && return 0; sleep 0.7; focus | grep -q "$PKG" || finish "stopped: another app was in front ($(focus | grep -oE '[a-z][a-z0-9.]+/' | head -1))"; }
 pos() {
   local t; t=$(printf '%s' "$1" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
   local attr='(text|content-desc)="'"$t"'"'; [ "${2:-}" = -c ] && attr='class="'"$t"'"'
