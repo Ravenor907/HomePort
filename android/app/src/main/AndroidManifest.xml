@@ -30,7 +30,7 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize"
             android:windowSoftInputMode="adjustNothing"
-            android:screenOrientation="sensor"
+            android:screenOrientation="user"
             android:theme="@style/Theme.Homeport.Fullscreen" />
 
         <!-- Homeport in the Share menu: send files to a paired PC. -->
@@ -53,7 +53,7 @@
 
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
-            android:screenOrientation="sensor"
+            android:screenOrientation="user"
             tools:replace="screenOrientation"
             xmlns:tools="http://schemas.android.com/tools" />
 
