@@ -144,6 +144,7 @@ tapon "Hide"; sleep 1
 note "Break test 6 of 8: the PC disappears and comes back"
 stop_host
 ok=""; for i in $(seq 1 40); do [ -n "$(pos "Try again")" ] && { ok=1; break; }; [ $((i % 3)) = 0 ] && note "Waiting for the app to notice the PC is gone ($i s)"; mine; sleep 1; done
+sh_ screencap -p /sdcard/hp.png && $A -s "$S" pull /sdcard/hp.png "$W/disconnected.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png
 [ -n "$ok" ] && res "PC gone: the app says so within ${i} s: ok" || res "PC gone: FAIL (no 'Try again' after 40 s)"
 start_host; m=$(mark)
 tapon "Try again"
