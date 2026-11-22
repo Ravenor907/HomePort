@@ -94,10 +94,11 @@ $A -s "$S" install -r android/app/build/outputs/apk/debug/app-debug.apk >/dev/nu
 # ---- on the phone, in one go ----
 S25_KEEP_SOUND=1 $H on "Claude" "HomePort break test (test copy)" 6 >/dev/null 2>&1
 note "Break test 1 of 8: opening the test copy and pairing"
+[ "$TARGET" = s8 ] && { sh_ input keyevent KEYCODE_WAKEUP; sh_ wm dismiss-keyguard >/dev/null 2>&1; sleep 0.5; }
 sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
+for _ in 1 2 3 4 5 6 7 8 9 10; do focus | grep -q "$PKG" && break; sleep 0.5; done
 [ "$TARGET" = s25 ] && { S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!; }
-[ "$TARGET" = s8 ] && sh_ input keyevent KEYCODE_WAKEUP
-sleep 1; mine
+mine
 need "Add your PC"; sleep 0.8
 need "Type the code instead"; sleep 0.8
 need android.widget.EditText -c; sleep 0.5
