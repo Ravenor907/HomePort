@@ -492,7 +492,8 @@ class MainActivity : AppCompatActivity() {
             },
             floatingActionButton = {
                 if (pcs.isNotEmpty()) {
-                    ExtendedFloatingActionButton(onClick = onAdd, icon = { Icon(Icons.Default.Add, null) }, text = { Text("Add PC") })
+                    // The button's text isn't read out by screen readers (Material hides it), so the icon carries the name.
+                    ExtendedFloatingActionButton(onClick = onAdd, icon = { Icon(Icons.Default.Add, "Add PC") }, text = { Text("Add PC") })
                 }
             },
         ) { pad ->

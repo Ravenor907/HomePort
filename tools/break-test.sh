@@ -207,6 +207,15 @@ connected_since() { local i; for i in $(seq 1 "$2"); do since "$1" | grep -q ' c
 # Taps a spot $3 times and sets N to the left clicks the test PC got.
 clicks()  { local n i; n=$(mark); N=0; for i in $(seq 1 "$3"); do [ $((i % 5)) = 1 ] && mine; sh_ input tap "$1" "$2"; done; sleep 1.5
             N=$(since "$n" | grep -c 'Button { code: 272, pressed: true }'); }
+# The test copy's own log (its times are the device's clock), for checks that need exact timing.
+applog()  { sh_ "cat /sdcard/Android/data/$PKG/files/devlog/app.log 2>/dev/null || run-as $PKG cat /sdcard/Android/data/$PKG/files/devlog/app.log" 2>/dev/null | tr -d '\r'; }
+logn()    { applog | wc -l; }
+logwait() { local i; for i in $(seq 1 "$3"); do applog | tail -n +$(($2+1)) | grep -q "$1" && return 0; sleep 1; done; return 1; }
+# Seconds from the last line matching $1 to the last line matching $2, looking only after line $3 of the log.
+between() { applog | tail -n +$(($3+1)) | awk -v a="$1" -v b="$2" '
+  function secs(l,  t) { split(substr(l, index(l, "T") + 1, 12), t, ":"); return t[1]*3600 + t[2]*60 + t[3] }
+  $0 ~ a { ta = secs($0) } $0 ~ b { tb = secs($0) } END { if (ta != "" && tb != "" && tb >= ta) printf "%.1f", tb - ta }'; }
+inrange() { [ -n "$1" ] && awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v >= lo && v <= hi) }'; }
 upright() { sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | awk -F'[=x]' '{exit !($2<$3)}'; }
 panel_open() { seen "End Session (hold)" && return 0; need "Controls"; sleep 0.8; }
 # Taps (or with -h holds) a button in the controls, opening them first; upright they fold by themselves
@@ -329,14 +338,25 @@ if [ -n "$UP" ]; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH
 note "Break test 2 of 9: the controls"
 if [ -n "$UP" ]; then
   # Upright: the card starts folded, folds 10 s after the last touch on it, and the lock keeps it open.
+  # Times come from the app's own log, so a slow look at the screen can't blur them.
   seen "End Session (hold)"; r=$?; [ "$r" = 1 ] && seen "Controls"; check $? "Upright controls start folded"
-  need "Controls"; sleep 1; seen "End Session (hold)"; check $? "Tapping the slim bar opens the controls"
-  sleep 3; { tapon "Trackpad" || tapon "Touch"; }; t1=$(date +%s)
-  sleep 6; seen "End Session (hold)"; check $? "Controls still open 6 s after a button tap (the tap restarted the count)"
-  gonein "End Session (hold)" 30; d=$(( $(date +%s) - t1 )); [ "$d" -ge 9 ] && [ "$d" -le 16 ]; check $? "Controls fold about 10 s after the last touch" "$d s" "$d s"
-  need "Controls"; sleep 1; tapon "Keep controls open"; sleep 15
-  seen "End Session (hold)"; check $? "Locked: controls still open after 15 s"
-  tapon "Keep controls open"; t3=$(date +%s); gonein "End Session (hold)" 30; d=$(( $(date +%s) - t3 )); [ "$d" -le 16 ]; check $? "Unlocked: controls fold again" "$d s" "$d s"
+  cbar=$(pos "Controls"); L=$(logn)
+  need "Controls"; sleep 1
+  bmode=$(pos "Trackpad"); [ -n "$bmode" ] || bmode=$(pos "Touch"); block=$(pos "Keep controls open")
+  [ -n "$cbar" ] && [ -n "$bmode" ] && [ -n "$block" ]; r=$?; check $r "Tapping the slim bar opens the controls"
+  if [ "$r" = 0 ]; then
+    logwait 'panel: card hides itself' "$L" 16
+    d=$(between 'panel: card opened' 'panel: card hides itself' "$L"); inrange "$d" 9 11.5; check $? "Untouched, the controls fold 10 s after opening" "$d s" "${d:-never} s"
+    L=$(logn); mine; sh_ input tap $cbar; sleep 4; mine; sh_ input tap $bmode
+    logwait 'panel: card hides itself' "$L" 20
+    d=$(between 'panel: card finger down=false' 'panel: card hides itself' "$L"); d2=$(between 'panel: card opened' 'panel: card hides itself' "$L")
+    inrange "$d" 9 11.5 && inrange "$d2" 12.5 20; check $? "A touch on the controls restarts the 10 s" "folded $d s after the touch, $d2 s after opening" "${d:-never} s after the touch, ${d2:-never} s after opening"
+    L=$(logn); mine; sh_ input tap $cbar; sleep 1.5; mine; sh_ input tap $block; sleep 15
+    applog | tail -n +$((L+1)) | grep -q 'panel: card hides itself'; r=$?; [ "$r" = 1 ]; check $? "Locked: the controls stay open (15 s)"
+    L=$(logn); mine; sh_ input tap $block
+    logwait 'panel: card hides itself' "$L" 16
+    d=$(between 'panel: keep controls open=false' 'panel: card hides itself' "$L"); inrange "$d" 9 11.5; check $? "Unlocked: the controls fold 10 s later" "$d s" "${d:-never} s"
+  fi
 else
   n=0; for _ in 1 2 3 4 5 6; do tapon "Controls" && sleep 0.5 && seen "End Session (hold)" && tapon "Close" && sleep 0.5 && n=$((n+1)); done
   [ "$n" = 6 ]; check $? "Sideways: panel opens and closes 6 times" "" "$n of 6"
