@@ -4,7 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.graphics.Color as AColor
+import android.view.animation.DecelerateInterpolator
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +26,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -80,6 +85,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private lateinit var pointer: PointerView
     private lateinit var keyInput: KeyInput
     private lateinit var gestures: Gestures
+    /** Touchpad under the picture in portrait: always trackpad style. */
+    private lateinit var padGestures: Gestures
+    private var padActive = false
     private lateinit var overlayView: ComposeView
     private lateinit var keysView: ComposeView
 
@@ -104,6 +112,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var panelOpen by mutableStateOf(false)
     private var handleYFraction by mutableFloatStateOf(0.5f)
     private var keysVisible by mutableStateOf(false)
+    private var portrait by mutableStateOf(false)
+    /** Bottom edge of the picture in portrait (where the controls card starts). */
+    private var videoBottomPx by mutableIntStateOf(0)
+    /** The last about 40 characters sent from the phone's keyboard; never logged or saved. */
+    private var typedText by mutableStateOf("")
+    private val typedClear = Runnable { typedText = "" }
+    private var imeBottom = 0
+    private var imeSeen = false
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
     /** Shortcuts the PC offers (by number, see Core.SHORTCUTS); PCs before 0.6 offer none. */
@@ -157,7 +173,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
+        portrait = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
         gestures = Gestures(this, this).apply { touchMode = this@SessionActivity.touchMode }
+        padGestures = Gestures(this, this)
         root = FrameLayout(this).apply { setBackgroundColor(AColor.BLACK) }
         video = SurfaceView(this)
         root.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
@@ -165,7 +183,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         root.addView(pointer, FrameLayout.LayoutParams(-1, -1))
         keyInput = KeyInput(this, this)
         root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
-        root.setOnTouchListener { _, e -> gestures.onTouch(e) }
+        root.setOnTouchListener { _, e ->
+            // A touch that starts below the picture in portrait belongs to the touchpad until it ends.
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) padActive = portrait && e.y > video.top + video.height
+            if (padActive) padGestures.onTouch(e) else gestures.onTouch(e)
+        }
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = back()
         })
@@ -184,8 +206,15 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             val ime = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom
             (keysView.layoutParams as FrameLayout.LayoutParams).bottomMargin = ime
             keysView.requestLayout()
+            if (ime != imeBottom) {
+                imeBottom = ime
+                if (ime > 0) imeSeen = true
+                // The phone keyboard was closed by its own button: close the keys bar too.
+                if (ime == 0 && imeSeen && keysVisible) root.post { setKeyboard(false) } else retarget()
+            }
             insets
         }
+        keysView.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) retarget() }
         video.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {
                 synchronized(decLock) {
@@ -206,6 +235,40 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitVideo() }
         updateLayers()
         connect()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val p = newConfig.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        if (p == portrait) return
+        DevLog.i("session", "rotated portrait=$p")
+        portrait = p
+        // The picture is laid out again for the new shape; start from the whole picture.
+        camAnim?.cancel(); camAnim = null
+        typing = false; savedCam = null
+        resetZoom()
+        padActive = false
+        if (keysVisible) root.post { enterTyping() }
+        fitVideo()
+    }
+
+    /** Opens or closes the phone keyboard and keys bar; the picture pans to the cursor while typing. */
+    private fun setKeyboard(on: Boolean) {
+        if (on == keysVisible && on == typing) return
+        keysVisible = on
+        DevLog.i("panel", "Keyboard visible=$on")
+        if (on) {
+            panelOpen = false
+            imeSeen = false
+            keyInput.show()
+            enterTyping()
+        } else {
+            keyInput.hide()
+            exitTyping()
+            ui.removeCallbacks(typedClear)
+            typedText = ""
+        }
+        updateLayers()
     }
 
     /** Shows the full-screen layer only when it has something to show, so it never blocks touches. */
@@ -311,6 +374,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         placePointer()
         message = reason
         keyInput.hide()
+        camAnim?.cancel(); typing = false; savedCam = null
+        ui.removeCallbacks(typedClear); typedText = ""
         updateLayers()
     }
 
@@ -429,14 +494,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val w = root.width
         val h = root.height
         if (w == 0 || h == 0) return
-        val scale = min(w / videoW.toFloat(), h / videoH.toFloat())
+        // Upright: the picture across the top, full width. Sideways: as large as fits, centred.
+        val scale = if (portrait) w / videoW.toFloat() else min(w / videoW.toFloat(), h / videoH.toFloat())
         val lp = video.layoutParams as FrameLayout.LayoutParams
         val vw = (videoW * scale).toInt()
         val vh = (videoH * scale).toInt()
-        if (lp.width != vw || lp.height != vh) {
-            lp.width = vw; lp.height = vh; lp.gravity = Gravity.CENTER
+        val grav = if (portrait) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
+        if (lp.width != vw || lp.height != vh || lp.gravity != grav) {
+            lp.width = vw; lp.height = vh; lp.gravity = grav
             video.layoutParams = lp
         }
+        videoBottomPx = if (portrait) vh else 0
         video.pivotX = 0f; video.pivotY = 0f
         updateSpeed(vw)
         // The video's new size is only known after layout.
@@ -445,7 +513,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     /** Sliding across the picture moves the cursor across the PC screen, times the speed setting. */
     private fun updateSpeed(shownWidth: Int = video.width) {
-        if (shownWidth > 0) gestures.speed = videoW / shownWidth.toFloat() * store.pointerSpeed
+        if (shownWidth > 0) {
+            gestures.speed = videoW / shownWidth.toFloat() * store.pointerSpeed
+            padGestures.speed = gestures.speed
+        }
     }
 
     override fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float) {
@@ -521,14 +592,87 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         } else placePointer()
     }
 
+    /** Typing: the keyboard is open and the picture sits on the cursor in the room left above the keys. */
+    private var typing = false
+    private class SavedCam(val zoom: Float, val following: Boolean, val cx: Float, val cy: Float, val tx: Float, val ty: Float)
+    private var savedCam: SavedCam? = null
+    private var camAnim: ValueAnimator? = null
+
+    /** Vertical middle of the room the picture has: the whole screen, or what is above the keys while typing. */
+    private fun camCentreY(): Float =
+        if (typing) ((root.height - imeBottom - keysView.height).coerceAtLeast(0)) / 2f else root.height / 2f
+
+    private fun camTx(z: Float, cx: Float) =
+        (root.width / 2f - video.left - z * cx * video.width).coerceIn(video.width * (1 - z), 0f)
+    private fun camTy(z: Float, cy: Float) =
+        (camCentreY() - video.top - z * cy * video.height).coerceIn(video.height * (1 - z), 0f)
+
     /** Centres the picture on the cursor. */
     private fun applyCamera() {
-        val tx = root.width / 2f - video.left - zoom * cursorX * video.width
-        val ty = root.height / 2f - video.top - zoom * cursorY * video.height
+        if (camAnim?.isRunning == true) return
         video.scaleX = zoom; video.scaleY = zoom
-        video.translationX = tx.coerceIn(video.width * (1 - zoom), 0f)
-        video.translationY = ty.coerceIn(video.height * (1 - zoom), 0f)
+        video.translationX = camTx(zoom, cursorX)
+        video.translationY = camTy(zoom, cursorY)
         placePointer()
+    }
+
+    /** Slides and zooms the picture to a new place without a jump. */
+    private fun animateCamera(z: Float, tx: Float, ty: Float, end: (() -> Unit)? = null) {
+        camAnim?.cancel()
+        val z0 = zoom; val x0 = video.translationX; val y0 = video.translationY
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 250
+        a.interpolator = DecelerateInterpolator()
+        a.addUpdateListener {
+            val f = it.animatedFraction
+            zoom = z0 + (z - z0) * f
+            video.scaleX = zoom; video.scaleY = zoom
+            video.translationX = x0 + (tx - x0) * f
+            video.translationY = y0 + (ty - y0) * f
+            placePointer()
+        }
+        a.addListener(object : AnimatorListenerAdapter() {
+            var cancelled = false
+            override fun onAnimationCancel(an: Animator) { cancelled = true }
+            override fun onAnimationEnd(an: Animator) {
+                if (cancelled) return
+                zoom = z
+                video.scaleX = zoom; video.scaleY = zoom
+                video.translationX = tx; video.translationY = ty
+                end?.invoke()
+            }
+        })
+        camAnim = a
+        a.start()
+    }
+
+    private fun enterTyping() {
+        if (typing || video.width == 0 || phase != Phase.Live) return
+        typing = true
+        savedCam = SavedCam(zoom, following, cursorX, cursorY, video.translationX, video.translationY)
+        if (!following) {
+            if (pcCursorKnown) { cursorX = pcX; cursorY = pcY }
+            following = true
+        }
+        retarget()
+    }
+
+    /** Re-aims the picture while typing (keyboard or keys bar changed size). */
+    private fun retarget() {
+        if (!typing || video.width == 0) return
+        val z = 2f
+        animateCamera(z, camTx(z, cursorX), camTy(z, cursorY))
+    }
+
+    private fun exitTyping() {
+        if (!typing) return
+        typing = false
+        val s = savedCam ?: return
+        savedCam = null
+        animateCamera(s.zoom, s.tx, s.ty) {
+            following = s.following; cursorX = s.cx; cursorY = s.cy
+            if (s.zoom <= 1.01f) resetZoom() else placePointer()
+        }
     }
 
     /** Draws the PC's pointer where it is in the picture as it is shown now. */
@@ -543,6 +687,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     private fun resetZoom() {
+        camAnim?.cancel(); camAnim = null
         following = false
         zoom = 1f
         video.scaleX = 1f; video.scaleY = 1f
@@ -566,7 +711,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val y = (viewY - video.top - video.translationY) / (zoom * video.height)
         Core.pointerTo(session, x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
         // Show the pointer there at once; the PC's own report follows.
-        if (pcCursorKnown) { pcX = x.coerceIn(0f, 1f); pcY = y.coerceIn(0f, 1f); placePointer() }
+        if (pcCursorKnown) { pcX = x.coerceIn(0f, 1f); pcY = y.coerceIn(0f, 1f) }
+        if (following) { cursorX = x.coerceIn(0f, 1f); cursorY = y.coerceIn(0f, 1f) }
+        placePointer()
     }
 
     override fun button(code: Int, pressed: Boolean) {
@@ -589,11 +736,25 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             val code = text.firstOrNull()?.let { Keys.forChar(it) }
             if (code != null) { tap(code); return }
         }
+        noteTyped(text)
         Core.text(session, text)
     }
 
     override fun key(code: Int) {
-        if (session != 0L) tap(code)
+        if (session == 0L) return
+        when (code) {
+            Keys.BACKSPACE -> noteTyped(null)
+            Keys.SPACE -> noteTyped(" ")
+        }
+        tap(code)
+    }
+
+    /** Remembers what was typed for the blue strip (text only in memory; null = Backspace). */
+    private fun noteTyped(text: String?) {
+        if (!keysVisible) return
+        typedText = if (text == null) typedText.dropLast(1) else (typedText + text).takeLast(40)
+        ui.removeCallbacks(typedClear)
+        ui.postDelayed(typedClear, 8000)
     }
 
     /** Presses and releases a key, holding any sticky modifiers, then releases them. */
@@ -617,7 +778,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             showHelp -> { showHelp = false; store.gestureHelpSeen = true; updateLayers() }
             shortcutMenu || screenMenu -> { shortcutMenu = false; screenMenu = false }
             panelOpen -> { panelOpen = false; shortcutMenu = false; screenMenu = false }
-            keysVisible -> { keysVisible = false; keyInput.hide(); updateLayers() }
+            keysVisible -> setKeyboard(false)
             phase != Phase.Live -> finish()
             else -> finish()
         }
@@ -662,6 +823,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         var containerHeightPx by remember { mutableFloatStateOf(0f) }
         val handleHeightPx = with(LocalDensity.current) { 44.dp.toPx() }
         var handleYPx by remember { mutableFloatStateOf(0f) }
+        var cardHeightPx by remember { mutableFloatStateOf(0f) }
         LaunchedEffect(containerHeightPx) {
             if (containerHeightPx > 0f) {
                 val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(0f)
@@ -669,66 +831,94 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             }
         }
         Box(Modifier.fillMaxSize().onSizeChanged { containerHeightPx = it.height.toFloat() }) {
-            AnimatedVisibility(panelOpen, enter = fadeIn(), exit = fadeOut()) {
-                Box(
-                    Modifier.fillMaxSize().background(Color(0x73000000)).clickable {
-                        panelOpen = false; shortcutMenu = false; screenMenu = false
-                    },
-                )
-            }
-            AnimatedVisibility(
-                visible = panelOpen,
-                enter = slideInHorizontally(initialOffsetX = { it }),
-                exit = slideOutHorizontally(targetOffsetX = { it }),
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) { ControlPanel() }
-            if (!panelOpen && containerHeightPx > 0f) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset { IntOffset(0, handleYPx.roundToInt()) }
-                        .width(36.dp).height(44.dp)
-                        .semantics { contentDescription = "Controls"; role = Role.Button }
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                var dragging = false
-                                var totalDy = 0f
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
-                                    if (!change.pressed) {
-                                        if (!dragging) panelOpen = true
-                                        else {
-                                            val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(1f)
-                                            handleYFraction = (handleYPx / maxY).coerceIn(0f, 1f)
-                                            store.handleYFraction = handleYFraction
-                                            DevLog.i("panel", "handle drag end y=${"%.2f".format(handleYFraction)}")
+            if (portrait) {
+                // Upright: the same card always shown right under the picture, then the touchpad.
+                if (!keysVisible) {
+                    Box(Modifier.offset { IntOffset(0, videoBottomPx) }.fillMaxWidth()) {
+                        ControlsCard(Modifier.fillMaxWidth(), always = true)
+                    }
+                    Text(
+                        "Touchpad: slide to move, tap to click, two fingers to scroll",
+                        color = Color(0x66FFFFFF), fontSize = 12.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp, start = 24.dp, end = 24.dp),
+                    )
+                }
+            } else {
+                AnimatedVisibility(panelOpen, enter = fadeIn(), exit = fadeOut()) {
+                    Box(
+                        Modifier.fillMaxSize().background(Color(0x73000000)).clickable {
+                            panelOpen = false; shortcutMenu = false; screenMenu = false
+                        },
+                    )
+                }
+                // The card sits next to the handle, centred on it as far as the screen allows.
+                val gap = with(LocalDensity.current) { 8.dp.toPx() }
+                val cardY = if (containerHeightPx > 0f)
+                    (handleYPx + handleHeightPx / 2 - cardHeightPx / 2)
+                        .coerceIn(gap, (containerHeightPx - cardHeightPx - gap).coerceAtLeast(gap))
+                else 0f
+                AnimatedVisibility(
+                    visible = panelOpen,
+                    enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 4 }),
+                    exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 4 }),
+                    modifier = Modifier.align(Alignment.TopEnd).offset { IntOffset(0, cardY.roundToInt()) }
+                        .padding(end = 12.dp)
+                        .onSizeChanged { cardHeightPx = it.height.toFloat() },
+                ) {
+                    ControlsCard(
+                        Modifier.width(400.dp).widthIn(max = 400.dp)
+                            .heightIn(max = with(LocalDensity.current) { (containerHeightPx - 2 * gap).toDp() }),
+                        always = false,
+                    )
+                }
+                if (!panelOpen && containerHeightPx > 0f) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset { IntOffset(0, handleYPx.roundToInt()) }
+                            .width(36.dp).height(44.dp)
+                            .semantics { contentDescription = "Controls"; role = Role.Button }
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    down.consume()
+                                    var dragging = false
+                                    var totalDy = 0f
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull() ?: break
+                                        if (!change.pressed) {
+                                            if (!dragging) panelOpen = true
+                                            else {
+                                                val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(1f)
+                                                handleYFraction = (handleYPx / maxY).coerceIn(0f, 1f)
+                                                store.handleYFraction = handleYFraction
+                                                DevLog.i("panel", "handle drag end y=${"%.2f".format(handleYFraction)}")
+                                            }
+                                            break
                                         }
-                                        break
-                                    }
-                                    val dy = change.position.y - change.previousPosition.y
-                                    totalDy += dy
-                                    if (!dragging && abs(totalDy) > viewConfiguration.touchSlop) dragging = true
-                                    if (dragging) {
-                                        change.consume()
-                                        if (containerHeightPx > handleHeightPx)
-                                            handleYPx = (handleYPx + dy).coerceIn(0f, containerHeightPx - handleHeightPx)
+                                        val dy = change.position.y - change.previousPosition.y
+                                        totalDy += dy
+                                        if (!dragging && abs(totalDy) > viewConfiguration.touchSlop) dragging = true
+                                        if (dragging) {
+                                            change.consume()
+                                            if (containerHeightPx > handleHeightPx)
+                                                handleYPx = (handleYPx + dy).coerceIn(0f, containerHeightPx - handleHeightPx)
+                                        }
                                     }
                                 }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Box(
-                        Modifier.width(10.dp).fillMaxHeight()
-                            .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                            .background(Color(0x38FFFFFF)),
-                        contentAlignment = Alignment.Center,
+                            },
+                        contentAlignment = Alignment.CenterEnd,
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                        Box(
+                            Modifier.width(10.dp).fillMaxHeight()
+                                .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                                .background(Color(0x38FFFFFF)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                            }
                         }
                     }
                 }
@@ -739,40 +929,42 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
+    /**
+     * The controls: End Session, latency and close on top, then ten options in two rows of five.
+     * Sideways it is a card beside the handle (scrolls if the screen is too short); upright it is
+     * always shown under the picture, without the close button.
+     */
     @Composable
-    private fun ControlPanel() {
+    private fun ControlsCard(modifier: Modifier, always: Boolean) {
         val close = { panelOpen = false; shortcutMenu = false; screenMenu = false }
         Column(
-            Modifier.fillMaxHeight().fillMaxWidth(0.55f).background(glass)
+            modifier.clip(RoundedCornerShape(if (always) 0.dp else 14.dp)).background(glass)
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = { DevLog.i("panel", "End Session"); finish() },
-                    modifier = Modifier.height(36.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White),
                 ) {
-                    Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(18.dp))
+                    Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("End Session", fontSize = 13.sp)
+                    Text("End Session", fontSize = 12.sp)
                 }
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
-                IconButton(onClick = close) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+                if (!always) IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
             }
             Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OptionButton(Icons.Default.Keyboard, "Keyboard", Modifier.weight(1f), active = keysVisible) {
-                        keysVisible = !keysVisible
-                        DevLog.i("panel", "Keyboard visible=$keysVisible")
-                        if (keysVisible) panelOpen = false
-                        if (keysVisible) keyInput.show() else keyInput.hide()
-                        updateLayers()
+                        setKeyboard(!keysVisible)
                     }
                     OptionButton(
                         if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse,
@@ -788,9 +980,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                     OptionButton(Icons.Default.ContentCopy, "Copy", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
                     OptionButton(Icons.Default.ContentPaste, "Paste", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
+                    OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
                     Box(Modifier.weight(1f)) {
                         OptionButton(Icons.Default.Bolt, "Shortcuts", Modifier.fillMaxWidth(), enabled = shortcuts.isNotEmpty()) { shortcutMenu = true }
                         DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
@@ -832,11 +1024,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); resetZoom() }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OptionButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
                     OptionButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
-                    Spacer(Modifier.weight(2f))
                 }
             }
         }
@@ -914,10 +1103,18 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     @Composable
     private fun KeysBar() {
+        Column(Modifier.fillMaxWidth()) {
+        // What the phone has sent lately, so it can be checked even when the PC is slow to show it.
+        Text(
+            "Typed: $typedText", color = Color.White, fontSize = 13.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().background(Color(0xFF0D47A1)).padding(horizontal = 10.dp, vertical = 5.dp),
+        )
         Row(
             Modifier.fillMaxWidth().background(glass).horizontalScroll(rememberScrollState()).padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            KeyChip("Hide") { setKeyboard(false) }
             KeyChip("Copy") { copyClipboard() }
             KeyChip("Paste") { pasteClipboard() }
             KeyChip("Esc") { key(Keys.ESC) }
@@ -935,6 +1132,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             KeyChip("PgDn") { key(Keys.PAGEDOWN) }
             KeyChip("Del") { key(Keys.DELETE) }
             Keys.F.forEachIndexed { i, code -> KeyChip("F${i + 1}") { key(code) } }
+        }
         }
     }
 

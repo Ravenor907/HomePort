@@ -30,7 +30,7 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize"
             android:windowSoftInputMode="adjustNothing"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullSensor"
             android:theme="@style/Theme.Homeport.Fullscreen" />
 
         <!-- Homeport in the Share menu: send files to a paired PC. -->

@@ -1118,7 +1118,8 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
     Triple(Icons.Default.Mouse, "Three-finger tap", "Middle click"),
     Triple(Icons.Default.SwapVert, "Two-finger slide", "Scroll"),
     Triple(Icons.Default.ZoomIn, "Pinch", "Zoom in; the picture then follows the cursor, and two fingers move it"),
-    Triple(Icons.Default.Keyboard, "Keyboard", "In the controls. Type, with Copy, Paste, Esc, Ctrl, Alt, arrows and F-keys above the keyboard"),
+    Triple(Icons.Default.Keyboard, "Keyboard", "In the controls. Type, with Copy, Paste, Esc, Ctrl, Alt, arrows and F-keys above the keyboard. The picture moves and zooms to where you last tapped, and a blue strip shows what you typed"),
+    Triple(Icons.Default.PhoneAndroid, "Hold the phone upright", "The picture sits at the top with the controls under it, and the rest of the screen is a touchpad: slide to move the cursor, tap to click, two fingers to scroll"),
 )
 
 private val CLIP_FILES = listOf(
