@@ -72,7 +72,7 @@ distrobox enter homeport-build -- sh -c "cd '$PWD' && CARGO_TARGET_DIR='$CARGO_T
 HOST_BIN=$CARGO_TARGET_DIR/release/homeport
 tools/build-android.sh >/dev/null && (cd android && JAVA_HOME=$HOME/.local/share/homeport-toolchain/jdk ANDROID_HOME=$HOME/.local/share/homeport-toolchain/android-sdk ./gradlew :app:assembleDebug -q --console=plain) || { echo "the test copy didn't build"; exit 1; }
 rm -rf "$T"; mkdir -p "$T/home/.config/homeport"; : > "$T/host.log"
-printf '{"name":"Test PC (break test)","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
+printf '{"name":"Break Test PC","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
 mac=$(cat /sys/class/net/enp8s0/address | tr -d ':')
 python3 -c '
 import socket,select,sys,time
@@ -147,7 +147,7 @@ sleep 2; n=$(clicks $px $py 2); [ "$n" -ge 2 ] && res "Taps after reconnecting: 
 
 note "Break test 7 of 8: End Session and reconnect"
 panel_open; need "End Session"; sleep 1.5
-m=$(mark); need "Test PC (break test)"
+m=$(mark); need "Break Test PC"
 for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; mine; sleep 1; done
 since "$m" | grep -q ' connected\.' && res "End Session, then reconnect from the list: ok" || res "End Session, then reconnect: FAIL"
 sleep 2; panel_open; need "End Session"; sleep 1.5
