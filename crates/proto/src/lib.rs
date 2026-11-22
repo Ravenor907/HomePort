@@ -132,6 +132,8 @@ pub fn parse_discover_any(d: &[u8]) -> Option<(String, String, bool)> {
 /// for phones and the short code work for the same offer. With the PC's
 /// limits (one code at a time, 10 minutes, a pause after each wrong try) 45
 /// bits are far beyond guessing.
+pub mod devlog;
+
 pub mod short_code {
     /// Crockford's base 32: no I, L, O or U, so nothing is easily misread.
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";

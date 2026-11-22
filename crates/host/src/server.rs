@@ -483,6 +483,8 @@ impl Server {
             // The phone pings every second; this long without a word means it is gone
             // (QUIC alone takes about 30 s to notice).
             let mut last_heard = std::time::Instant::now();
+            let mut input_failures: u64 = 0;
+            let mut last_input_error = String::new();
             loop {
                 if cursor_apart
                     && let Some(rx) = video.as_ref().and_then(|v| v.pipeline.cursor.as_ref())
@@ -619,10 +621,19 @@ impl Server {
                         last_heard = std::time::Instant::now();
                         match msg {
                             ClientMsg::Input(ev) => {
+                                let noisy = matches!(ev, proto::InputEvent::PointerMove { .. } | proto::InputEvent::PointerTo { .. } | proto::InputEvent::Scroll { .. });
+                                if !noisy {
+                                    tracing::debug!("input from the phone: {ev:?}");
+                                }
                                 match screen.as_ref() {
                                     Some(sc) => {
                                         if let Err(e) = sc.send(&ev).await {
-                                            tracing::debug!("input not delivered: {e:#}");
+                                            input_failures += 1;
+                                            let text = format!("{e:#}");
+                                            if text != last_input_error || input_failures % 200 == 1 {
+                                                tracing::warn!("input not delivered ({input_failures} so far): {ev:?}: {text}");
+                                                last_input_error = text;
+                                            }
                                         }
                                     }
                                     None => tracing::info!("test input: {ev:?}"),

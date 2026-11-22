@@ -263,6 +263,10 @@ impl ScreenSession {
                 .collect();
             anyhow::ensure!(!screens.is_empty(), "no screen was shared");
             screens.sort_by_key(|s| (s.position.0, s.position.1));
+            tracing::debug!(
+                "KDE gave: devices {devices:?}; screens {:?}; stand-in {stand_in}",
+                screens.iter().map(|s| (s.node_id, s.width, s.height, s.position)).collect::<Vec<_>>()
+            );
             // Start on the main screen: the one at the desktop's top-left corner, else the first.
             let first = screens.iter().position(|s| s.position == (0, 0)).unwrap_or(0);
             if stand_in {

@@ -38,22 +38,36 @@ Usage:
   homeport doctor           Check that this PC has everything Homeport needs
   homeport id               Print this PC's public id
   homeport selftest         Compress a test picture for 3 seconds and report speed
+  homeport devlog           Show the end of the developer log (detailed notes for finding problems)
 ";
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "homeport=info,iroh=warn".into()),
-        )
-        .with_target(false)
-        .init();
+    init_logging();
     if let Err(e) = real_main().await {
         eprintln!("Homeport: {e:#}");
         std::process::exit(1);
     }
 }
+
+/// The system log gets the usual messages; the developer log (`homeport devlog`)
+/// also gets Homeport's detailed ones, so problems can be traced afterwards.
+fn init_logging() {
+    use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
+    let console = tracing_subscriber::fmt::layer().with_target(false).with_filter(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| "homeport=info,iroh=warn".into()),
+    );
+    let file = Paths::new().ok().and_then(|p| homeport_proto::devlog::DevLog::open(p.devlog(), DEVLOG_BYTES).ok()).map(|log| {
+        let log: &'static homeport_proto::devlog::DevLog = Box::leak(Box::new(log));
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(move || log.entry())
+            .with_filter(EnvFilter::new("info,homeport=debug,homeport_host=debug,homeport_control=debug,iroh=warn"))
+    });
+    tracing_subscriber::registry().with(console).with(file).init();
+}
+
+const DEVLOG_BYTES: u64 = 8 << 20;
 
 async fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -148,6 +162,16 @@ async fn real_main() -> Result<()> {
         }
         Some("doctor") => doctor(&paths).await,
         Some("selftest") => selftest().await,
+        Some("devlog") => {
+            let log = paths.devlog();
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            for l in &lines[lines.len().saturating_sub(200)..] {
+                println!("{l}");
+            }
+            eprintln!("(the last 200 lines of {}; older lines are in dev.log.1)", log.display());
+            Ok(())
+        }
         Some("id") => {
             println!("{}", server::host_id(&paths)?);
             Ok(())

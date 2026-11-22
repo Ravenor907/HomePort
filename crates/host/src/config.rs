@@ -45,6 +45,9 @@ impl Paths {
     pub fn settings(&self) -> PathBuf {
         self.config.join("settings.json")
     }
+    pub fn devlog(&self) -> PathBuf {
+        self.state.join("dev.log")
+    }
     pub fn restore_token(&self) -> PathBuf {
         self.state.join("restore-token")
     }
