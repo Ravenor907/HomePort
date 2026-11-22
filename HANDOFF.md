@@ -1,5 +1,5 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-22 09:30. Start the next session inside a HomePort project (it can post pictures there).
+**Last updated:** 2026-11-22 12:25, after releasing 0.11. Start the next session inside a HomePort project (it can post pictures there).
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-21-history.md.
 
@@ -8,24 +8,22 @@ Routine steps (device check, release, installs) on the lighter model at low effo
 
 ## 1. Where things stand
 - HomePort: control the SteamOS PC from an Android phone (README.md). Repo github.com/Ravenor907/HomePort, branch `main`.
-- **Released:** 0.9 (on GitHub, the update site, PC, S25, TV helper, tablet).
-- **Ready, NOT released (main, local commits up to 46d4b1a; version says 0.10):** dev log on PC and phone; PC retries a click KDE refuses (first click after a PC restart was refused, owner-reported 2026-11-21); owner-approved layout (sideways controls card, upright mode with touchpad, picture follows typing with a "Typed:" strip); hold-to-wake on the PC icon with Online / Asleep or off / last online on each card; faster wake (sends at once, resends at 3, 8, 15 s); End Session = small round button held 3 s; disconnect screen stacked buttons and plain message; Enter pairs.
-- **Evidence:** `tools/check.sh` passes; full break test passes on the S8 (17 checks, recorded for 46d4b1a). S25 break test: first 8 checks passed twice, both runs stopped when the owner used the phone (by design).
-- **PC state:** HomePort runs with `RUST_LOG=…debug` set via `systemctl --user set-environment` (until the PC restarts); `net.ipv4.ip_unprivileged_port_start=7` until restart (for the wake listener).
+- **Released: 0.11 (2026-11-22)** on GitHub and the update site. Installed and confirmed: this PC (service restarted into it, KDE keyboard helper on), S25 phone app, tablet phone app, TV wake helper.
+- 0.11 holds everything from 2026-11-21/22: dev logs, click retry, upright mode with touchpad, folding controls with lock, compact sideways card, hold-to-wake with Online/Asleep status, round hold-to-end, automatic keyboard (PC helper `homeport-im` + phone, round "A" toggle, Settings switch; any tap while a text box on the PC has focus opens it), typing view (zoom to readable text, fills the room upright, one slim row sideways with a fixed Close button), zoom fix, sideways screens scroll.
+- **Evidence for the released code (a395245):** `tools/check.sh` and the push gate (incl. the new supply-chain checks) pass; break test passed on the S8 (upright and sideways) and the tablet (Android 14). The S25 passed the full break test on b6d563c (before the keyboard-on-tap, typing-view and sideways fixes). Real-PC part (REAL_PC=1) passed on 6eb7ebf: helper in KDE, tap opens keyboard, typing arrives, clicks delivered.
+- **Not verified:** a real sleep and wake of the PC; the final typing view and sideways layout on the S25 itself; motion smoothness on a real screen; two-finger gestures on the upright touchpad; Game Mode (automatic keyboard is n/a there).
 
-## 2. Next steps, in order (follow the plan in memory "helper-stall-and-one-worker")
-0. **State 2026-11-22 09:30:** released 0.10 is on all devices. On main, NOT released: zoom fix + upright auto-hiding card with blue lock (b193a94), automatic keyboard PC side (a065d15, proven on this PC). On branch `wip/auto-keyboard-phone` (5df8fb3), UNFINISHED and NOT TESTED: automatic keyboard phone side (round "A" toggle, Settings switch), the Android 14 crash fix for the debug zoom receiver (SessionActivity ~573: the test copy crashed on the S25), break-test changes (TARGET required, S25_CONSENT, DND, keyboard not counted as leaving).
-1. **Break-test upgrade (S), before anything else:** apply `~/.cache/homeport/patch-break-test.py tools/s25-break.sh` on the wip branch (adds TARGET=tab for the Android 14 tablet with TAB_PATTERN from memory at run time, crash-log check, cleanup trap); review it; commit.
-2. **Finish the phone side (M):** one builder, alone in the repo, with a 10-minute stall alarm. check.sh, commit, break test on S8 AND tablet on that commit.
-3. **One S25 run** with the owner's yes (25 s delay, owner puts the phone down; don't open the Claude app during it).
-4. **Publish ask** (0.11), then update all devices.
-5. Not verified: real sleep/wake, sideways card on a real phone, motion smoothness, click-retry on the owner's PC (read `homeport devlog`).
+## 2. Next steps, in order (plan and rules: memory "helper-stall-and-one-worker")
+1. **Owner feedback on 0.11** (the owner uses it daily from the S25): read `homeport devlog` on the PC and the phone's dev log for anything they report.
+2. **Open question for the owner:** hold-to-wake still asks for the fingerprint after the hold when "Confirm before waking a PC" is on (the default). Turn the default off?
+3. **SIGTERM bug (S):** `homeport run` ignores SIGTERM outside the service (regressions.md row 10).
+4. **adb-keep:** it connects the S25 by IP as a duplicate of its named connection; `tools/break-test.sh` and the S25 guard hook expect the named form (fix: skip when the model is already connected).
 
 ## 3. One-command tools
-- `tools/device-check.sh`: the full break test on the S8 (records a pass for the release gate). `tools/s25-break.sh`: the same on the S25 (owner's consent each run).
-- `tools/release.sh`: tests, builds, signs, publishes to GitHub and the update site (refuses without a passed device check).
-- `tools/build-android.sh`: phone app and wake helper.
-- `homeport devlog` (PC), phone Settings → Developer log → Share.
+- `tools/check.sh`: clippy, tests, PC build, Android debug build. `~/.claude/hooks/run-checks.sh`: the same plus supply-chain checks; required before every push.
+- `tools/break-test.sh`: the break test on a real device against a test PC. `TARGET=s8` (= `tools/device-check.sh`), `TARGET=tab TAB_PATTERN=<from memory>`, `TARGET=s25 S25_CONSENT=yes` (ask the owner before EVERY run; they must leave the phone on the test screen). `SIDEWAYS=1` turns the S8/tablet sideways. `REAL_PC=1 TARGET=s8` adds the real-PC check (opens a full-screen terminal for about 20 s; ask first). `ONLY=real` runs just that part. Needs UDP 7/9 open for the run: `sudo sysctl net.ipv4.ip_unprivileged_port_start=7; sudo firewall-cmd --add-port=7/udp --add-port=9/udp` (undo after; sudo password is in the vault, "PC admin").
+- `tools/release.sh`: publishes; refuses unless the break test passed on the S8 AND the tablet or S25 for this code.
+- `homeport devlog` (PC), phone Settings → Developer log → Share; `homeport textfocus on|off|status`.
 
 ## 4. Rules that matter here
 - The owner is never the first real device: device-check plus the regression list before anything reaches the S25 or the PC.
