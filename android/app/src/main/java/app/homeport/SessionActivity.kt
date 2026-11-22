@@ -1525,7 +1525,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     @Composable
     private fun Center(content: @Composable ColumnScope.() -> Unit) {
         Column(
-            Modifier.fillMaxSize().padding(24.dp),
+            // Scrolls, so the buttons can be reached on a phone held sideways.
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
             content = content,

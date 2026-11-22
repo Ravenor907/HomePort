@@ -1,6 +1,7 @@
 package app.homeport
 
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
@@ -482,13 +483,16 @@ class MainActivity : AppCompatActivity() {
         var removing by remember { mutableStateOf<Pc?>(null) }
         Scaffold(
             topBar = {
-                LargeTopAppBar(
-                    title = { Text("Homeport") },
-                    actions = {
-                        IconButton(onClick = onHelp) { Icon(Icons.AutoMirrored.Filled.HelpOutline, "Help") }
-                        IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
-                    },
-                )
+                val actions: @Composable RowScope.() -> Unit = {
+                    IconButton(onClick = onHelp) { Icon(Icons.AutoMirrored.Filled.HelpOutline, "Help") }
+                    IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
+                }
+                // A phone held sideways is short: the large title would take half the screen.
+                if (LocalConfiguration.current.screenHeightDp < 480) {
+                    TopAppBar(title = { Text("Homeport") }, actions = actions)
+                } else {
+                    LargeTopAppBar(title = { Text("Homeport") }, actions = actions)
+                }
             },
             floatingActionButton = {
                 if (pcs.isNotEmpty()) {
@@ -1320,7 +1324,8 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun CenterMessage(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize(),
+        // Scrolls, so its buttons can be reached on a phone held sideways.
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
         content = content,

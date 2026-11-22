@@ -122,14 +122,14 @@ real_pc() {
   code=$(timeout 15 $HP pair 2>&1 | grep -oE 'homeport1:[^ ]+'); [ -n "$code" ] || { bad "Real PC: pairing code" "none"; return; }
   go "Add PC" "Type the code instead"; go "Type the code instead" "Pairing code"
   need android.widget.EditText -c; sleep 0.5; mine; sh_ input text "$code"; sleep 0.5; mine; sh_ input keyevent KEYCODE_ENTER
-  waitfor "Connect now" 25; r=$?; check $r "Real PC: pairing"; [ "$r" = 0 ] || return
+  waitfor "You can now connect to it from anywhere." 25; r=$?; check $r "Real PC: pairing"; [ "$r" = 0 ] || return
   typed=$W/typed.txt; rm -f "$typed"
   WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} \
     konsole --fullscreen -e sh -c "stty -icanon min 1; cat > '$typed'" >/dev/null 2>&1 &
   kpid=$!; sleep 3
   kwin_js "var f=null; workspace.windowList().forEach(function(w){ if (w.pid == $kpid) f = w; }); if (f) workspace.activeWindow = f; print('hpcheck:' + (f ? 1 : 0));" >/dev/null
   front_is_terminal || { bad "Real PC: the test terminal is the active window" "it isn't; nothing was typed or clicked"; return; }
-  m0=$(wc -l < "$REAL_LOG"); need "Connect now"
+  m0=$(wc -l < "$REAL_LOG"); scrolltap "Connect now"
   r=1; for i in $(seq 1 25); do rsince "$m0" | grep -q ' connected\.$' && { r=0; break; }; mine; sleep 1; done
   check $r "Real PC: the phone connects" "$i s"; [ "$r" = 0 ] || return
   sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Real PC: a text box that already had focus doesn't pop the keyboard up on connecting"
@@ -210,8 +210,17 @@ pos() {
 }
 seen()    { [ -n "$(pos "$@")" ]; }
 tapon()   { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
+# Taps $1, scrolling down once if it isn't on the screen (short sideways screens).
+scrolltap() { local wh; tapon "$1" && return 0
+              wh=$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2); mine
+              sh_ input swipe $(( ${wh%x*} / 2 )) $(( ${wh#*x} * 4 / 5 )) $(( ${wh%x*} / 2 )) $(( ${wh#*x} / 3 )) 250; sleep 0.6
+              need "$1"; }
 need()    { local i; for i in 1 2 3 4 5 6 7 8; do tapon "$@" && return 0; sleep 0.5; done; finish "FAIL: couldn't find '$1' on the screen"; }
-go()      { local i; for i in 1 2 3 4 5; do tapon "$1"; for _ in 1 2 3; do seen "$2" && return 0; sleep 0.5; done; done; finish "FAIL: '$1' didn't lead to '$2'"; }
+# Taps $1 until $2 shows. If $1 isn't on the screen (a short sideways screen), scrolls down and looks again.
+go()      { local i wh; for i in 1 2 3 4 5; do
+              tapon "$1" || { wh=$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2); mine
+                              sh_ input swipe $(( ${wh%x*} / 2 )) $(( ${wh#*x} * 4 / 5 )) $(( ${wh%x*} / 2 )) $(( ${wh#*x} / 3 )) 250; sleep 0.6; tapon "$1"; }
+              for _ in 1 2 3; do seen "$2" && return 0; sleep 0.5; done; done; finish "FAIL: '$1' didn't lead to '$2'"; }
 hold()    { local p; mine; p=$(pos "$1"); [ -n "$p" ] || finish "FAIL: couldn't find '$1' on the screen"; sh_ input swipe $p $p "${2:-3300}"; }
 waitfor() { local i; for i in $(seq 1 "$2"); do seen "$1" && return 0; mine; sleep 1; done; return 1; }
 gonein()  { local i; for i in $(seq 1 "$2"); do seen "$1" || return 0; sleep 0.5; done; return 1; }
@@ -346,8 +355,8 @@ go "Type the code instead" "Pairing code"
 need android.widget.EditText -c; sleep 0.5
 mine; sh_ input text "$code"; sleep 0.5
 mine; sh_ input keyevent KEYCODE_ENTER
-waitfor "Connect now" 25 || finish "FAIL: pairing didn't finish"
-m=1; need "Connect now"
+waitfor "You can now connect to it from anywhere." 25 || finish "FAIL: pairing didn't finish"
+m=1; scrolltap "Connect now"
 connected_since "$m" 25 || finish "FAIL: the phone didn't connect to the test PC"
 sleep 2; tapon "Got it" && sleep 0.8
 UP=""; upright && UP=1
