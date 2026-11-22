@@ -23,7 +23,11 @@ mod proto {
 }
 use proto::{zwp_input_method_context_v1::ZwpInputMethodContextV1, zwp_input_method_v1::{self, ZwpInputMethodV1}};
 
-struct State;
+/// The text box KDE last said has focus (given back to KDE when it loses focus).
+#[derive(Default)]
+struct State {
+    context: Option<ZwpInputMethodContextV1>,
+}
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(_: &mut Self, reg: &wl_registry::WlRegistry, ev: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
@@ -36,10 +40,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 }
 
 impl Dispatch<ZwpInputMethodV1, ()> for State {
-    fn event(_: &mut Self, _: &ZwpInputMethodV1, ev: zwp_input_method_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, _: &ZwpInputMethodV1, ev: zwp_input_method_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match ev {
-            zwp_input_method_v1::Event::Activate { .. } => report(true),
-            zwp_input_method_v1::Event::Deactivate { .. } => report(false),
+            zwp_input_method_v1::Event::Activate { id } => {
+                if let Some(old) = state.context.replace(id) {
+                    old.destroy();
+                }
+                report(true)
+            }
+            zwp_input_method_v1::Event::Deactivate { .. } => {
+                // Each focus gets its own object from KDE; give it back so they don't pile up.
+                if let Some(old) = state.context.take() {
+                    old.destroy();
+                }
+                report(false)
+            }
         }
     }
     event_created_child!(State, ZwpInputMethodV1, [
@@ -67,7 +82,7 @@ fn main() -> Result<()> {
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     conn.display().get_registry(&qh, ());
-    let mut state = State;
+    let mut state = State::default();
     // Runs until KDE closes the connection (the setting was changed, or the session ends).
     let result = loop {
         if let Err(e) = queue.blocking_dispatch(&mut state) {

@@ -1,17 +1,13 @@
 **New**
-- Hold your phone upright: the PC's picture sits at the top, the controls under it, and a big touchpad below, so your finger never covers the picture.
-- A smaller controls panel sideways: one compact card, ten options in two rows, no wasted space.
-- See what you type: the picture moves to where you tapped, and a strip above the keys shows what you just typed.
-- Hold a PC's icon for 3 seconds to wake it (a ring fills). Each PC shows whether it's online, or when it was last online.
-- Waking is faster: the signal goes out at once and is sent again after 3, 8 and 15 seconds.
-- End Session is a small round button you hold for 3 seconds, so it can't end by accident.
-- A developer log on the PC and the phone helps find problems later. It stays on the device and keeps itself small.
+- The phone's keyboard opens by itself when you tap a text box on the PC, and closes when you leave it. A round "A" button in the controls (and a switch in Settings) turns this off. If a text box already had focus when you connect, the keyboard waits for your first tap. Works in Desktop Mode (KDE), not in Game Mode.
+- Phone upright: the controls start folded under the picture and fold away again 10 seconds after your last touch on them. The round blue lock keeps them open.
 
 **Fixed**
-- After the PC restarted, the first click from the phone could be refused; it now goes through.
-- The disconnected screen fits on an upright phone and explains what happened in plain words.
-- Pressing Enter in the pairing code pairs.
+- Zooming keeps the PC's picture inside its own area instead of spreading behind the controls and the touchpad.
+
+**Good to know**
+- For the automatic keyboard, Homeport on the PC sets itself as KDE's "virtual keyboard" (it shows nothing and types nothing; it only hears when a text box has focus). It never replaces a virtual keyboard you chose. `homeport textfocus off` undoes it, `homeport textfocus status` shows it.
 
 **Install**
 - Nothing to do: PCs, handhelds, phones and the TV wake helper update themselves.
-- New installs: `Homeport-0.10.flatpak` for a PC or handheld, `Homeport-0.10.apk` for a phone, `Homeport-Wake-Helper-0.10.apk` for a TV.
+- New installs: `Homeport-0.11.flatpak` for a PC or handheld, `Homeport-0.11.apk` for a phone, `Homeport-Wake-Helper-0.11.apk` for a TV.

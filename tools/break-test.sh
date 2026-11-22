@@ -5,6 +5,9 @@
 #   TARGET=s8  tools/break-test.sh          Claude's test phone (Android 9)          = tools/device-check.sh
 #   TARGET=tab TAB_PATTERN=... tools/break-test.sh   the shared tablet (Android 14), over Wi-Fi
 #   TARGET=s25 S25_CONSENT=yes tools/break-test.sh   the owner's phone: ask for a yes before EVERY run
+#   REAL_PC=1 TARGET=s8 tools/break-test.sh   also checks THIS PC's installed Homeport at the end: the
+#       automatic keyboard through KDE, a real click and real typing. It opens a full-screen terminal on
+#       the desktop for about 20 s and types only into that; ask the owner first.
 #
 # It installs the test copy (app.homeport.dev) beside any real Homeport, and removes it afterwards.
 # Exit: 0 passed, 1 failed (evidence in ~/.cache/homeport/break-<target>/), 3 device busy or the
@@ -45,6 +48,7 @@ shot()  { sh_ screencap -p /sdcard/hp.png >/dev/null 2>&1 && $A -s "$S" pull /sd
 crash() { sh_ logcat -d -b crash -t "'$crash_since'" 2>/dev/null | grep -A40 "Process: $PKG" > "$W/crash.txt"; [ -s "$W/crash.txt" ] || { rm -f "$W/crash.txt"; return 1; }
           grep -m1 -E 'Caused by' "$W/crash.txt" || grep -m1 -E 'Exception|Error' "$W/crash.txt"; }
 
+kpid=""; real_before=""; HP="flatpak run --command=homeport io.github.ravenor907.Homeport"
 host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; MAIN=$BASHPID
 cleanup() {
   [ -n "$CLEANED" ] && return; CLEANED=1
@@ -61,6 +65,8 @@ cleanup() {
     sh_ pm uninstall $PKG >/dev/null 2>&1
     sh_ rm -f /sdcard/hp.xml /sdcard/hp.png >/dev/null 2>&1
   fi
+  [ -n "$kpid" ] && kill "$kpid" 2>/dev/null
+  real_forget
   [ -n "$guard" ] && kill "$guard" 2>/dev/null
   [ -n "$TOOL" ] && $TOOL release >/dev/null 2>&1
   [ -n "$act" ] && claude-station activity stop "$act" >/dev/null 2>&1
@@ -71,6 +77,67 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT
+
+# Removes the test phone from this PC's real Homeport again (REAL_PC=1 pairs it for a minute).
+real_forget() {
+  [ -n "$real_before" ] || return 0
+  local name; name=$(diff <(echo "$real_before") <($HP devices 2>&1) | sed -n 's/^> \(.*\)  (id .*/\1/p' | head -1)
+  real_before=""
+  [ -n "$name" ] && $HP forget "$name" >/dev/null 2>&1
+  return 0
+}
+# Runs a few lines of KWin script and prints what they print (one line).
+kwin_js() {
+  local js=$W/kwin-$$.js name=hpcheck$$ id t0
+  echo "$1" > "$js"; t0=$(date '+%Y-%m-%d %H:%M:%S')
+  id=$(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$js" "$name" 2>/dev/null)
+  qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run >/dev/null 2>&1; sleep 0.7
+  qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.stop >/dev/null 2>&1
+  qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$name" >/dev/null 2>&1; rm -f "$js"
+  journalctl --user --since "$t0" --no-pager -o cat 2>/dev/null | grep -m1 -oE 'hpcheck:.*' | cut -d: -f2-
+}
+front_is_terminal() { [ "$(kwin_js 'print("hpcheck:" + (workspace.activeWindow ? workspace.activeWindow.pid : 0));')" = "$kpid" ]; }
+# This PC's own Homeport and desktop: the keyboard helper in KDE, a real click, real typing. Types only
+# into a full-screen terminal it opens itself, and only while that terminal is the active window.
+real_pc() {
+  local st r code typed t0 i n
+  note "Real PC: the automatic keyboard, a click and typing on this PC's own desktop"
+  st=$($HP textfocus status 2>&1 | tail -1)
+  case "$st" in ok*) ok "Real PC: Homeport is KDE's keyboard helper" ;; *) bad "Real PC: Homeport is KDE's keyboard helper" "$st"; return ;; esac
+  journalctl --user -u io.github.ravenor907.Homeport.service -b --no-pager -o cat | grep -E ' (connected|disconnected)\.' | tail -1 | grep -q ' connected\.' &&
+    { bad "Real PC check" "a phone is connected to this PC right now"; return; }
+  real_before=$($HP devices 2>&1); devices0=$real_before
+  code=$(timeout 15 $HP pair 2>&1 | grep -oE 'homeport1:[^ ]+'); [ -n "$code" ] || { bad "Real PC: pairing code" "none"; return; }
+  go "Add PC" "Type the code instead"; go "Type the code instead" "Pairing code"
+  need android.widget.EditText -c; sleep 0.5; mine; sh_ input text "$code"; sleep 0.5; mine; sh_ input keyevent KEYCODE_ENTER
+  waitfor "Connect now" 25; r=$?; check $r "Real PC: pairing"; [ "$r" = 0 ] || return
+  typed=$W/typed.txt; rm -f "$typed"
+  WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} \
+    konsole --fullscreen -e sh -c "stty -icanon min 1; cat > '$typed'" >/dev/null 2>&1 &
+  kpid=$!; sleep 3
+  kwin_js "var f=null; workspace.windowList().forEach(function(w){ if (w.pid == $kpid) f = w; }); if (f) workspace.activeWindow = f; print('hpcheck:' + (f ? 1 : 0));" >/dev/null
+  front_is_terminal || { bad "Real PC: the test terminal is the active window" "it isn't; nothing was typed or clicked"; return; }
+  t0=$(date '+%Y-%m-%d %H:%M:%S'); need "Connect now"
+  r=1; for i in $(seq 1 25); do journalctl --user -u io.github.ravenor907.Homeport.service --since "$t0" --no-pager -o cat | grep -q ' connected\.' && { r=0; break; }; mine; sleep 1; done
+  check $r "Real PC: the phone connects" "$i s"; [ "$r" = 0 ] || return
+  sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Real PC: a text box that already had focus doesn't pop the keyboard up on connecting"
+  if front_is_terminal; then
+    mine; sh_ input tap $px $py; waitfor "Hide" 5; check $? "Real PC: tapping into the text box opens the phone's keyboard"
+    seen "Hide" || { card "Keyboard"; sleep 1; }
+    if front_is_terminal; then
+      mine; sh_ input text "hpcheck"; sleep 2
+      grep -q hpcheck "$typed" 2>/dev/null; check $? "Real PC: typing from the phone arrives while Homeport is KDE's keyboard helper" "" "the terminal got: '$(head -c 40 "$typed" 2>/dev/null)'"
+    else bad "Real PC: typing" "the test terminal lost focus; nothing was typed"; fi
+  else bad "Real PC: click and typing" "the test terminal lost focus; nothing was clicked or typed"; fi
+  kill "$kpid" 2>/dev/null; kpid=""; sleep 1
+  seen "Hide" && { tapon "Hide"; sleep 0.8; }
+  card "End Session (hold)" -h; sleep 1.5
+  n=$(journalctl --user -u io.github.ravenor907.Homeport.service --since "$t0" --no-pager -o cat | grep -c 'KDE refused a click')
+  res "Real PC: clicks KDE refused at first and Homeport retried: $n"
+  journalctl --user -u io.github.ravenor907.Homeport.service --since "$t0" --no-pager -o cat | grep -q 'input not delivered\|refused a click twice'; r=$?; [ "$r" = 1 ]; check $? "Real PC: every click and key was delivered"
+  real_forget
+  [ "$($HP devices 2>&1 | wc -l)" = "$(echo "${devices0:-}" | wc -l)" ]; check $? "Real PC: the test phone was removed from this PC again"
+}
 
 # Ends the run. "FAIL..." and "stopped..." reasons end it early; anything else is the normal end.
 finish() {
@@ -337,5 +404,8 @@ if [ -n "$ic" ]; then
   waitfor "Online" 25; check $? "Card shows Online"
 else bad "Hold to wake" "no wake icon on the card"; fi
 
+if [ "${REAL_PC:-}" = 1 ]; then
+  if [ "$TARGET" = s8 ]; then real_pc; else bad "Real PC check" "only with TARGET=s8"; fi
+fi
 note "Break test 9 of 9: finishing"
 finish "break test done"
