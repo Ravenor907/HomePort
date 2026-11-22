@@ -151,13 +151,13 @@ finish() {
   case "$1" in FAIL*) bad "Run" "${1#FAIL: }" ;; esac
   if [ -n "$on_device" ]; then
     c=$(crash) && bad "The app crashed during the run" "$(echo "$c" | cut -c1-200)"
-    grep -q FAIL "$OUT" && focus | grep -q "$PKG" && { shot failure; sh_ cat /sdcard/Android/data/$PKG/files/devlog/app.log > "$W/app-devlog.txt" 2>/dev/null; }
+    grep -q FAIL "$OUT" && focus | grep -q "$PKG" && { shot failure; $A -s "$S" pull /sdcard/hp.xml "$W/failure-screen.xml" >/dev/null 2>&1; sh_ cat /sdcard/Android/data/$PKG/files/devlog/app.log > "$W/app-devlog.txt" 2>/dev/null; }
   fi
   cleanup
   say "END: $1"; echo "== Results ($DEVNAME, $(git rev-parse --short HEAD))"; cat "$OUT"
   case "$1" in stopped*) code=3 ;; esac
   if grep -q FAIL "$OUT"; then code=1; echo "Evidence: $W/ (failure.png, crash.txt, app-devlog.txt, host.log)"
-  elif [ "$code" = 0 ]; then
+  elif [ "$code" = 0 ] && [ "$1" = "break test done" ]; then
     if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
       mkdir -p "$HOME/.cache/homeport/checked"
       echo "$(date -Is) break test passed on $TARGET" >> "$HOME/.cache/homeport/checked/$(git rev-parse HEAD)"
@@ -187,11 +187,14 @@ mine() {
   done
   finish "stopped: the test copy wasn't in front for a minute"
 }
+# The screen's layout as XML. It is searched on this PC: the grep on older phones (Android 9) silently
+# drops the last elements of the one long line, which made buttons "disappear" at random.
+screen_xml() { $A -s "$S" exec-out "rm -f /sdcard/hp.xml; uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; cat /sdcard/hp.xml 2>/dev/null"; }
 # Centre "x y" of the first element whose text or description is exactly $1 (or whose class is $1 with -c).
 pos() {
   local t attr; t=$(printf '%s' "$1" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
   attr='(text|content-desc)="'"$t"'"'; [ "${2:-}" = -c ] && attr='class="'"$t"'"'
-  sh_ "rm -f /sdcard/hp.xml; uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; grep -oE '<node [^>]*>' /sdcard/hp.xml 2>/dev/null" | grep -E "$attr" | head -1 |
+  screen_xml | grep -oE '<node [^>]*>' | grep -E "$attr" | head -1 |
     grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' ' | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'
 }
 seen()    { [ -n "$(pos "$@")" ]; }
@@ -304,7 +307,7 @@ else
   if sh_ dumpsys window | grep -q 'isKeyguardShowing=true'; then
     [ -n "${TAB_PATTERN:-}" ] || finish "FAIL: the $DEVNAME is locked (pass its pattern in TAB_PATTERN)"
     sh_ input swipe 600 1700 600 600 250; sleep 1.2
-    read -r x1 y1 x2 y2 <<<"$(sh_ "rm -f /sdcard/hp.xml; uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; grep -oE '<node [^>]*lockPatternView[^>]*>' /sdcard/hp.xml" | grep -oE 'bounds="[^"]*"' | head -1 | grep -oE '[0-9]+' | tr '\n' ' ')"
+    read -r x1 y1 x2 y2 <<<"$(screen_xml | grep -oE '<node [^>]*lockPatternView[^>]*>' | grep -oE 'bounds="[^"]*"' | head -1 | grep -oE '[0-9]+' | tr '\n' ' ')"
     [ -n "${y2:-}" ] || finish "FAIL: couldn't find the $DEVNAME's pattern pad"
     cell=$(( (x2 - x1) / 3 )); cmd=""
     for k in $(seq 0 $(( ${#TAB_PATTERN} - 1 ))); do d=${TAB_PATTERN:$k:1}; cx=$(( x1 + cell/2 + ((d-1)%3)*cell )); cy=$(( y1 + cell/2 + ((d-1)/3)*cell ))
@@ -334,6 +337,13 @@ UP=""; upright && UP=1
 ok "Pair and connect" "$([ -n "$UP" ] && echo upright || echo sideways)"
 read -r SW SH <<<"$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2 | tr x ' ')"
 if [ -n "$UP" ]; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH/2)); fi
+
+# ONLY=real (with REAL_PC=1): just pair, then the real-PC part; for re-checking this PC's side quickly. No pass is recorded.
+if [ "${ONLY:-}" = real ]; then
+  card "End Session (hold)" -h; sleep 1.5
+  real_pc
+  finish "real-PC check done (not a full run)"
+fi
 
 note "Break test 2 of 9: the controls"
 if [ -n "$UP" ]; then
