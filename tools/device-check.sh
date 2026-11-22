@@ -16,18 +16,24 @@ T="$WORK/testpc"
 export CARGO_TARGET_DIR="$WORK/target"
 mkdir -p "$WORK"
 host_pid=""
+act=""
 cleanup() {
   [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null || true
   adb -s $S uninstall app.homeport >/dev/null 2>&1 || true
   s8 key home >/dev/null 2>&1 || true
   s8 release >/dev/null 2>&1 || true
+  [ -n "${act:-}" ] && claude-station activity stop "$act" >/dev/null 2>&1 || true
   rm -rf "$T" "$CARGO_TARGET_DIR"
 }
 trap cleanup EXIT
 fail() { echo "FAILED: $*"; s8 shot "$WORK/failure.png" >/dev/null 2>&1 && echo "Screenshot: $WORK/failure.png"; exit 1; }
 
 s8 who | grep -q '^free' || { echo "The S8 is in use by another session"; exit 3; }
+if claude-station activity list 2>/dev/null | grep -qi 'device:s8'; then
+  echo "Another session has announced it is using the S8:"; claude-station activity list | grep -i 'device:s8'; exit 3
+fi
 s8 claim "HomePort device check" >/dev/null
+act=$(claude-station activity start --name "HomePort device check" --what "Checking HomePort taps and controls" --needs device:S8 --minutes 10 2>/dev/null | tail -1 || true)
 adb -s $S shell media volume --stream 3 --set 0 >/dev/null 2>&1 || true
 
 echo "== Building the test PC program and the phone app"
