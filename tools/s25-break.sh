@@ -29,6 +29,7 @@ res() { echo "$1" | tee -a "$OUT"; }
 focus() { sh_ dumpsys window | grep -m1 mCurrentFocus; }
 host_pid=""; listen_pid=""; guard=""
 finish() {
+  case "$1" in FAIL*) sh_ screencap -p /sdcard/hp.png && $A -s "$S" pull /sdcard/hp.png "$W/failure.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png; echo "Screenshot: $W/failure.png";; esac
   if [ "$TARGET" = s25 ]; then sh_ am start -n com.anthropic.claude/.mainactivity.MainActivity >/dev/null 2>&1; S25_KEEP_SOUND=1 $H off >/dev/null 2>&1
   else sh_ input keyevent KEYCODE_HOME >/dev/null 2>&1; PATH=$HOME/.local/bin:$PATH s8 release >/dev/null 2>&1; fi
   [ -n "$guard" ] && kill "$guard" 2>/dev/null
