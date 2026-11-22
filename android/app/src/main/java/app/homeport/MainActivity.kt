@@ -22,7 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -577,7 +579,7 @@ class MainActivity : AppCompatActivity() {
             scope.launch {
                 state = withContext(Dispatchers.IO) {
                     try {
-                        val parts = Core.pair(Core.client(store), c.trim(), deviceName()).split("\n")
+                        val parts = Core.pair(Core.client(store), c.filterNot { it.isWhitespace() }, deviceName()).split("\n")
                         val (id, name) = parts
                         // Either kind of code works on either screen.
                         if (parts.getOrNull(2) == "helper") {
@@ -631,7 +633,7 @@ class MainActivity : AppCompatActivity() {
                             Button(onClick = onBack) { Text("Done") }
                         }
                     }
-                    else -> {
+                    else -> Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
                         if (s is PairState.Failed) {
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -675,6 +677,9 @@ class MainActivity : AppCompatActivity() {
                                 label = { Text("Pairing code") },
                                 placeholder = { Text("homeport1:…") },
                                 minLines = 2,
+                                maxLines = 4,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, autoCorrectEnabled = false),
+                                keyboardActions = KeyboardActions(onGo = { if (code.trim().startsWith("homeport")) pair(code) }),
                             )
                             Spacer(Modifier.height(8.dp))
                             FilledTonalButton(
@@ -1075,6 +1080,7 @@ class MainActivity : AppCompatActivity() {
 }
 
 val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
+    Triple(Icons.Default.DragIndicator, "Handle on the right edge", "Tap it for the controls: keyboard, copy, paste, files and more. Drag it up or down to move it"),
     Triple(Icons.Default.PanTool, "Slide one finger", "Moves the cursor, like a laptop trackpad"),
     Triple(Icons.Default.TouchApp, "Tap", "Left click"),
     Triple(Icons.Default.OpenWith, "Double tap, hold and drag", "Drag or select"),
@@ -1082,13 +1088,13 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
     Triple(Icons.Default.Mouse, "Three-finger tap", "Middle click"),
     Triple(Icons.Default.SwapVert, "Two-finger slide", "Scroll"),
     Triple(Icons.Default.ZoomIn, "Pinch", "Zoom in; the picture then follows the cursor, and two fingers move it"),
-    Triple(Icons.Default.Keyboard, "Keyboard button", "Type, with Esc, Ctrl, Alt, arrows and F-keys above the keyboard"),
+    Triple(Icons.Default.Keyboard, "Keyboard", "In the controls. Type, with Copy, Paste, Esc, Ctrl, Alt, arrows and F-keys above the keyboard"),
 )
 
 private val CLIP_FILES = listOf(
     "Copy and paste" to "Text you copy on the PC goes straight to the phone's clipboard. Text you copy on the phone goes to the PC when you connect.",
-    "Paste on the PC" to "Tap \"Send\" in the toolbar, then \"Paste phone clipboard\": what you copied on the phone is pasted where the PC's cursor is. (In a terminal, use the PC's own paste instead.)",
-    "Send files to the PC" to "Tap \"Send\" in the toolbar, then \"File…\", or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
+    "Paste on the PC" to "Open the controls (the handle on the right edge) and tap \"Paste\": what you copied on the phone is pasted where the PC's cursor is. (In a terminal, use the PC's own paste instead.)",
+    "Send files to the PC" to "Open the controls and tap \"Send File\", or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
     "Get files from the PC" to "While connected, choose \"Send files\" in Homeport on the PC or its tray icon. They land in the Homeport folder inside the phone's Downloads.",
 )
 
@@ -1101,7 +1107,7 @@ private val WAKE = listOf(
 private val TROUBLE = listOf(
     "\"Screen sharing isn't allowed\"" to "On the PC, open Homeport and click \"Allow screen sharing\" once, then answer KDE's window.",
     "Can't reach the PC" to "The PC must be on and logged in to Desktop Mode, with Homeport showing \"Ready\".",
-    "Choppy picture" to "Pick a lower quality from the toolbar while connected, or in Settings.",
+    "Choppy picture" to "Pick a lower quality under \"Quality\" in the controls while connected, or in Settings.",
     "Lost a phone" to "On the PC, open Homeport → Phones and remove it. It's blocked right away.",
 )
 

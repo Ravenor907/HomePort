@@ -61,6 +61,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -375,6 +379,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         Core.key(session, Keys.forChar('c')!!, true)
         Core.key(session, Keys.forChar('c')!!, false)
         Core.key(session, Keys.LEFTCTRL, false)
+        toast("Copied on the PC")
     }
 
     private fun sendFiles() {
@@ -600,6 +605,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun back() {
         when {
             showQuality -> { showQuality = false; updateLayers() }
+            showHelp -> { showHelp = false; store.gestureHelpSeen = true; updateLayers() }
+            shortcutMenu || screenMenu -> { shortcutMenu = false; screenMenu = false }
             panelOpen -> { panelOpen = false; shortcutMenu = false; screenMenu = false }
             keysVisible -> { keysVisible = false; keyInput.hide(); updateLayers() }
             phase != Phase.Live -> finish()
@@ -671,9 +678,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Modifier
                         .align(Alignment.TopEnd)
                         .offset { IntOffset(0, handleYPx.roundToInt()) }
-                        .width(10.dp).height(44.dp)
-                        .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                        .background(Color(0x38FFFFFF))
+                        .width(36.dp).height(44.dp)
+                        .semantics { contentDescription = "Controls"; role = Role.Button }
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -703,10 +709,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                                 }
                             }
                         },
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                    Box(
+                        Modifier.width(10.dp).fillMaxHeight()
+                            .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                            .background(Color(0x38FFFFFF)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                        }
                     }
                 }
             }
@@ -721,9 +734,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         Column(
             Modifier.fillMaxHeight().fillMaxWidth(0.70f).background(glass)
                 .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 // Header
                 Row(
                     Modifier.fillMaxWidth(),
@@ -741,6 +757,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PanelButton(Icons.Default.Keyboard, "Keyboard", keysVisible, Modifier.weight(1f)) {
                             keysVisible = !keysVisible
+                            if (keysVisible) panelOpen = false
                             if (keysVisible) keyInput.show() else keyInput.hide()
                             updateLayers()
                         }
@@ -758,8 +775,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PanelButton(Icons.Default.ContentCopy, "Copy", false, Modifier.weight(1f), tint = GoodGreen) { copyClipboard() }
-                        PanelButton(Icons.Default.ContentPaste, "Paste", false, Modifier.weight(1f), tint = GoodGreen) { pasteClipboard() }
+                        PanelButton(Icons.Default.ContentCopy, "Copy", false, Modifier.weight(1f), tint = GoodGreen) { panelOpen = false; copyClipboard() }
+                        PanelButton(Icons.Default.ContentPaste, "Paste", false, Modifier.weight(1f), tint = GoodGreen) { panelOpen = false; pasteClipboard() }
                     }
                 }
                 // Secondary row
@@ -814,7 +831,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             Button(
                 onClick = { finish() },
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White),
             ) {
                 Icon(Icons.Default.PowerSettingsNew, null)
                 Spacer(Modifier.width(8.dp))

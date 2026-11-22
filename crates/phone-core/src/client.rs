@@ -216,9 +216,14 @@ impl Client {
             "couldn't reach the PC (is Homeport running there?)"
         };
         self.rt.block_on(async {
-            let conn = tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_PAIR))
-                .await
-                .context(unreachable)??;
+            let conn = match tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_PAIR)).await {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(e)) => {
+                    tracing::info!("pairing connect failed: {e:#}");
+                    anyhow::bail!(unreachable)
+                }
+                Err(_) => anyhow::bail!(unreachable),
+            };
             let (mut send, mut recv) = conn.open_bi().await?;
             proto::write_msg(&mut send, &PairRequest { secret: code.secret, device_name: device_name.into() }).await?;
             send.finish()?;

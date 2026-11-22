@@ -19,6 +19,8 @@ v=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.0"$/\1/p' Cargo.toml | head -n 1)
 for g in android/app/build.gradle.kts android/wakehelper/build.gradle.kts; do
   grep -qE "versionName = .*\"$v\"" "$g" || { echo "$g doesn't say versionName = \"$v\""; exit 1; }
 done
+meta=packaging/flatpak/io.github.ravenor907.Homeport.metainfo.xml
+grep -m1 '<release ' "$meta" | grep -q "version=\"$v\"" || { echo "$meta: the newest <release> isn't $v (PCs would show the old version)"; exit 1; }
 
 [ -d "$HOME/.config/homeport/flatpak-gpg" ] || { echo "The update key (~/.config/homeport/flatpak-gpg) is missing: PCs couldn't update themselves from this release"; exit 1; }
 
