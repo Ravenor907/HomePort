@@ -48,7 +48,8 @@ shot()  { sh_ screencap -p /sdcard/hp.png >/dev/null 2>&1 && $A -s "$S" pull /sd
 crash() { sh_ logcat -d -b crash -t "'$crash_since'" 2>/dev/null | grep -A40 "Process: $PKG" > "$W/crash.txt"; [ -s "$W/crash.txt" ] || { rm -f "$W/crash.txt"; return 1; }
           grep -m1 -E 'Caused by' "$W/crash.txt" || grep -m1 -E 'Exception|Error' "$W/crash.txt"; }
 
-kpid=""; real_before=""; HP="flatpak run --command=homeport io.github.ravenor907.Homeport"
+kpid=""; real_before=""; HP="env XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland flatpak run --command=homeport io.github.ravenor907.Homeport"
+REAL_LOG=$HOME/.var/app/io.github.ravenor907.Homeport/.local/state/homeport/dev.log   # this PC's own Homeport writes here
 host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; MAIN=$BASHPID
 cleanup() {
   [ -n "$CLEANED" ] && return; CLEANED=1
@@ -100,11 +101,12 @@ front_is_terminal() { [ "$(kwin_js 'print("hpcheck:" + (workspace.activeWindow ?
 # This PC's own Homeport and desktop: the keyboard helper in KDE, a real click, real typing. Types only
 # into a full-screen terminal it opens itself, and only while that terminal is the active window.
 real_pc() {
-  local st r code typed t0 i n
+  local st r code typed m0 i n
+  rsince() { tail -n +"$1" "$REAL_LOG"; }
   note "Real PC: the automatic keyboard, a click and typing on this PC's own desktop"
   st=$($HP textfocus status 2>&1 | tail -1)
   case "$st" in ok*) ok "Real PC: Homeport is KDE's keyboard helper" ;; *) bad "Real PC: Homeport is KDE's keyboard helper" "$st"; return ;; esac
-  journalctl --user -u io.github.ravenor907.Homeport.service -b --no-pager -o cat | grep -E ' (connected|disconnected)\.' | tail -1 | grep -q ' connected\.' &&
+  grep -E ' (connected|disconnected)\.$' "$REAL_LOG" | tail -1 | grep -q ' connected\.$' &&
     { bad "Real PC check" "a phone is connected to this PC right now"; return; }
   real_before=$($HP devices 2>&1); devices0=$real_before
   code=$(timeout 15 $HP pair 2>&1 | grep -oE 'homeport1:[^ ]+'); [ -n "$code" ] || { bad "Real PC: pairing code" "none"; return; }
@@ -117,8 +119,8 @@ real_pc() {
   kpid=$!; sleep 3
   kwin_js "var f=null; workspace.windowList().forEach(function(w){ if (w.pid == $kpid) f = w; }); if (f) workspace.activeWindow = f; print('hpcheck:' + (f ? 1 : 0));" >/dev/null
   front_is_terminal || { bad "Real PC: the test terminal is the active window" "it isn't; nothing was typed or clicked"; return; }
-  t0=$(date '+%Y-%m-%d %H:%M:%S'); need "Connect now"
-  r=1; for i in $(seq 1 25); do journalctl --user -u io.github.ravenor907.Homeport.service --since "$t0" --no-pager -o cat | grep -q ' connected\.' && { r=0; break; }; mine; sleep 1; done
+  m0=$(wc -l < "$REAL_LOG"); need "Connect now"
+  r=1; for i in $(seq 1 25); do rsince "$m0" | grep -q ' connected\.$' && { r=0; break; }; mine; sleep 1; done
   check $r "Real PC: the phone connects" "$i s"; [ "$r" = 0 ] || return
   sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Real PC: a text box that already had focus doesn't pop the keyboard up on connecting"
   if front_is_terminal; then
@@ -132,9 +134,10 @@ real_pc() {
   kill "$kpid" 2>/dev/null; kpid=""; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5
-  n=$(journalctl --user -u io.github.ravenor907.Homeport.service --since "$t0" --no-pager -o cat | grep -c 'KDE refused a click')
+  n=$(rsince "$m0" | grep -c 'KDE refused a click')
   res "Real PC: clicks KDE refused at first and Homeport retried: $n"
-  journalctl --user -u io.github.ravenor907.Homeport.service --since "$t0" --no-pager -o cat | grep -q 'input not delivered\|refused a click twice'; r=$?; [ "$r" = 1 ]; check $? "Real PC: every click and key was delivered"
+  rsince "$m0" | grep -q 'text focus: sent to'; check $? "Real PC: the PC told the phone about text focus"
+  rsince "$m0" | grep -q 'input not delivered\|refused a click twice'; r=$?; [ "$r" = 1 ]; check $? "Real PC: every click and key was delivered"
   real_forget
   [ "$($HP devices 2>&1 | wc -l)" = "$(echo "${devices0:-}" | wc -l)" ]; check $? "Real PC: the test phone was removed from this PC again"
 }
