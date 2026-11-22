@@ -78,7 +78,7 @@ taps() { local n; n=$(wc -l < "$T/host.log"); s8 tap 700 360 >/dev/null; sleep 2
 taps || fail "a tap in Trackpad mode didn't reach the PC as a click"
 s8 tap Controls >/dev/null; s8 waitfor 'End Session' 5 >/dev/null || fail "the handle didn't open the panel"
 mode=$(s8 ui --all | grep -oE "TextView '(Touch|Trackpad)'" | head -1)
-s8 tap "${mode//*\'/}" >/dev/null 2>&1 || s8 tap 1208 260 >/dev/null
+s8 tap "$(sed "s/^[^']*'\([^']*\)'.*/\1/" <<<"$mode")" >/dev/null 2>&1 || s8 tap 1208 260 >/dev/null
 s8 swipe 960 480 960 120 400 >/dev/null; sleep 1
 s8 find 'End Session' | grep -q 'End Session' || fail "End Session can't be reached in the panel"
 s8 find 'Help' | grep -q 'Help' || fail "Help can't be reached in the panel"
