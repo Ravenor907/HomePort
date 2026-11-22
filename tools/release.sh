@@ -30,6 +30,7 @@ git fetch -q origin main
 git diff --quiet HEAD || { echo "There are uncommitted changes; commit and push them first"; exit 1; }
 sha=$(git rev-parse HEAD)
 [ "$sha" = "$(git rev-parse origin/main)" ] || { echo "main and GitHub's main differ; push or pull first"; exit 1; }
+[ -f "$HOME/.cache/homeport/checked/$sha" ] || { echo "This commit hasn't passed tools/device-check.sh (S8 + test PC); run it first, then the regression list (docs/qa/regressions.md)"; exit 1; }
 
 echo "== Tests (homeport-build container)"
 distrobox enter homeport-build -- sh -c 'cd "'"$PWD"'" && ~/.cargo/bin/cargo test --workspace -q'
