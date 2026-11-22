@@ -117,6 +117,7 @@ res "Pair and connect: ok ($(upright && echo upright || echo sideways))"
 read SW SH <<<"$(screen_wh)"
 if upright; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH/2)); fi
 
+sh_ screencap -p /sdcard/hp.png && $A -s "$S" pull /sdcard/hp.png "$W/session.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png
 note "Break test 2 of 8: 20 fast taps"
 n=$(clicks $px $py 20); [ "$n" -ge 20 ] && res "20 fast taps on the picture: ok ($n clicks)" || res "20 fast taps on the picture: FAIL (only $n clicks)"
 
