@@ -32,7 +32,8 @@ guard=""
 mine() { $H released 2>/dev/null | grep -qi yes && finish "stopped: you took the phone back"; focus | grep -q "$PKG" || finish "stopped: another app was in front ($(focus | grep -oE '[a-z.]+/' | head -1))"; }
 # Center of the first element whose text or description is exactly $1 (or class $1 with -c).
 pos() {
-  local attr='(text|content-desc)="'"$1"'"'; [ "${2:-}" = -c ] && attr='class="'"$1"'"'
+  local t; t=$(printf '%s' "$1" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
+  local attr='(text|content-desc)="'"$t"'"'; [ "${2:-}" = -c ] && attr='class="'"$t"'"'
   sh_ "uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; grep -oE '<node [^>]*>' /sdcard/hp.xml" | grep -E "$attr" | head -1 |
     grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' ' | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'
 }
