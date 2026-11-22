@@ -96,6 +96,7 @@ import kotlin.math.roundToInt
 
 /** The remote-control screen: the PC's picture, touch controls and a floating toolbar. */
 private const val END_HOLD_MS = 3000
+private const val LEFT_BUTTON = 272
 private const val CARD_HIDE_MS = 10_000L
 
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
@@ -156,8 +157,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var pcTextFocus = false
     /** False until the PC's first TextFocus of this connection (its state at connect) has arrived. */
     private var textFocusSeen = false
-    /** A text box already had focus when we connected: the keyboard waits for the first tap. */
-    private var kbOnNextTap = false
     private val typedClear = Runnable { typedText = "" }
     private var imeBottom = 0
     private var imeInset = 0
@@ -237,7 +236,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
         root.setOnTouchListener { _, e ->
             // A touch that starts below the picture in portrait belongs to the touchpad until it ends.
-            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) padActive = portrait && e.y > video.top + video.height
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) padActive = portrait && e.y > videoBox.bottom
             if (padActive) padGestures.onTouch(e) else gestures.onTouch(e)
         }
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
@@ -344,12 +343,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         textFocusSeen = true
         pcTextFocus = active
         // A box that already had focus when we connected doesn't pop the keyboard over the picture:
-        // it opens on the first tap instead (see button()).
-        kbOnNextTap = first && active
+        // it opens on the next tap instead (see button()).
         val did = when {
             !autoKb -> "ignored (automatic keyboard is off)"
             active && keysVisible -> "already open"
-            first && active -> "waiting for the first tap (the box had focus before connecting)"
+            first && active -> "waiting for a tap (the box had focus before connecting)"
             active -> { setKeyboard(true, auto = true); "opened keyboard" }
             keysVisible && kbAuto -> { setKeyboard(false); "closed keyboard (it was opened automatically)" }
             keysVisible -> "left keyboard open (opened by hand)"
@@ -374,7 +372,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         // A new connection may be to a PC that draws its own pointer.
         pointer.clear()
         pcCursorKnown = false
-        textFocusSeen = false; pcTextFocus = false; kbOnNextTap = false
+        textFocusSeen = false; pcTextFocus = false
         shortcuts = emptyList()
         screens = emptyList()
         phase = Phase.Connecting
@@ -616,9 +614,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             video.layoutParams = lp
         }
         videoBottomPx = if (portrait) vh else 0
-        val box = videoBox.layoutParams as FrameLayout.LayoutParams
-        val boxH = if (portrait) vh else -1
-        if (box.height != boxH) { box.height = boxH; videoBox.layoutParams = box }
+        applyBox()
         video.pivotX = 0f; video.pivotY = 0f
         updateSpeed(vw)
         // The video's new size is only known after layout.
@@ -718,7 +714,26 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     /** Size of the picture's area: the top box upright, the whole screen sideways. */
     private fun areaW() = root.width.toFloat()
-    private fun areaH() = if (portrait) video.height.toFloat() else root.height.toFloat()
+    private fun areaH() = if (portrait) boxH().toFloat() else root.height.toFloat()
+
+    /** Height of the picture's box upright: the strip under the top edge, or while typing all the room above the keys. */
+    private fun boxH(): Int {
+        val strip = video.layoutParams.height.takeIf { it > 0 } ?: video.height
+        return if (typing) max(strip, root.height - imeBottom - keysView.height) else strip
+    }
+
+    private fun applyBox() {
+        val lp = videoBox.layoutParams as FrameLayout.LayoutParams
+        val h = if (portrait) boxH() else -1
+        if (lp.height != h) { lp.height = h; videoBox.layoutParams = lp }
+    }
+
+    /** Zoom while typing: PC text about as large as the phone's own (a 13 px letter about 10 dp), 2x to 5x. */
+    private fun typingZoom(): Float {
+        val pcW = if (pointerScreenW > 0) pointerScreenW else videoW
+        if (video.width == 0 || pcW <= 0) return 2f
+        return (10f * resources.displayMetrics.density * pcW / (13f * video.width)).coerceIn(2f, 5f)
+    }
 
     /**
      * Keeps the picture covering its area (offset `o` of the picture in the area, size `s`, area
@@ -789,13 +804,15 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     /** Re-aims the picture while typing (keyboard or keys bar changed size). */
     private fun retarget() {
         if (!typing || video.width == 0) return
-        val z = 2f
+        applyBox()
+        val z = typingZoom()
         animateCamera(z, camTx(z, cursorX), camTy(z, cursorY))
     }
 
     private fun exitTyping() {
         if (!typing) return
         typing = false
+        applyBox()
         val s = savedCam ?: return
         savedCam = null
         animateCamera(s.zoom, s.tx, s.ty) {
@@ -848,17 +865,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     override fun button(code: Int, pressed: Boolean) {
         if (pressed) DevLog.i("touch", "click button=$code mode=${if (touchMode) "touch" else "trackpad"}")
         if (session != 0L) Core.button(session, code, pressed)
-        // First tap after connecting to a PC whose text box already had focus: if the box still has it a
-        // moment later (the tap didn't move focus away), open the keyboard.
-        if (!pressed && kbOnNextTap && autoKb) {
-            kbOnNextTap = false
+        // A tap while a text box on the PC has focus (it already had it, or the tap moved between two
+        // boxes, which the PC doesn't report as a change): if the box still has focus a moment later,
+        // open the keyboard.
+        if (!pressed && code == LEFT_BUTTON && autoKb && pcTextFocus && !keysVisible) {
             val my = attempt
             root.postDelayed({
                 if (attempt == my && phase == Phase.Live && autoKb && pcTextFocus && !keysVisible) {
                     setKeyboard(true, auto = true)
-                    DevLog.i("textfocus", "first tap with a focused text box: opened keyboard")
+                    DevLog.i("textfocus", "tap with a focused text box: opened keyboard")
                 }
-            }, 350)
+            }, 450)
         }
     }
 
@@ -1389,46 +1406,72 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     @Composable
     private fun KeysBar() {
+        val slim = !portrait   // sideways the phone keyboard leaves little room: one thin row
         Column(Modifier.fillMaxWidth()) {
-        // What the phone has sent lately, so it can be checked even when the PC is slow to show it.
-        Text(
-            "Typed: $typedText", color = Color.White, fontSize = 13.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().background(Color(0xFF0D47A1)).padding(horizontal = 10.dp, vertical = 5.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().background(glass).horizontalScroll(rememberScrollState()).padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            KeyChip("Hide") { setKeyboard(false) }
-            KeyChip("Copy") { copyClipboard() }
-            KeyChip("Paste") { pasteClipboard() }
-            KeyChip("Esc") { key(Keys.ESC) }
-            KeyChip("Tab") { key(Keys.TAB) }
-            KeyChip("Ctrl", ctrl) { ctrl = !ctrl }
-            KeyChip("Alt", alt) { alt = !alt }
-            KeyChip("Super", meta) { meta = !meta }
-            KeyChip("←") { key(Keys.LEFT) }
-            KeyChip("↑") { key(Keys.UP) }
-            KeyChip("↓") { key(Keys.DOWN) }
-            KeyChip("→") { key(Keys.RIGHT) }
-            KeyChip("Home") { key(Keys.HOME) }
-            KeyChip("End") { key(Keys.END) }
-            KeyChip("PgUp") { key(Keys.PAGEUP) }
-            KeyChip("PgDn") { key(Keys.PAGEDOWN) }
-            KeyChip("Del") { key(Keys.DELETE) }
-            Keys.F.forEachIndexed { i, code -> KeyChip("F${i + 1}") { key(code) } }
-        }
+            // What the phone has sent lately, so it can be checked even when the PC is slow to show it.
+            if (!slim) {
+                Text(
+                    "Typed: $typedText", color = Color.White, fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().background(Color(0xFF0D47A1)).padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+            Row(Modifier.fillMaxWidth().background(glass), verticalAlignment = Alignment.CenterVertically) {
+                // Always in reach, whatever the row is scrolled to: closes the keyboard.
+                Row(
+                    Modifier.padding(start = 6.dp, top = if (slim) 3.dp else 6.dp, bottom = if (slim) 3.dp else 6.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary)
+                        .clickable { setKeyboard(false) }
+                        .semantics { contentDescription = "Hide"; role = Role.Button }
+                        .padding(horizontal = 12.dp, vertical = if (slim) 5.dp else 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.KeyboardHide, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Close", color = Color.White, fontWeight = FontWeight.Medium)
+                }
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = if (slim) 3.dp else 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (slim && typedText.isNotEmpty()) {
+                        Text(
+                            "Typed: $typedText", color = Color.White, fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0D47A1))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+                    KeyChip("Copy", slim = slim) { copyClipboard() }
+                    KeyChip("Paste", slim = slim) { pasteClipboard() }
+                    KeyChip("Esc", slim = slim) { key(Keys.ESC) }
+                    KeyChip("Tab", slim = slim) { key(Keys.TAB) }
+                    KeyChip("Ctrl", ctrl, slim) { ctrl = !ctrl }
+                    KeyChip("Alt", alt, slim) { alt = !alt }
+                    KeyChip("Super", meta, slim) { meta = !meta }
+                    KeyChip("←", slim = slim) { key(Keys.LEFT) }
+                    KeyChip("↑", slim = slim) { key(Keys.UP) }
+                    KeyChip("↓", slim = slim) { key(Keys.DOWN) }
+                    KeyChip("→", slim = slim) { key(Keys.RIGHT) }
+                    KeyChip("Home", slim = slim) { key(Keys.HOME) }
+                    KeyChip("End", slim = slim) { key(Keys.END) }
+                    KeyChip("PgUp", slim = slim) { key(Keys.PAGEUP) }
+                    KeyChip("PgDn", slim = slim) { key(Keys.PAGEDOWN) }
+                    KeyChip("Del", slim = slim) { key(Keys.DELETE) }
+                    Keys.F.forEachIndexed { i, code -> KeyChip("F${i + 1}", slim = slim) { key(code) } }
+                }
+            }
         }
     }
 
     @Composable
-    private fun KeyChip(label: String, on: Boolean = false, onClick: () -> Unit) {
+    private fun KeyChip(label: String, on: Boolean = false, slim: Boolean = false, onClick: () -> Unit) {
         Box(
             Modifier.clip(RoundedCornerShape(10.dp))
                 .background(if (on) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = if (slim) 5.dp else 10.dp),
         ) {
             Text(label, color = Color.White, fontWeight = FontWeight.Medium)
         }

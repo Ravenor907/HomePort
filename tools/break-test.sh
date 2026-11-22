@@ -5,6 +5,7 @@
 #   TARGET=s8  tools/break-test.sh          Claude's test phone (Android 9)          = tools/device-check.sh
 #   TARGET=tab TAB_PATTERN=... tools/break-test.sh   the shared tablet (Android 14), over Wi-Fi
 #   TARGET=s25 S25_CONSENT=yes tools/break-test.sh   the owner's phone: ask for a yes before EVERY run
+#   SIDEWAYS=1 TARGET=s8|tab tools/break-test.sh     the same with the device turned sideways (put back afterwards)
 #   REAL_PC=1 TARGET=s8 tools/break-test.sh   also checks THIS PC's installed Homeport at the end: the
 #       automatic keyboard through KDE, a real click and real typing. It opens a full-screen terminal on
 #       the desktop for about 20 s and types only into that; ask the owner first.
@@ -50,7 +51,7 @@ crash() { sh_ logcat -d -b crash -t "'$crash_since'" 2>/dev/null | grep -A40 "Pr
 
 kpid=""; real_before=""; HP="env XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland flatpak run --command=homeport io.github.ravenor907.Homeport"
 REAL_LOG=$HOME/.var/app/io.github.ravenor907.Homeport/.local/state/homeport/dev.log   # this PC's own Homeport writes here
-host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; MAIN=$BASHPID
+rot0=""; host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; MAIN=$BASHPID
 cleanup() {
   [ -n "$CLEANED" ] && return; CLEANED=1
   if [ -n "$on_device" ]; then
@@ -61,12 +62,13 @@ cleanup() {
       S25_KEEP_SOUND=1 $H off >/dev/null 2>&1
     else
       sh_ input keyevent KEYCODE_HOME >/dev/null 2>&1
+      [ -n "$rot0" ] && { set -- $rot0; sh_ settings put system user_rotation "$2"; sh_ settings put system accelerometer_rotation "$1"; } >/dev/null 2>&1
       [ -n "$asleep0" ] && sh_ input keyevent KEYCODE_SLEEP >/dev/null 2>&1
     fi
     sh_ pm uninstall $PKG >/dev/null 2>&1
     sh_ rm -f /sdcard/hp.xml /sdcard/hp.png >/dev/null 2>&1
   fi
-  [ -n "$kpid" ] && kill "$kpid" 2>/dev/null
+  close_terminal
   real_forget
   [ -n "$guard" ] && kill "$guard" 2>/dev/null
   [ -n "$TOOL" ] && $TOOL release >/dev/null 2>&1
@@ -79,6 +81,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT
 
+# Closes the test terminal on this PC's desktop (ending what runs inside it first, or Konsole asks to confirm).
+close_terminal() {
+  [ -n "$kpid" ] || return 0
+  pkill -f "$W/typed.txt" 2>/dev/null; sleep 0.5
+  kill "$kpid" 2>/dev/null; sleep 0.5; kill -9 "$kpid" 2>/dev/null
+  kpid=""
+}
 # Removes the test phone from this PC's real Homeport again (REAL_PC=1 pairs it for a minute).
 real_forget() {
   [ -n "$real_before" ] || return 0
@@ -131,10 +140,11 @@ real_pc() {
       grep -q hpcheck "$typed" 2>/dev/null; check $? "Real PC: typing from the phone arrives while Homeport is KDE's keyboard helper" "" "the terminal got: '$(head -c 40 "$typed" 2>/dev/null)'"
     else bad "Real PC: typing" "the test terminal lost focus; nothing was typed"; fi
   else bad "Real PC: click and typing" "the test terminal lost focus; nothing was clicked or typed"; fi
-  kill "$kpid" 2>/dev/null; kpid=""; sleep 1
+  close_terminal; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5
   n=$(rsince "$m0" | grep -c 'KDE refused a click')
+  pgrep -f "$W/typed.txt" >/dev/null; r=$?; [ "$r" = 1 ]; check $? "Real PC: the test terminal is closed again"
   res "Real PC: clicks KDE refused at first and Homeport retried: $n"
   rsince "$m0" | grep -q 'text focus: sent to'; check $? "Real PC: the PC told the phone about text focus"
   rsince "$m0" | grep -q 'input not delivered\|refused a click twice'; r=$?; [ "$r" = 1 ]; check $? "Real PC: every click and key was delivered"
@@ -317,6 +327,10 @@ else
   fi
 fi
 
+if [ "${SIDEWAYS:-}" = 1 ] && [ "$TARGET" != s25 ]; then
+  rot0="$(sh_ settings get system accelerometer_rotation | tr -d '\r') $(sh_ settings get system user_rotation | tr -d '\r')"
+  sh_ settings put system accelerometer_rotation 0; sh_ settings put system user_rotation 1; sleep 1
+fi
 note "Break test 1 of 9: opening the test copy and pairing"
 for try in 1 2 3; do
   sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
