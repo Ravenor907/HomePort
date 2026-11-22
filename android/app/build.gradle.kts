@@ -40,7 +40,14 @@ android {
     }
 
     buildTypes {
+        // Test copy: installs beside the real app (app.homeport.dev), so tests never touch the owner's app or its data.
+        debug {
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            manifestPlaceholders["appLabel"] = "Homeport test"
+        }
         release {
+            manifestPlaceholders["appLabel"] = "Homeport"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

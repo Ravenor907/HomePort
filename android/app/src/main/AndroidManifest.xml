@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
-        android:label="Homeport"
+        android:label="${appLabel}"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/no_backup"
@@ -37,7 +37,7 @@
         <activity
             android:name=".ShareActivity"
             android:exported="true"
-            android:label="Homeport"
+            android:label="${appLabel}"
             android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
