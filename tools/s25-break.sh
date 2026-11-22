@@ -40,7 +40,7 @@ pos() {
 }
 tapon() { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
 need() { tapon "$@" || finish "FAIL: couldn't find '$1' on the screen"; }
-waitfor() { for _ in $(seq 1 "$2"); do [ -n "$(pos "$1")" ] && return 0; sleep 1; done; return 1; }
+waitfor() { for _ in $(seq 1 "$2"); do [ -n "$(pos "$1")" ] && return 0; mine; sleep 1; done; return 1; }
 mark() { wc -l < "$T/host.log"; }
 since() { tail -n +"$1" "$T/host.log"; }
 start_host() {
@@ -94,7 +94,7 @@ mine; sh_ input swipe 720 1000 720 300 300; sleep 0.6
 need "Pair"
 waitfor "Connect now" 25 || finish "FAIL: pairing didn't finish"
 need "Connect now"
-for _ in $(seq 1 20); do grep -q ' connected\.' "$T/host.log" && break; sleep 1; done
+for _ in $(seq 1 20); do grep -q ' connected\.' "$T/host.log" && break; mine; sleep 1; done
 sleep 2; tapon "Got it" && sleep 0.8
 res "Pair and connect: ok ($(upright && echo upright || echo sideways))"
 
@@ -127,29 +127,29 @@ tapon "Hide"; sleep 1
 
 note "Break test 6 of 8: the PC disappears and comes back"
 stop_host
-ok=""; for i in $(seq 1 40); do [ -n "$(pos "Try again")" ] && { ok=1; break; }; [ $((i % 3)) = 0 ] && note "Waiting for the app to notice the PC is gone ($i s)"; sleep 1; done
+ok=""; for i in $(seq 1 40); do [ -n "$(pos "Try again")" ] && { ok=1; break; }; [ $((i % 3)) = 0 ] && note "Waiting for the app to notice the PC is gone ($i s)"; mine; sleep 1; done
 [ -n "$ok" ] && res "PC gone: the app says so within ${i} s: ok" || res "PC gone: FAIL (no 'Try again' after 40 s)"
 start_host; m=$(mark)
 tapon "Try again"
-for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; sleep 1; done
+for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; mine; sleep 1; done
 since "$m" | grep -q ' connected\.' && res "Try again reconnects: ok (${i} s)" || res "Try again reconnects: FAIL"
 sleep 2; n=$(clicks $px $py 2); [ "$n" -ge 2 ] && res "Taps after reconnecting: ok" || res "Taps after reconnecting: FAIL ($n of 2)"
 
 note "Break test 7 of 8: End Session and reconnect"
 panel_open; need "End Session"; sleep 1.5
 m=$(mark); need "Test PC (break test)"
-for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; sleep 1; done
+for i in $(seq 1 25); do since "$m" | grep -q ' connected\.' && break; mine; sleep 1; done
 since "$m" | grep -q ' connected\.' && res "End Session, then reconnect from the list: ok" || res "End Session, then reconnect: FAIL"
 sleep 2; panel_open; need "End Session"; sleep 1.5
 
 note "Break test 8 of 8: Wake PC (test PC switched off)"
 stop_host; sleep 1; : > "$W/wake.log"
 if tapon "Wake PC"; then
-  for i in $(seq 1 10); do grep -q "ffffffffffff$mac" "$W/wake.log" && break; sleep 1; done
+  for i in $(seq 1 10); do grep -q "ffffffffffff$mac" "$W/wake.log" && break; mine; sleep 1; done
   w=$(grep -c "ffffffffffff$mac" "$W/wake.log")
   [ "$w" -gt 0 ] && res "Wake PC sent wake signals for this PC's network card: ok ($w packets)" || res "Wake PC: FAIL (no wake signal for $mac reached the PC)"
   start_host
-  for i in $(seq 1 30); do [ -z "$(pos "Wake PC")" ] && [ -n "$(pos "Test PC (break test)")$(pos "End Session")" ] && break; sleep 1; done
+  for i in $(seq 1 30); do [ -z "$(pos "Wake PC")" ] && [ -n "$(pos "Test PC (break test)")$(pos "End Session")" ] && break; mine; sleep 1; done
   sleep 2; res "After waking, the app noticed the PC is back: $( [ -z "$(pos "Waiting for Test PC (break test) to come online…")" ] && echo ok || echo FAIL)"
 else res "Wake PC: FAIL (no Wake PC button on the PC's card)"; fi
 
