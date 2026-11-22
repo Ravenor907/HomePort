@@ -1,5 +1,5 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-22 07:15, by the HomePort coordinator session (long session; next one should start inside a HomePort project so it can post pictures).
+**Last updated:** 2026-11-22 09:30. Start the next session inside a HomePort project (it can post pictures there).
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-21-history.md.
 
@@ -13,11 +13,13 @@ Routine steps (device check, release, installs) on the lighter model at low effo
 - **Evidence:** `tools/check.sh` passes; full break test passes on the S8 (17 checks, recorded for 46d4b1a). S25 break test: first 8 checks passed twice, both runs stopped when the owner used the phone (by design).
 - **PC state:** HomePort runs with `RUST_LOG=…debug` set via `systemctl --user set-environment` (until the PC restarts); `net.ipv4.ip_unprivileged_port_start=7` until restart (for the wake listener).
 
-## 2. Next steps, in order
-1. **Release (S):** owner must say "publish". Then: fix RELEASE_NOTES.md for everything above, commit, run `tools/device-check.sh` (records the pass for that exact commit), push (main's pre-push check), `tools/release.sh`.
-2. **S25 break test (S):** ask the owner first, every run (`tools/s25-break.sh`). Open the wake ports for the run: `sudo firewall-cmd --add-port=7/udp --add-port=9/udp`, remove after (password in the vault, "PC admin").
-3. **Not verified yet:** a real sleep and wake of the PC; the sideways card on a real phone; motion smoothness; whether the click retry fixes the owner's real case (read `homeport devlog` after the owner uses it).
-4. **SIGTERM bug (S):** `homeport run` ignores SIGTERM outside the service (regressions.md row 10).
+## 2. Next steps, in order (follow the plan in memory "helper-stall-and-one-worker")
+0. **State 2026-11-22 09:30:** released 0.10 is on all devices. On main, NOT released: zoom fix + upright auto-hiding card with blue lock (b193a94), automatic keyboard PC side (a065d15, proven on this PC). On branch `wip/auto-keyboard-phone` (5df8fb3), UNFINISHED and NOT TESTED: automatic keyboard phone side (round "A" toggle, Settings switch), the Android 14 crash fix for the debug zoom receiver (SessionActivity ~573: the test copy crashed on the S25), break-test changes (TARGET required, S25_CONSENT, DND, keyboard not counted as leaving).
+1. **Break-test upgrade (S), before anything else:** apply `~/.cache/homeport/patch-break-test.py tools/s25-break.sh` on the wip branch (adds TARGET=tab for the Android 14 tablet with TAB_PATTERN from memory at run time, crash-log check, cleanup trap); review it; commit.
+2. **Finish the phone side (M):** one builder, alone in the repo, with a 10-minute stall alarm. check.sh, commit, break test on S8 AND tablet on that commit.
+3. **One S25 run** with the owner's yes (25 s delay, owner puts the phone down; don't open the Claude app during it).
+4. **Publish ask** (0.11), then update all devices.
+5. Not verified: real sleep/wake, sideways card on a real phone, motion smoothness, click-retry on the owner's PC (read `homeport devlog`).
 
 ## 3. One-command tools
 - `tools/device-check.sh`: the full break test on the S8 (records a pass for the release gate). `tools/s25-break.sh`: the same on the S25 (owner's consent each run).
