@@ -741,61 +741,58 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     @Composable
     private fun ControlPanel() {
+        val close = { panelOpen = false; shortcutMenu = false; screenMenu = false }
         Column(
-            Modifier.fillMaxHeight().fillMaxWidth(0.70f).background(glass)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxHeight().fillMaxWidth(0.55f).background(glass)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { DevLog.i("panel", "End Session"); finish() },
+                    modifier = Modifier.height(36.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White),
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("End Session", fontSize = 13.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                if (store.showLatency) LatencyChip()
+                IconButton(onClick = close) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+            }
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Header
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("CONTROLS", color = Color(0xFFAAAAAA), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                    if (store.showLatency) LatencyChip()
-                    IconButton(onClick = { panelOpen = false; shortcutMenu = false; screenMenu = false }) {
-                        Icon(Icons.Default.Close, "Close", tint = Color.White)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OptionButton(Icons.Default.Keyboard, "Keyboard", Modifier.weight(1f), active = keysVisible) {
+                        keysVisible = !keysVisible
+                        DevLog.i("panel", "Keyboard visible=$keysVisible")
+                        if (keysVisible) panelOpen = false
+                        if (keysVisible) keyInput.show() else keyInput.hide()
+                        updateLayers()
                     }
+                    OptionButton(
+                        if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse,
+                        if (touchMode) "Touch" else "Trackpad",
+                        Modifier.weight(1f),
+                    ) {
+                        touchMode = !touchMode
+                        DevLog.i("panel", "mode switch touch=$touchMode")
+                        gestures.touchMode = touchMode
+                        following = false
+                        placePointer()
+                        store.touchMode = touchMode
+                    }
+                    OptionButton(Icons.Default.ContentCopy, "Copy", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
+                    OptionButton(Icons.Default.ContentPaste, "Paste", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
                 }
-                // Primary grid: Keyboard, Mode, Copy, Paste
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PanelButton(Icons.Default.Keyboard, "Keyboard", keysVisible, Modifier.weight(1f)) {
-                            keysVisible = !keysVisible
-                            DevLog.i("panel", "Keyboard visible=$keysVisible")
-                            if (keysVisible) panelOpen = false
-                            if (keysVisible) keyInput.show() else keyInput.hide()
-                            updateLayers()
-                        }
-                        PanelButton(
-                            if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse,
-                            if (touchMode) "Touch" else "Trackpad",
-                            false,
-                            Modifier.weight(1f),
-                        ) {
-                            touchMode = !touchMode
-                            DevLog.i("panel", "mode switch touch=$touchMode")
-                            gestures.touchMode = touchMode
-                            following = false
-                            placePointer()
-                            store.touchMode = touchMode
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PanelButton(Icons.Default.ContentCopy, "Copy", false, Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
-                        PanelButton(Icons.Default.ContentPaste, "Paste", false, Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
-                    }
-                }
-                // Secondary row
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallPanelButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
                     Box(Modifier.weight(1f)) {
-                        SmallPanelButton(Icons.Default.Bolt, "Shortcuts", Modifier.fillMaxWidth(), enabled = shortcuts.isNotEmpty()) { shortcutMenu = true }
+                        OptionButton(Icons.Default.Bolt, "Shortcuts", Modifier.fillMaxWidth(), enabled = shortcuts.isNotEmpty()) { shortcutMenu = true }
                         DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
                             shortcuts.forEach { n ->
                                 DropdownMenuItem(
@@ -811,7 +808,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     Box(Modifier.weight(1f)) {
-                        SmallPanelButton(Icons.Default.Monitor, "Screen", Modifier.fillMaxWidth(), enabled = screens.size >= 2) { screenMenu = true }
+                        OptionButton(Icons.Default.Monitor, "Screen", Modifier.fillMaxWidth(), enabled = screens.size >= 2) { screenMenu = true }
                         DropdownMenu(expanded = screenMenu, onDismissRequest = { screenMenu = false }) {
                             screens.forEachIndexed { i, sc ->
                                 DropdownMenuItem(
@@ -834,67 +831,38 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                             }
                         }
                     }
+                    OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); resetZoom() }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallPanelButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); resetZoom() }
-                    SmallPanelButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
-                    SmallPanelButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OptionButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
+                    OptionButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
+                    Spacer(Modifier.weight(2f))
                 }
-            }
-            Button(
-                onClick = { DevLog.i("panel", "End Session"); finish() },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C), contentColor = Color.White),
-            ) {
-                Icon(Icons.Default.PowerSettingsNew, null)
-                Spacer(Modifier.width(8.dp))
-                Text("End Session")
             }
         }
     }
 
     @Composable
-    private fun PanelButton(
-        icon: ImageVector,
-        label: String,
-        active: Boolean,
-        modifier: Modifier = Modifier,
-        tint: Color = Color.White,
-        onClick: () -> Unit,
-    ) {
-        Column(
-            modifier.clip(RoundedCornerShape(12.dp))
-                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color(0x33FFFFFF))
-                .clickable(onClick = onClick)
-                .padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(icon, label, tint = tint, modifier = Modifier.size(24.dp))
-            Spacer(Modifier.height(4.dp))
-            Text(label, color = tint.copy(alpha = 0.9f), fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-        }
-    }
-
-    @Composable
-    private fun SmallPanelButton(
+    private fun OptionButton(
         icon: ImageVector,
         label: String,
         modifier: Modifier = Modifier,
+        active: Boolean = false,
         enabled: Boolean = true,
+        tint: Color = Color.White,
         onClick: () -> Unit,
     ) {
         val alpha = if (enabled) 1f else 0.38f
         Column(
             modifier.clip(RoundedCornerShape(10.dp))
-                .background(Color(0x22FFFFFF))
+                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color(0x22FFFFFF))
                 .clickable(enabled = enabled, onClick = onClick)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(icon, label, tint = Color.White.copy(alpha = alpha), modifier = Modifier.size(20.dp))
+            Icon(icon, label, tint = tint.copy(alpha = alpha), modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(3.dp))
-            Text(label, color = Color.White.copy(alpha = alpha * 0.85f), fontSize = 11.sp, textAlign = TextAlign.Center)
+            Text(label, color = tint.copy(alpha = alpha * 0.9f), fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
         }
     }
 

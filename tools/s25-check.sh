@@ -80,6 +80,7 @@ clicks $cx $cy && r1=ok || r1=FAIL
 note "Step 4 of 4: controls panel and Touch mode"
 tapon "Controls"; sleep 0.8
 [ -n "$(pos "End Session")" ] && r2=ok || r2=FAIL
+sh_ screencap -p /sdcard/hp.png && $A -s "$S" pull /sdcard/hp.png "$HOME/.cache/homeport/s25-panel.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png
 tapon "Trackpad"; sleep 0.5
 tapon "Close"; sleep 0.8
 clicks $cx $cy && r3=ok || r3=FAIL
