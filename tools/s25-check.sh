@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-go S25 check of the HomePort phone app (the .dev test copy, installed beside the owner's app,
+# Ask the owner for express consent before EVERY run (s25.md). One-go S25 check of the HomePort phone app (the .dev test copy, installed beside the owner's app,
 # removed afterwards) against a test PC (test picture, taps only logged; the real PC is untouched).
 # Never changes the S25's volume. Stops the moment another app comes to the front.
 # Needs: android/app/build/outputs/apk/debug/app-debug.apk and a built test PC program in $HOST_BIN.

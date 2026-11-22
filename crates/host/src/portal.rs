@@ -348,9 +348,18 @@ impl ScreenSession {
                     .await?
             }
             InputEvent::Button { code, pressed } => {
-                self.rd
-                    .notify_pointer_button(s, *code as i32, key_state(*pressed), NotifyPointerButtonOptions::default())
-                    .await?
+                let button = || self.rd.notify_pointer_button(s, *code as i32, key_state(*pressed), NotifyPointerButtonOptions::default());
+                if let Err(e) = button().await {
+                    // After a restart KDE can refuse a click until the cursor has moved once; nudge it and try again.
+                    self.rd.notify_pointer_motion(s, 0.0, 0.0, NotifyPointerMotionOptions::default()).await?;
+                    match button().await {
+                        Ok(()) => tracing::warn!("KDE refused a click ({e:#}); it went through after nudging the cursor"),
+                        Err(e2) => {
+                            tracing::warn!("KDE refused a click twice ({e:#}; then {e2:#})");
+                            return Err(e2.into());
+                        }
+                    }
+                }
             }
             InputEvent::Scroll { dx, dy } => {
                 self.rd
