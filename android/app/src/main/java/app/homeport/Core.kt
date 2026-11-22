@@ -107,6 +107,9 @@ sealed class Event {
         val screenWidth: Int, val screenHeight: Int, val argb: IntArray,
     ) : Event()
 
+    /** A text box on the PC got (true) or lost (false) keyboard focus. */
+    data class TextFocus(val active: Boolean) : Event()
+
     /** The PC's sound starts (or starts again); packets come from Core.nextAudio. */
     data class AudioStart(val sampleRate: Int, val channels: Int) : Event()
 
@@ -172,6 +175,7 @@ sealed class Event {
                     if (f.size < 3) null else ScreenInfo(f[0], f[1].toIntOrNull() ?: 0, f[2].toIntOrNull() ?: 0)
                 },
             )
+            16 -> if (b.size < 2) null else TextFocus(b[1].toInt() != 0)
             else -> null
         }
     }

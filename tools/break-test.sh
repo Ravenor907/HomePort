@@ -1,0 +1,335 @@
+#!/bin/bash
+# The Homeport break test: drives the phone app on a real device against a test PC (test picture,
+# input only logged, so the real desktop is never touched) and checks everything a person would do.
+#
+#   TARGET=s8  tools/break-test.sh          Claude's test phone (Android 9)          = tools/device-check.sh
+#   TARGET=tab TAB_PATTERN=... tools/break-test.sh   the shared tablet (Android 14), over Wi-Fi
+#   TARGET=s25 S25_CONSENT=yes tools/break-test.sh   the owner's phone: ask for a yes before EVERY run
+#
+# It installs the test copy (app.homeport.dev) beside any real Homeport, and removes it afterwards.
+# Exit: 0 passed, 1 failed (evidence in ~/.cache/homeport/break-<target>/), 3 device busy or the
+# person took the device back. A pass is recorded for the commit (the release gate reads it).
+# The wake check needs UDP 7 and 9 open on this PC for the run:
+#   sudo sysctl net.ipv4.ip_unprivileged_port_start=7; sudo firewall-cmd --add-port=7/udp --add-port=9/udp
+set -u
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.local/bin:$PATH"
+unset LISTEN_FDS LISTEN_PID LISTEN_FDNAMES LISTEN_PIDFDID
+A=$HOME/Android/platform-tools/adb
+PKG=app.homeport.dev
+TARGET=${TARGET:-}
+H=true            # the S25's hands-off tool; a no-op elsewhere
+case "$TARGET" in
+  s8)  S=988e97324833353158; TOOL=s8; DEVNAME=S8 ;;
+  tab) sh "$HOME/.local/bin/adb-keep" >/dev/null 2>&1; S=$(cat "$HOME/.cache/adb-keep/tab.addr" 2>/dev/null); TOOL=tab; DEVNAME=tablet ;;
+  s25) [ "${S25_CONSENT:-}" = yes ] || { echo "The S25 run needs the owner's yes for THIS run (S25_CONSENT=yes). Helpers never use the S25."; exit 2; }
+       S=$($A devices -l | awk '/SM_S938U/ && /adb-tls-connect/ {print $1; exit}'); TOOL=""; DEVNAME=S25; H=$HOME/.local/bin/s25-hands-off ;;
+  *)   echo "Say which device: TARGET=s8, TARGET=tab, or TARGET=s25 with S25_CONSENT=yes"; exit 2 ;;
+esac
+[ -n "${S:-}" ] && [ "$($A -s "$S" get-state 2>/dev/null)" = device ] || { echo "The $DEVNAME isn't reachable over adb"; exit 3; }
+W=$HOME/.cache/homeport/break-$TARGET
+T=$W/testpc
+OUT=$W/results.txt
+BUILD=/tmp/homeport-break-build
+mkdir -p "$W"; rm -f "$W"/*.png "$W"/crash.txt "$W"/stop; : > "$OUT"
+
+sh_()   { $A -s "$S" shell "$@"; }
+say()   { echo "$(date +%T) $*"; }
+note()  { [ "$TARGET" = s25 ] && S25_KEEP_SOUND=1 $H note "$1" >/dev/null 2>&1; say "$1"; }
+res()   { echo "$1" | tee -a "$OUT"; }
+ok()    { res "$1: ok${2:+ ($2)}"; }
+bad()   { res "$1: FAIL${2:+ ($2)}"; }
+check() { if [ "$1" = 0 ]; then ok "$2" "${3:-}"; else bad "$2" "${4:-${3:-}}"; fi; }   # check <status> <name> [detail-ok] [detail-fail]
+focus() { sh_ dumpsys window 2>/dev/null | grep -m1 mCurrentFocus; }
+shot()  { sh_ screencap -p /sdcard/hp.png >/dev/null 2>&1 && $A -s "$S" pull /sdcard/hp.png "$W/$1.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png; }
+crash() { sh_ logcat -d -b crash -t "'$crash_since'" 2>/dev/null | grep -A40 "Process: $PKG" > "$W/crash.txt"; [ -s "$W/crash.txt" ] || { rm -f "$W/crash.txt"; return 1; }
+          grep -m1 -E 'Caused by' "$W/crash.txt" || grep -m1 -E 'Exception|Error' "$W/crash.txt"; }
+
+host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; MAIN=$BASHPID
+cleanup() {
+  [ -n "$CLEANED" ] && return; CLEANED=1
+  if [ -n "$on_device" ]; then
+    if [ "$TARGET" = s25 ]; then
+      [ -n "$zen0" ] && { if [ "$zen0" = 0 ]; then sh_ cmd notification set_dnd off; else sh_ settings put global zen_mode "$zen0"; fi; } >/dev/null 2>&1
+      # Back to the Claude app only if the test copy is still in front (never over something the owner opened).
+      focus | grep -q "$PKG" && sh_ am start -n com.anthropic.claude/.mainactivity.MainActivity >/dev/null 2>&1
+      S25_KEEP_SOUND=1 $H off >/dev/null 2>&1
+    else
+      sh_ input keyevent KEYCODE_HOME >/dev/null 2>&1
+      [ -n "$asleep0" ] && sh_ input keyevent KEYCODE_SLEEP >/dev/null 2>&1
+    fi
+    sh_ pm uninstall $PKG >/dev/null 2>&1
+    sh_ rm -f /sdcard/hp.xml /sdcard/hp.png >/dev/null 2>&1
+  fi
+  [ -n "$guard" ] && kill "$guard" 2>/dev/null
+  [ -n "$TOOL" ] && $TOOL release >/dev/null 2>&1
+  [ -n "$act" ] && claude-station activity stop "$act" >/dev/null 2>&1
+  [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null
+  [ -n "$listen_pid" ] && kill -9 "$listen_pid" 2>/dev/null
+  [ -f "$T/host.log" ] && cp "$T/host.log" "$W/host.log"
+  rm -rf "$T" "$BUILD/src"
+}
+trap cleanup EXIT
+trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT
+
+# Ends the run. "FAIL..." and "stopped..." reasons end it early; anything else is the normal end.
+finish() {
+  # Never from inside $(...) or a pipe: hand over to the main shell.
+  if [ "$BASHPID" != "$MAIN" ]; then echo "$1" > "$W/stop"; kill -TERM "$MAIN"; exit 0; fi
+  trap - TERM INT
+  local c code=0
+  case "$1" in FAIL*) bad "Run" "${1#FAIL: }" ;; esac
+  if [ -n "$on_device" ]; then
+    c=$(crash) && bad "The app crashed during the run" "$(echo "$c" | cut -c1-200)"
+    grep -q FAIL "$OUT" && focus | grep -q "$PKG" && { shot failure; sh_ cat /sdcard/Android/data/$PKG/files/devlog/app.log > "$W/app-devlog.txt" 2>/dev/null; }
+  fi
+  cleanup
+  say "END: $1"; echo "== Results ($DEVNAME, $(git rev-parse --short HEAD))"; cat "$OUT"
+  case "$1" in stopped*) code=3 ;; esac
+  if grep -q FAIL "$OUT"; then code=1; echo "Evidence: $W/ (failure.png, crash.txt, app-devlog.txt, host.log)"
+  elif [ "$code" = 0 ]; then
+    if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+      mkdir -p "$HOME/.cache/homeport/checked"
+      echo "$(date -Is) break test passed on $TARGET" >> "$HOME/.cache/homeport/checked/$(git rev-parse HEAD)"
+      echo "PASSED on the $DEVNAME; recorded for $(git rev-parse --short HEAD)"
+    else echo "PASSED on the $DEVNAME (not recorded: there are uncommitted changes)"; fi
+  fi
+  exit $code
+}
+
+# Stops when the person takes the device: the home screen or another app in front, seen twice in a row.
+# Notifications, the shade, the keyboard and turning the device only make it wait (never tap through them).
+mine() {
+  [ "$TARGET" = s25 ] && $H released 2>/dev/null | grep -qi yes && finish "stopped: you took the phone back"
+  local f away=0 c
+  for _ in $(seq 1 60); do
+    f=$(focus)
+    case "$f" in
+      *"$PKG"*) return 0 ;;
+      *NotificationShade*|*StatusBar*|*HeadsUp*|*systemui*|*InputMethod*|*inputmethod*|*honeyboard*|*"=null"*|"") away=0 ;;
+      *) away=$((away + 1))
+         if [ "$away" -ge 2 ]; then
+           c=$(crash) && finish "FAIL: the test copy crashed: $(echo "$c" | cut -c1-200)"
+           finish "stopped: another app came to the front ($(echo "$f" | grep -oE '[a-z][a-z0-9.]+/' | head -1))"
+         fi ;;
+    esac
+    sleep 1
+  done
+  finish "stopped: the test copy wasn't in front for a minute"
+}
+# Centre "x y" of the first element whose text or description is exactly $1 (or whose class is $1 with -c).
+pos() {
+  local t attr; t=$(printf '%s' "$1" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
+  attr='(text|content-desc)="'"$t"'"'; [ "${2:-}" = -c ] && attr='class="'"$t"'"'
+  sh_ "rm -f /sdcard/hp.xml; uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; grep -oE '<node [^>]*>' /sdcard/hp.xml 2>/dev/null" | grep -E "$attr" | head -1 |
+    grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' ' | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'
+}
+seen()    { [ -n "$(pos "$@")" ]; }
+tapon()   { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
+need()    { local i; for i in 1 2 3 4 5 6 7 8; do tapon "$@" && return 0; sleep 0.5; done; finish "FAIL: couldn't find '$1' on the screen"; }
+go()      { local i; for i in 1 2 3 4 5; do tapon "$1"; for _ in 1 2 3; do seen "$2" && return 0; sleep 0.5; done; done; finish "FAIL: '$1' didn't lead to '$2'"; }
+hold()    { local p; mine; p=$(pos "$1"); [ -n "$p" ] || finish "FAIL: couldn't find '$1' on the screen"; sh_ input swipe $p $p "${2:-3300}"; }
+waitfor() { local i; for i in $(seq 1 "$2"); do seen "$1" && return 0; mine; sleep 1; done; return 1; }
+gonein()  { local i; for i in $(seq 1 "$2"); do seen "$1" || return 0; sleep 0.5; done; return 1; }
+mark()    { wc -l < "$T/host.log"; }
+since()   { tail -n +"$1" "$T/host.log"; }
+connected_since() { local i; for i in $(seq 1 "$2"); do since "$1" | grep -q ' connected\.' && { SECS=$i; return 0; }; mine; sleep 1; done; return 1; }
+# Taps a spot $3 times and sets N to the left clicks the test PC got.
+clicks()  { local n i; n=$(mark); N=0; for i in $(seq 1 "$3"); do [ $((i % 5)) = 1 ] && mine; sh_ input tap "$1" "$2"; done; sleep 1.5
+            N=$(since "$n" | grep -c 'Button { code: 272, pressed: true }'); }
+upright() { sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | awk -F'[=x]' '{exit !($2<$3)}'; }
+panel_open() { seen "End Session (hold)" && return 0; need "Controls"; sleep 0.8; }
+# Taps (or with -h holds) a button in the controls, opening them first; upright they fold by themselves
+# after 10 s, so this tries again if they folded in between.
+card() { local i; for i in 1 2 3 4; do panel_open; if [ "${2:-}" = -h ]; then seen "$1" && { hold "$1"; return 0; }; else tapon "$1" && return 0; fi; done
+         finish "FAIL: couldn't find '$1' in the controls"; }
+start_host() {
+  HOME="$T/home" PATH="$T/bin:$PATH" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" HOMEPORT_TEST_PATTERN=1 HOMEPORT_NO_TRAY=1 RUST_LOG=info \
+    setsid "$HOST_BIN" run >> "$T/host.log" 2>&1 < /dev/null &
+  host_pid=$!
+  local n; n=$(grep -c 'waiting for phones' "$T/host.log")
+  for _ in $(seq 1 40); do [ "$(grep -c 'waiting for phones' "$T/host.log")" -gt "$n" ] && return 0; sleep 0.5; done; return 1
+}
+stop_host() { [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null; host_pid=""; sleep 0.5; }
+# Tells the test PC a text box got ($1 = true) or lost (false) keyboard focus, as KDE's helper would.
+tf() { python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1]); s.sendall(('{\"op\":\"text_focus\",\"active\":%s}\n'%sys.argv[2]).encode()); s.recv(200)" "$T/ctl.sock" "$1" 2>/dev/null; }
+
+# ------------------------------------------------------------ before touching the device --
+if [ -n "$TOOL" ]; then
+  $TOOL who | grep -q '^free' || { echo "The $DEVNAME is in use by another session"; exit 3; }
+  claude-station activity list 2>/dev/null | grep -qi "device:$DEVNAME" && { echo "Another session announced it is using the $DEVNAME"; exit 3; }
+fi
+if [ "$TARGET" = tab ]; then
+  cur=$(focus)
+  case "$cur" in *auncher*|*FallbackHome*|*NotificationShade*|*Keyguard*|*"=null"*|"") ;; *) echo "Someone may be using the tablet ($(echo "$cur" | grep -oE '[a-z][a-z0-9.]+/' | head -1)); not testing"; exit 3 ;; esac
+fi
+
+say "Building the test PC program and the test copy from $(git rev-parse --short HEAD)"
+TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
+NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
+mkdir -p "$BUILD"; rm -rf "$BUILD/src"; mkdir -p "$BUILD/src"
+box() { distrobox enter homeport-build -- sh -c "export CARGO_TARGET_DIR='$BUILD/target' CARGO_BUILD_JOBS=12 ANDROID_NDK_HOME='$NDK'; cd '$PWD' && export PATH=\$HOME/.cargo/bin:\$PATH; $1" 2>&1 | sed -E '/^(Starting container|Installing basic|Setting up|Container Setup|Integrating|[[:space:]]*$)/d'; return "${PIPESTATUS[0]}"; }
+box "cargo build --release -q -j12 -p homeport-host" || { echo "The test PC program didn't build"; exit 1; }
+HOST_BIN=$BUILD/target/release/homeport
+tar -C "$PWD" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$BUILD/src" -xf -
+box "cargo ndk -t arm64-v8a -P 26 -o '$BUILD/src/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
+find "$BUILD/src/android/app/src/main/jniLibs" -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
+( cd "$BUILD/src/android" && echo "sdk.dir=$TC/android-sdk" > local.properties &&
+  JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -q --console=plain --max-workers=12 ) || { echo "The test copy didn't build"; exit 1; }
+APK=$BUILD/src/android/app/build/outputs/apk/debug/app-debug.apk
+[ -f "$APK" ] || { echo "No test copy was built"; exit 1; }
+
+rm -rf "$T"; mkdir -p "$T/home/.config/homeport" "$T/bin"; : > "$T/host.log"
+# The test PC must think KDE's virtual keyboard is Homeport's helper (so it tells phones about text focus)
+# without touching the real KDE settings: a stand-in for kreadconfig6 that only the test PC sees.
+printf '#!/bin/sh\necho /usr/share/applications/app.homeport.TextFocus.desktop\n' > "$T/bin/kreadconfig6"; chmod +x "$T/bin/kreadconfig6"
+printf '{"name":"Break Test PC","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
+mac=$(tr -d ':' < /sys/class/net/enp8s0/address)
+: > "$W/wake.log"
+python3 -c '
+import socket,select,sys,time
+socks=[]
+for p in (7,9):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("0.0.0.0",p)); socks.append(s)
+out=open(sys.argv[1],"a",buffering=1)
+while True:
+    for s in select.select(socks,[],[])[0]:
+        d,a=s.recvfrom(2048); out.write("%s %s %d %s\n"%(time.strftime("%T"),a[0],s.getsockname()[1],d.hex()))
+' "$W/wake.log" 2>/dev/null & listen_pid=$!
+sleep 0.5
+kill -0 "$listen_pid" 2>/dev/null || { echo "Can't listen for wake signals on UDP 7/9 (see the top of this script)"; exit 1; }
+{ firewall-cmd --query-port=7/udp && firewall-cmd --query-port=9/udp; } >/dev/null 2>&1 || { echo "The PC's firewall blocks UDP 7/9, so the wake check can't hear the phone (see the top of this script)"; exit 1; }
+start_host || { echo "The test PC didn't start"; tail -5 "$T/host.log"; exit 1; }
+code=$(HOME="$T/home" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" timeout 10 "$HOST_BIN" pair 2>&1 | grep -oE 'homeport1:[^ ]+')
+[ -n "$code" ] || { echo "The test PC gave no pairing code"; exit 1; }
+
+# ------------------------------------------------------------------------- on the device --
+[ -n "$TOOL" ] && { $TOOL claim "HomePort break test" >/dev/null; act=$(claude-station activity start --name "HomePort break test" --what "Testing HomePort on the $DEVNAME" --needs "device:$DEVNAME" --minutes 8 2>/dev/null | tail -1); }
+on_device=1
+crash_since=$(sh_ date "'+%m-%d %H:%M:%S.000'" | tr -d '\r')
+sh_ pm uninstall $PKG >/dev/null 2>&1
+$A -s "$S" install -r "$APK" >/dev/null 2>&1 || finish "FAIL: the test copy didn't install"
+if [ "$TARGET" = s25 ]; then
+  S25_KEEP_SOUND=1 $H on "Claude" "HomePort break test (test copy)" 8 >/dev/null 2>&1
+  # Notifications are paused for the run (owner, 2026-11-22), so a banner can't be tapped by mistake; put back at the end.
+  zen0=$(sh_ settings get global zen_mode | tr -d '\r'); sh_ cmd notification set_dnd priority >/dev/null 2>&1
+else
+  sh_ dumpsys power | grep -q 'mWakefulness=Awake' || { asleep0=1; sh_ input keyevent KEYCODE_WAKEUP; sleep 1; sh_ dumpsys power | grep -q 'mWakefulness=Awake' || { sh_ input keyevent 26; sleep 1; }; }
+  sh_ wm dismiss-keyguard >/dev/null 2>&1; sleep 0.5
+  if sh_ dumpsys window | grep -q 'isKeyguardShowing=true'; then
+    [ -n "${TAB_PATTERN:-}" ] || finish "FAIL: the $DEVNAME is locked (pass its pattern in TAB_PATTERN)"
+    sh_ input swipe 600 1700 600 600 250; sleep 1.2
+    read -r x1 y1 x2 y2 <<<"$(sh_ "rm -f /sdcard/hp.xml; uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; grep -oE '<node [^>]*lockPatternView[^>]*>' /sdcard/hp.xml" | grep -oE 'bounds="[^"]*"' | head -1 | grep -oE '[0-9]+' | tr '\n' ' ')"
+    [ -n "${y2:-}" ] || finish "FAIL: couldn't find the $DEVNAME's pattern pad"
+    cell=$(( (x2 - x1) / 3 )); cmd=""
+    for k in $(seq 0 $(( ${#TAB_PATTERN} - 1 ))); do d=${TAB_PATTERN:$k:1}; cx=$(( x1 + cell/2 + ((d-1)%3)*cell )); cy=$(( y1 + cell/2 + ((d-1)/3)*cell ))
+      if [ "$k" = 0 ]; then cmd="input motionevent DOWN $cx $cy"; else cmd="$cmd; input motionevent MOVE $(( (px0+cx)/2 )) $(( (py0+cy)/2 )); input motionevent MOVE $cx $cy"; fi; px0=$cx; py0=$cy; done
+    sh_ "$cmd; input motionevent UP $cx $cy"; sleep 1.5
+    sh_ dumpsys window | grep -q 'isKeyguardShowing=false' || finish "FAIL: the $DEVNAME didn't unlock"
+  fi
+fi
+
+note "Break test 1 of 9: opening the test copy and pairing"
+for try in 1 2 3; do
+  sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
+  for _ in 1 2 3 4 5 6; do focus | grep -q "$PKG" && break 2; sleep 0.5; done
+done
+[ "$TARGET" = s25 ] && { S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!; }
+mine
+go "Add your PC" "Type the code instead"
+go "Type the code instead" "Pairing code"
+need android.widget.EditText -c; sleep 0.5
+mine; sh_ input text "$code"; sleep 0.5
+mine; sh_ input keyevent KEYCODE_ENTER
+waitfor "Connect now" 25 || finish "FAIL: pairing didn't finish"
+m=1; need "Connect now"
+connected_since "$m" 25 || finish "FAIL: the phone didn't connect to the test PC"
+sleep 2; tapon "Got it" && sleep 0.8
+UP=""; upright && UP=1
+ok "Pair and connect" "$([ -n "$UP" ] && echo upright || echo sideways)"
+read -r SW SH <<<"$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2 | tr x ' ')"
+if [ -n "$UP" ]; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH/2)); fi
+
+note "Break test 2 of 9: the controls"
+if [ -n "$UP" ]; then
+  # Upright: the card starts folded, folds 10 s after the last touch on it, and the lock keeps it open.
+  seen "End Session (hold)"; r=$?; [ "$r" = 1 ] && seen "Controls"; check $? "Upright controls start folded"
+  need "Controls"; sleep 1; seen "End Session (hold)"; check $? "Tapping the slim bar opens the controls"
+  sleep 3; { tapon "Trackpad" || tapon "Touch"; }; t1=$(date +%s)
+  sleep 6; seen "End Session (hold)"; check $? "Controls still open 6 s after a button tap (the tap restarted the count)"
+  gonein "End Session (hold)" 30; d=$(( $(date +%s) - t1 )); [ "$d" -ge 9 ] && [ "$d" -le 16 ]; check $? "Controls fold about 10 s after the last touch" "$d s" "$d s"
+  need "Controls"; sleep 1; tapon "Keep controls open"; sleep 15
+  seen "End Session (hold)"; check $? "Locked: controls still open after 15 s"
+  tapon "Keep controls open"; t3=$(date +%s); gonein "End Session (hold)" 30; d=$(( $(date +%s) - t3 )); [ "$d" -le 16 ]; check $? "Unlocked: controls fold again" "$d s" "$d s"
+else
+  n=0; for _ in 1 2 3 4 5 6; do tapon "Controls" && sleep 0.5 && seen "End Session (hold)" && tapon "Close" && sleep 0.5 && n=$((n+1)); done
+  [ "$n" = 6 ]; check $? "Sideways: panel opens and closes 6 times" "" "$n of 6"
+fi
+shot session
+
+note "Break test 3 of 9: taps"
+clicks $px $py 20; [ "$N" -ge 20 ]; check $? "20 fast taps on the picture" "$N clicks" "only $N clicks"
+if [ -n "$UP" ]; then clicks $px $((SH*85/100)) 3; [ "$N" -ge 3 ]; check $? "Upright touchpad taps" "$N" "$N of 3"; fi
+panel_open; for _ in 1 2 3 4 5 6; do tapon "Trackpad" || tapon "Touch" || { panel_open; tapon "Trackpad" || tapon "Touch"; }; sleep 0.3; done
+[ -n "$UP" ] || { tapon "Close"; sleep 0.6; }
+clicks $px $py 2; [ "$N" -ge 2 ]; check $? "Taps after switching modes 6 times" "" "$N of 2"
+
+note "Break test 4 of 9: typing"
+card "Keyboard"; sleep 1
+m=$(mark); mine; sh_ input text "break%stest"; sleep 1.5
+seen "Typed: break test"; check $? "Typed strip shows the text"
+k=$(since "$m" | grep -cE 'test input: (Text|Key)'); [ "$k" -gt 0 ]; check $? "Typing reached the PC" "$k key events"
+shot typing
+tapon "Hide"; sleep 1
+
+note "Break test 5 of 9: the keyboard opens by itself"
+panel_open; seen "Automatic keyboard" || { panel_open; seen "Automatic keyboard"; }; check $? "Automatic keyboard button is in the controls"
+tf true;  waitfor "Hide" 4; check $? "A text box getting focus opens the keyboard"
+tf false; gonein "Hide" 8; check $? "Losing focus closes a keyboard that opened by itself"
+card "Keyboard"; sleep 1; tf true; sleep 0.6; tf false; sleep 1.5
+seen "Hide"; check $? "A keyboard opened by hand stays open when focus is lost"
+tapon "Hide"; sleep 1
+card "Automatic keyboard"; sleep 0.5; tf true; sleep 2
+seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "With the button off nothing opens"
+tf false; sleep 0.5; tapon "Hide"; sleep 0.5
+card "Automatic keyboard"; sleep 0.5
+
+note "Break test 6 of 9: the PC disappears and comes back"
+stop_host
+r=1; for i in $(seq 1 40); do seen "Try again" && { r=0; break; }; mine; sleep 1; done
+shot disconnected; check $r "PC gone: the app says so" "within $i s" "no Try again after 40 s"
+start_host; m=$(mark); tapon "Try again"
+connected_since "$m" 25; check $? "Try again reconnects" "${SECS:-?} s"
+sleep 2; clicks $px $py 2; [ "$N" -ge 2 ]; check $? "Taps after reconnecting" "" "$N of 2"
+
+note "Break test 7 of 9: End Session, and a text box that already had focus"
+card "End Session (hold)" -h; sleep 1.5
+tf true; sleep 0.5
+m=$(mark); need "Break Test PC"
+connected_since "$m" 25; check $? "End Session, then reconnect from the list"
+sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Connecting to a PC with a focused text box doesn't pop the keyboard up"
+mine; sh_ input tap $px $py; waitfor "Hide" 4; check $? "The first tap then opens the keyboard"
+tf false; gonein "Hide" 8; check $? "and it closes when the box loses focus"
+card "End Session (hold)" -h; sleep 1.5
+
+note "Break test 8 of 9: hold the icon to wake (test PC switched off)"
+stop_host
+waitfor "Asleep or off" 30; check $? "Card shows the PC as asleep"
+shot card-asleep
+ic=$(pos "Wake PC (hold)")
+if [ -n "$ic" ]; then
+  : > "$W/wake.log"; mine; sh_ input swipe $ic $ic 1000; sleep 2
+  [ "$(grep -c "ffffffffffff$mac" "$W/wake.log")" = 0 ]; check $? "A 1 s hold sends nothing" "" "it woke the PC"
+  : > "$W/wake.log"; mine; t0=$(date +%s.%N); sh_ input swipe $ic $ic 3300
+  for _ in $(seq 1 20); do grep -q "ffffffffffff$mac" "$W/wake.log" && break; sleep 0.25; done
+  t1=$(date +%s.%N); w=$(grep -c "ffffffffffff$mac" "$W/wake.log")
+  [ "$w" -gt 0 ]; check $? "A 3 s hold sends the wake signal" "$w packets, first $(awk "BEGIN{printf \"%.1f\", $t1-$t0-3.3}") s after the hold" "no wake signal for this PC's network card reached the PC"
+  sleep 4; w2=$(grep -c "ffffffffffff$mac" "$W/wake.log"); [ "$w2" -gt "$w" ]; check $? "The wake signal is sent again while waiting" "$w2 packets after 4 s"
+  m=$(mark); start_host
+  connected_since "$m" 30; check $? "When the PC is back the app connects by itself" "${SECS:-?} s"
+  sleep 2; card "End Session (hold)" -h; sleep 2
+  waitfor "Online" 25; check $? "Card shows Online"
+else bad "Hold to wake" "no wake icon on the card"; fi
+
+note "Break test 9 of 9: finishing"
+finish "break test done"

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The full break test on the S8 (Claude's test phone): pairing, taps, touchpad, modes, panel,
-# typing, PC drop and reconnect, end and reconnect, hold-to-wake. Records a pass for the
-# release gate. Works upright or sideways. Same script as the S25 run: tools/s25-break.sh.
-cd "$(dirname "$0")/.." && TARGET=s8 exec bash tools/s25-break.sh
+# The break test on the S8, Claude's test phone (Android 9). The tablet (Android 14) runs the same
+# test with TARGET=tab; both must pass on a commit before tools/release.sh publishes it.
+cd "$(dirname "$0")/.." && TARGET=s8 exec bash tools/break-test.sh

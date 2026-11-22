@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -147,6 +148,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var videoBottomPx by mutableIntStateOf(0)
     /** The last about 40 characters sent from the phone's keyboard; never logged or saved. */
     private var typedText by mutableStateOf("")
+    /** The session toggle for the automatic keyboard; the same value as the Settings switch. */
+    private var autoKb by mutableStateOf(true)
+    /** True while the open keyboard was opened by a TextFocus event (so only then may it close by itself). */
+    private var kbAuto = false
+    /** What the PC last said: a text box there has keyboard focus. */
+    private var pcTextFocus = false
+    /** False until the PC's first TextFocus of this connection (its state at connect) has arrived. */
+    private var textFocusSeen = false
+    /** A text box already had focus when we connected: the keyboard waits for the first tap. */
+    private var kbOnNextTap = false
     private val typedClear = Runnable { typedText = "" }
     private var imeBottom = 0
     private var imeInset = 0
@@ -197,6 +208,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         handleYFraction = store.handleYFraction
         pcName = intent.getStringExtra("name") ?: "your PC"
         touchMode = store.touchMode
+        autoKb = store.autoKeyboard
         cardLocked = store.keepControlsOpen; cardOpen = cardLocked
         showHelp = !store.gestureHelpSeen
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -307,8 +319,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     /** Opens or closes the phone keyboard and keys bar; the picture pans to the cursor while typing. */
-    private fun setKeyboard(on: Boolean) {
+    private fun setKeyboard(on: Boolean, auto: Boolean = false) {
         if (on == keysVisible && on == typing) return
+        kbAuto = on && auto
         keysVisible = on
         DevLog.i("panel", "Keyboard visible=$on")
         if (on) {
@@ -323,6 +336,26 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             typedText = ""
         }
         updateLayers()
+    }
+
+    /** The PC says a text box has (or lost) focus: open the keyboard, or close one that opened by itself. */
+    private fun textFocus(active: Boolean) {
+        val first = !textFocusSeen
+        textFocusSeen = true
+        pcTextFocus = active
+        // A box that already had focus when we connected doesn't pop the keyboard over the picture:
+        // it opens on the first tap instead (see button()).
+        kbOnNextTap = first && active
+        val did = when {
+            !autoKb -> "ignored (automatic keyboard is off)"
+            active && keysVisible -> "already open"
+            first && active -> "waiting for the first tap (the box had focus before connecting)"
+            active -> { setKeyboard(true, auto = true); "opened keyboard" }
+            keysVisible && kbAuto -> { setKeyboard(false); "closed keyboard (it was opened automatically)" }
+            keysVisible -> "left keyboard open (opened by hand)"
+            else -> "nothing to close"
+        }
+        DevLog.i("textfocus", "PC text focus active=$active: $did")
     }
 
     /** Shows the full-screen layer only when it has something to show, so it never blocks touches. */
@@ -341,6 +374,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         // A new connection may be to a PC that draws its own pointer.
         pointer.clear()
         pcCursorKnown = false
+        textFocusSeen = false; pcTextFocus = false; kbOnNextTap = false
         shortcuts = emptyList()
         screens = emptyList()
         phase = Phase.Connecting
@@ -374,6 +408,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     is Event.Frame -> synchronized(decLock) { decoder?.decode(ev.data, ev.offset, ev.ptsUs, ev.keyframe) }
                     is Event.VideoFormat -> runOnUiThread { applyFormat(ev) }
                     is Event.Connected -> runOnUiThread { DevLog.i("session", "host says hello: ${ev.hostName}"); pcName = ev.hostName; message = "Waiting for the picture…" }
+                    is Event.TextFocus -> runOnUiThread { if (attempt == my) textFocus(ev.active) }
                     is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
                     is Event.Notice -> runOnUiThread { DevLog.i("session", "notice: ${ev.text}"); message = ev.text }
                     is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
@@ -548,7 +583,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             }
         }
         debugZoomReceiver = r
-        registerReceiver(r, android.content.IntentFilter("app.homeport.DEBUG_ZOOM"))
+        // Debug builds only; exported so adb can send it (Android 14+ requires saying so, or it crashes).
+        androidx.core.content.ContextCompat.registerReceiver(this, r, android.content.IntentFilter("app.homeport.DEBUG_ZOOM"), androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
     }
 
     override fun onDestroy() {
@@ -812,6 +848,18 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     override fun button(code: Int, pressed: Boolean) {
         if (pressed) DevLog.i("touch", "click button=$code mode=${if (touchMode) "touch" else "trackpad"}")
         if (session != 0L) Core.button(session, code, pressed)
+        // First tap after connecting to a PC whose text box already had focus: if the box still has it a
+        // moment later (the tap didn't move focus away), open the keyboard.
+        if (!pressed && kbOnNextTap && autoKb) {
+            kbOnNextTap = false
+            val my = attempt
+            root.postDelayed({
+                if (attempt == my && phase == Phase.Live && autoKb && pcTextFocus && !keysVisible) {
+                    setKeyboard(true, auto = true)
+                    DevLog.i("textfocus", "first tap with a focused text box: opened keyboard")
+                }
+            }, 350)
+        }
     }
 
     override fun scroll(dx: Float, dy: Float) {
@@ -1079,6 +1127,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 HoldToEnd()
                 if (always) { Spacer(Modifier.width(8.dp)); KeepOpenButton() }
+                Spacer(Modifier.width(8.dp)); AutoKeyboardButton()
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
                 if (!always) IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
@@ -1180,6 +1229,45 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(if (cardLocked) Icons.Default.Lock else Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+
+    /** Round "A" keycap beside the lock: automatic keyboard on (check mark) or off (slash). */
+    @Composable
+    private fun AutoKeyboardButton() {
+        val blue = MaterialTheme.colorScheme.primary
+        Box(
+            Modifier.size(40.dp)
+                .semantics {
+                    contentDescription = "Automatic keyboard"
+                    stateDescription = if (autoKb) "On" else "Off"
+                    role = Role.Switch
+                }
+                .clickable {
+                    autoKb = !autoKb
+                    store.autoKeyboard = autoKb
+                    DevLog.i("panel", "automatic keyboard=$autoKb")
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape)
+                    .then(if (autoKb) Modifier.background(blue) else Modifier.border(2.dp, blue, CircleShape)),
+                contentAlignment = Alignment.Center,
+            ) {
+                // The keycap: a rounded square with "A".
+                Box(
+                    Modifier.size(20.dp).border(1.5.dp, Color.White, RoundedCornerShape(5.dp)),
+                    contentAlignment = Alignment.Center,
+                ) { Text("A", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if (autoKb) {
+                    Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(11.dp).clip(CircleShape).background(blue))
+                } else {
+                    Canvas(Modifier.fillMaxSize()) {
+                        drawLine(Color.White, Offset(size.width * 0.18f, size.height * 0.82f), Offset(size.width * 0.82f, size.height * 0.18f), strokeWidth = 2.5.dp.toPx())
+                    }
+                }
             }
         }
     }

@@ -161,6 +161,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("keepControlsOpen", false)
         set(v) = prefs.edit().putBoolean("keepControlsOpen", v).apply()
 
+    /** Open the phone keyboard by itself when a text box on the PC has focus. */
+    var autoKeyboard: Boolean
+        get() = prefs.getBoolean("autoKeyboard", true)
+        set(v) = prefs.edit().putBoolean("autoKeyboard", v).apply()
+
     var handleYFraction: Float
         get() = prefs.getFloat("handleYFraction", 0.5f)
         set(v) = prefs.edit().putFloat("handleYFraction", v).apply()

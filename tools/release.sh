@@ -30,7 +30,8 @@ git fetch -q origin main
 git diff --quiet HEAD || { echo "There are uncommitted changes; commit and push them first"; exit 1; }
 sha=$(git rev-parse HEAD)
 [ "$sha" = "$(git rev-parse origin/main)" ] || { echo "main and GitHub's main differ; push or pull first"; exit 1; }
-[ -f "$HOME/.cache/homeport/checked/$sha" ] || { echo "This commit has not passed tools/device-check.sh (S8) or tools/s25-break.sh (S25); run one first, then the regression list (docs/qa/regressions.md)"; exit 1; }
+rec="$HOME/.cache/homeport/checked/$sha"
+{ grep -q 'passed on s8' "$rec" && grep -qE 'passed on (tab|s25)' "$rec"; } 2>/dev/null || { echo "This commit hasn't passed the break test on the S8 AND on a newer Android (tablet or S25): TARGET=s8 / TARGET=tab tools/break-test.sh"; exit 1; }
 
 echo "== Tests (homeport-build container)"
 distrobox enter homeport-build -- sh -c 'cd "'"$PWD"'" && ~/.cargo/bin/cargo test --workspace -q'

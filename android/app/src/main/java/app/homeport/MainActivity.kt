@@ -869,6 +869,7 @@ class MainActivity : AppCompatActivity() {
         var quality by remember { mutableIntStateOf(store.kbps) }
         var lock by remember { mutableStateOf(store.appLock) }
         var confirmWake by remember { mutableStateOf(store.confirmWake) }
+        var autoKb by remember { mutableStateOf(store.autoKeyboard) }
         var latency by remember { mutableStateOf(store.showLatency) }
         var mutePc by remember { mutableStateOf(store.mutePc) }
         var autoUpdate by remember { mutableStateOf(store.autoUpdate) }
@@ -896,6 +897,12 @@ class MainActivity : AppCompatActivity() {
                         Slider(speed, { speed = it }, valueRange = 0.5f..2.5f, onValueChangeFinished = { store.pointerSpeed = speed })
                     },
                     leadingContent = { Icon(Icons.Default.Mouse, null) },
+                )
+                ListItem(
+                    headlineContent = { Text("Open the keyboard automatically") },
+                    supportingContent = { Text("When you tap a text box on the PC") },
+                    leadingContent = { Icon(Icons.Default.Keyboard, null) },
+                    trailingContent = { Switch(autoKb, { autoKb = it; store.autoKeyboard = it }) },
                 )
                 SectionTitle("Picture")
                 qualities.forEach { (label, kbps, fps) ->
@@ -1274,7 +1281,7 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
     Triple(Icons.Default.Mouse, "Three-finger tap", "Middle click"),
     Triple(Icons.Default.SwapVert, "Two-finger slide", "Scroll"),
     Triple(Icons.Default.ZoomIn, "Pinch", "Zoom in; the picture then follows the cursor, and two fingers move it"),
-    Triple(Icons.Default.Keyboard, "Keyboard", "In the controls. Type, with Copy, Paste, Esc, Ctrl, Alt, arrows and F-keys above the keyboard. The picture moves and zooms to where you last tapped, and a blue strip shows what you typed"),
+    Triple(Icons.Default.Keyboard, "Keyboard", "In the controls. Type, with Copy, Paste, Esc, Ctrl, Alt, arrows and F-keys above the keyboard. The picture moves and zooms to where you last tapped, and a blue strip shows what you typed. It opens by itself when you tap a text box on the PC; the round A in the controls (or Settings) turns that off"),
     Triple(Icons.Default.PhoneAndroid, "Hold the phone upright", "The picture sits at the top with the controls under it, and the rest of the screen is a touchpad: slide to move the cursor, tap to click, two fingers to scroll"),
 )
 

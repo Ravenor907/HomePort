@@ -15,7 +15,7 @@
 #   - Flatpak package (tools/build-flatpak.sh): slow, release packaging only
 #   - signed release APKs: need the signing key and its password
 #   - Android lint: the workflow does not run it
-#   - device tests (tools/device-check.sh on the S8, tools/s25-break.sh on the S25): need a phone
+#   - device tests (tools/break-test.sh on the S8, the tablet and the S25): need a device
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset LISTEN_FDS LISTEN_PID LISTEN_FDNAMES LISTEN_PIDFDID
