@@ -228,7 +228,8 @@ mark()    { wc -l < "$T/host.log"; }
 since()   { tail -n +"$1" "$T/host.log"; }
 connected_since() { local i; for i in $(seq 1 "$2"); do since "$1" | grep -q ' connected\.' && { SECS=$i; return 0; }; mine; sleep 1; done; return 1; }
 # Taps a spot $3 times and sets N to the left clicks the test PC got.
-clicks()  { local n i; n=$(mark); N=0; for i in $(seq 1 "$3"); do [ $((i % 5)) = 1 ] && mine; sh_ input tap "$1" "$2"; done; sleep 1.5
+clicks()  { local n i; [ -z "${UP:-}" ] && seen "End Session (hold)" && { tapon "Close"; sleep 0.6; }   # sideways the panel stays open until closed
+            n=$(mark); N=0; for i in $(seq 1 "$3"); do [ $((i % 5)) = 1 ] && mine; sh_ input tap "$1" "$2"; done; sleep 1.5
             N=$(since "$n" | grep -c 'Button { code: 272, pressed: true }'); }
 # The test copy's own log (its times are the device's clock), for checks that need exact timing.
 applog()  { sh_ "cat /sdcard/Android/data/$PKG/files/devlog/app.log 2>/dev/null || run-as $PKG cat /sdcard/Android/data/$PKG/files/devlog/app.log" 2>/dev/null | tr -d '\r'; }
