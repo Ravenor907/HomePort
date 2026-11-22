@@ -69,7 +69,7 @@ screen_wh() { sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | c
 # Taps a spot on the PC picture and counts the clicks the test PC got.
 clicks() { local n; n=$(mark); mine; for _ in $(seq 1 "$3"); do sh_ input tap "$1" "$2"; done; sleep 1.5
   since "$n" | grep -c 'Button { code: 272, pressed: true }'; }
-panel_open() { upright && return 0; [ -n "$(pos "End Session (hold)")" ] && return 0; need "Controls"; sleep 0.6; }
+panel_open() { [ -n "$(pos "End Session (hold)")" ] && return 0; need "Controls"; sleep 0.8; }
 
 # ---- prepared off the phone (built from this exact commit) ----
 export CARGO_TARGET_DIR=$HOME/.cache/homeport/target-s25
@@ -113,6 +113,26 @@ need "Connect now"
 for _ in $(seq 1 20); do grep -q ' connected\.' "$T/host.log" && break; mine; sleep 1; done
 sleep 2; tapon "Got it" && sleep 0.8
 res "Pair and connect: ok ($(upright && echo upright || echo sideways))"
+
+# Upright: the controls card starts collapsed, hides 10 s after the last touch on it, and the lock keeps it open.
+if upright; then
+  gone() { [ -z "$(pos "End Session (hold)")" ]; }
+  if gone && [ -n "$(pos "Controls")" ]; then res "Upright card starts collapsed: ok"; else res "Upright card starts collapsed: FAIL"; fi
+  need "Controls"; sleep 1
+  [ -z "$(pos "End Session (hold)")" ] && res "Tapping the slim bar opens the card: FAIL" || res "Tapping the slim bar opens the card: ok"
+  t0=$(date +%s); while [ $(( $(date +%s) - t0 )) -lt 3 ]; do sleep 0.5; done
+  { tapon "Trackpad" || tapon "Touch" || tapon "Trackpad" || tapon "Touch"; }; t1=$(date +%s)                      # a tap on a card button (about 5-6 s after opening) restarts the 10 s
+  while [ $(( $(date +%s) - t1 )) -lt 6 ]; do sleep 0.5; done
+  [ -n "$(pos "End Session (hold)")" ] && res "Card still open 7 s after a button tap, 13 s after opening (the tap restarted the timer): ok" || res "Card still open after a button tap: FAIL (closed early)"
+  while ! gone && [ $(( $(date +%s) - t1 )) -lt 25 ]; do sleep 0.5; done
+  d=$(( $(date +%s) - t1 )); gone && [ $d -ge 9 ] && [ $d -le 14 ] && res "Card hides ${d} s after the last touch (10 s expected): ok" || res "Card hides after the last touch: FAIL (${d} s)"
+  need "Controls"; sleep 1
+  tapon "Keep controls open"; t2=$(date +%s); sleep 15
+  [ -n "$(pos "End Session (hold)")" ] && res "Locked: card still open after 15 s: ok" || res "Locked: card still open after 15 s: FAIL"
+  tapon "Keep controls open"; t3=$(date +%s)
+  while ! gone && [ $(( $(date +%s) - t3 )) -lt 25 ]; do sleep 0.5; done
+  d=$(( $(date +%s) - t3 )); gone && [ $d -le 14 ] && res "Unlocked: card hides ${d} s later: ok" || res "Unlocked: card hides: FAIL (${d} s)"
+else res "Upright card auto-hide: not run (phone sideways)"; fi
 
 read SW SH <<<"$(screen_wh)"
 if upright; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH/2)); fi

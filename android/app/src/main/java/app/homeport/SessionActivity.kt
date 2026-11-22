@@ -36,6 +36,12 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.border
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.semantics.stateDescription
+import kotlinx.coroutines.delay
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -89,6 +95,7 @@ import kotlin.math.roundToInt
 
 /** The remote-control screen: the PC's picture, touch controls and a floating toolbar. */
 private const val END_HOLD_MS = 3000
+private const val CARD_HIDE_MS = 10_000L
 
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private enum class Phase { Connecting, Live, Ended }
@@ -96,6 +103,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private lateinit var store: Store
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
+    private lateinit var videoBox: FrameLayout
     private lateinit var pointer: PointerView
     private lateinit var keyInput: KeyInput
     private lateinit var gestures: Gestures
@@ -126,6 +134,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var panelOpen by mutableStateOf(false)
     private var handleYFraction by mutableFloatStateOf(0.5f)
     private var keysVisible by mutableStateOf(false)
+    /** Upright: the controls card is open (full card) or collapsed to a slim bar under the picture. */
+    private var cardOpen by mutableStateOf(false)
+    /** The lock button: keep the card open, no 10 s timer. Remembered between sessions. */
+    private var cardLocked by mutableStateOf(false)
+    /** Counts every touch on the card; the 10 s timer starts again after each one. */
+    private var cardTick by mutableIntStateOf(0)
+    /** True while any finger is on the card. */
+    private var cardFingerDown by mutableStateOf(false)
     private var portrait by mutableStateOf(false)
     /** Bottom edge of the picture in portrait (where the controls card starts). */
     private var videoBottomPx by mutableIntStateOf(0)
@@ -181,6 +197,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         handleYFraction = store.handleYFraction
         pcName = intent.getStringExtra("name") ?: "your PC"
         touchMode = store.touchMode
+        cardLocked = store.keepControlsOpen; cardOpen = cardLocked
         showHelp = !store.gestureHelpSeen
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // The window is told about the keyboard's height (it is not moved: the keys bar and picture do that).
@@ -196,9 +213,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         padGestures = Gestures(this, this)
         root = FrameLayout(this).apply { setBackgroundColor(AColor.BLACK) }
         video = SurfaceView(this)
-        root.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         pointer = PointerView(this)
-        root.addView(pointer, FrameLayout.LayoutParams(-1, -1))
+        // The picture and the pointer live in a box that clips: whatever zoom and pan do, nothing
+        // is drawn outside the picture's area. The box starts at the screen's top-left corner, so
+        // positions inside it are the same as positions in the screen.
+        videoBox = FrameLayout(this).apply { clipChildren = true; clipToPadding = true }
+        videoBox.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        videoBox.addView(pointer, FrameLayout.LayoutParams(-1, -1))
+        root.addView(videoBox, FrameLayout.LayoutParams(-1, -1, Gravity.TOP))
         keyInput = KeyInput(this, this)
         root.addView(keyInput, FrameLayout.LayoutParams(1, 1))
         root.setOnTouchListener { _, e ->
@@ -252,6 +274,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             }
         })
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitVideo() }
+        registerDebugZoom()
         updateLayers()
         connect()
     }
@@ -508,7 +531,28 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     private fun toast(text: String) = Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
 
+    /**
+     * Debug builds only: `am broadcast -a app.homeport.DEBUG_ZOOM --ef f 3 --ef x 540 --ef y 300
+     * --ef px 0 --ef py 0` calls the same zoom function a pinch calls (factor, focus, pan), so
+     * zoom and pan can be tested without two fingers.
+     */
+    private var debugZoomReceiver: android.content.BroadcastReceiver? = null
+    private fun registerDebugZoom() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: Intent) {
+                val f = i.getFloatExtra("f", 1f)
+                val x = i.getFloatExtra("x", root.width / 2f); val y = i.getFloatExtra("y", root.height / 4f)
+                zoom(f, x, y, i.getFloatExtra("px", 0f), i.getFloatExtra("py", 0f))
+                DevLog.i("session", "debug zoom now=$zoom tx=${video.translationX} ty=${video.translationY}")
+            }
+        }
+        debugZoomReceiver = r
+        registerReceiver(r, android.content.IntentFilter("app.homeport.DEBUG_ZOOM"))
+    }
+
     override fun onDestroy() {
+        debugZoomReceiver?.let { unregisterReceiver(it) }
         attempt++
         DevLog.i("session", "disconnect (screen closed)")
         val s = session
@@ -536,6 +580,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             video.layoutParams = lp
         }
         videoBottomPx = if (portrait) vh else 0
+        val box = videoBox.layoutParams as FrameLayout.LayoutParams
+        val boxH = if (portrait) vh else -1
+        if (box.height != boxH) { box.height = boxH; videoBox.layoutParams = box }
         video.pivotX = 0f; video.pivotY = 0f
         updateSpeed(vw)
         // The video's new size is only known after layout.
@@ -575,8 +622,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val localY = (focusY - video.top - video.translationY) / zoom
         var tx = focusX - video.left - newZoom * localX + panX
         var ty = focusY - video.top - newZoom * localY + panY
-        tx = tx.coerceIn(video.width * (1 - newZoom), 0f)
-        ty = ty.coerceIn(video.height * (1 - newZoom), 0f)
+        tx = clampTx(tx, newZoom)
+        ty = clampTy(ty, newZoom)
         zoom = newZoom
         video.scaleX = zoom; video.scaleY = zoom
         video.translationX = tx; video.translationY = ty
@@ -631,12 +678,27 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     /** Vertical middle of the room the picture has: the whole screen, or what is above the keys while typing. */
     private fun camCentreY(): Float =
-        if (typing) ((root.height - imeBottom - keysView.height).coerceAtLeast(0)) / 2f else root.height / 2f
+        if (typing) min(areaH(), (root.height - imeBottom - keysView.height).coerceAtLeast(0).toFloat()) / 2f else areaH() / 2f
 
-    private fun camTx(z: Float, cx: Float) =
-        (root.width / 2f - video.left - z * cx * video.width).coerceIn(video.width * (1 - z), 0f)
-    private fun camTy(z: Float, cy: Float) =
-        (camCentreY() - video.top - z * cy * video.height).coerceIn(video.height * (1 - z), 0f)
+    /** Size of the picture's area: the top box upright, the whole screen sideways. */
+    private fun areaW() = root.width.toFloat()
+    private fun areaH() = if (portrait) video.height.toFloat() else root.height.toFloat()
+
+    /**
+     * Keeps the picture covering its area (offset `o` of the picture in the area, size `s`, area
+     * size `a`, zoom `z`): the translation `t` is limited so no empty band shows. A picture
+     * smaller than its area (sideways bars at 1x) stays centred.
+     */
+    private fun clampT(t: Float, o: Float, s: Float, a: Float, z: Float): Float {
+        val c = z * s
+        if (c <= a + 0.5f) return (a - c) / 2f - o
+        return t.coerceIn(a - c - o, -o)
+    }
+    private fun clampTx(t: Float, z: Float) = clampT(t, video.left.toFloat(), video.width.toFloat(), areaW(), z)
+    private fun clampTy(t: Float, z: Float) = clampT(t, video.top.toFloat(), video.height.toFloat(), areaH(), z)
+
+    private fun camTx(z: Float, cx: Float) = clampTx(areaW() / 2f - video.left - z * cx * video.width, z)
+    private fun camTy(z: Float, cy: Float) = clampTy(camCentreY() - video.top - z * cy * video.height, z)
 
     /** Centres the picture on the cursor. */
     private fun applyCamera() {
@@ -865,8 +927,48 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             if (portrait) {
                 // Upright: the same card always shown right under the picture, then the touchpad.
                 if (!keysVisible) {
+                    // Closes by itself 10 s after the last touch on the card, unless locked open, or a
+                    // finger is on it, or a menu, the quality picker, help or the keyboard is up.
+                    val busy = cardFingerDown || shortcutMenu || screenMenu || showQuality || showHelp || keysVisible
+                    LaunchedEffect(cardOpen, cardLocked, cardTick, busy) {
+                        if (cardOpen && !cardLocked && !busy) {
+                            delay(CARD_HIDE_MS)
+                            DevLog.i("panel", "card hides itself")
+                            cardOpen = false
+                        }
+                    }
                     Box(Modifier.offset { IntOffset(0, videoBottomPx) }.fillMaxWidth()) {
-                        ControlsCard(Modifier.fillMaxWidth(), always = true)
+                        AnimatedVisibility(
+                            cardOpen,
+                            enter = fadeIn(tween(200)) + expandVertically(tween(250)),
+                            exit = fadeOut(tween(200)) + shrinkVertically(tween(250)),
+                        ) {
+                            ControlsCard(
+                                Modifier.fillMaxWidth().pointerInput(Unit) {
+                                    // Watches every touch on the card without taking it.
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val e = awaitPointerEvent(PointerEventPass.Initial)
+                                            val down = e.changes.any { it.pressed }
+                                            if (down != cardFingerDown) DevLog.i("panel", "card finger down=$down")
+                                            cardFingerDown = down
+                                            cardTick++
+                                        }
+                                    }
+                                },
+                                always = true,
+                            )
+                        }
+                        AnimatedVisibility(!cardOpen, enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
+                            Box(
+                                Modifier.fillMaxWidth().height(28.dp).background(glass)
+                                    .semantics { contentDescription = "Controls"; role = Role.Button }
+                                    .clickable { DevLog.i("panel", "card opened"); cardOpen = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xB3FFFFFF), modifier = Modifier.size(22.dp))
+                            }
+                        }
                     }
                     Text(
                         "Touchpad: slide to move, tap to click, two fingers to scroll",
@@ -976,6 +1078,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 HoldToEnd()
+                if (always) { Spacer(Modifier.width(8.dp)); KeepOpenButton() }
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
                 if (!always) IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
@@ -1049,6 +1152,34 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     OptionButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
                     OptionButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
                 }
+            }
+        }
+    }
+
+    /** Round lock button beside End Session: locked keeps the controls open, unlocked lets them hide after 10 s. */
+    @Composable
+    private fun KeepOpenButton() {
+        val blue = MaterialTheme.colorScheme.primary
+        Box(
+            Modifier.size(40.dp)
+                .semantics {
+                    contentDescription = "Keep controls open"
+                    stateDescription = if (cardLocked) "On" else "Off"
+                    role = Role.Switch
+                }
+                .clickable {
+                    cardLocked = !cardLocked
+                    store.keepControlsOpen = cardLocked
+                    DevLog.i("panel", "keep controls open=$cardLocked")
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape)
+                    .then(if (cardLocked) Modifier.background(blue) else Modifier.border(2.dp, blue, CircleShape)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(if (cardLocked) Icons.Default.Lock else Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
     }
