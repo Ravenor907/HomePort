@@ -101,8 +101,7 @@ need "Add your PC"; sleep 0.8
 need "Type the code instead"; sleep 0.8
 need android.widget.EditText -c; sleep 0.5
 mine; sh_ input text "$code"; sleep 0.5
-read SW SH <<<"$(screen_wh)"; mine; sh_ input swipe $((SW/2)) $((SH/3)) $((SW/2)) $((SH/10)) 300; sleep 0.6
-need "Pair"
+mine; sh_ input keyevent KEYCODE_ENTER
 waitfor "Connect now" 25 || finish "FAIL: pairing didn't finish"
 need "Connect now"
 for _ in $(seq 1 20); do grep -q ' connected\.' "$T/host.log" && break; mine; sleep 1; done

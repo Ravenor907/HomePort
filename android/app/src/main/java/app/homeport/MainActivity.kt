@@ -811,7 +811,11 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
-                                code, { code = it },
+                                code,
+                                { v ->
+                                    // Enter (on-screen or a real keyboard) pairs, like the Go key.
+                                    if ('\n' in v && v.trim().startsWith("homeport")) { code = v.replace("\n", ""); pair(code) } else code = v
+                                },
                                 Modifier.fillMaxWidth(),
                                 label = { Text("Pairing code") },
                                 placeholder = { Text("homeport1:…") },
