@@ -34,7 +34,8 @@ esac
 W=$HOME/.cache/homeport/break-$TARGET
 T=$W/testpc
 OUT=$W/results.txt
-BUILD=/tmp/homeport-break-build
+BUILD=/tmp/homeport-break-build      # shared compile cache; each device gets its own copy of the app sources
+SRC=$BUILD/src-$TARGET
 mkdir -p "$W"; rm -f "$W"/*.png "$W"/crash.txt "$W"/stop; : > "$OUT"
 
 sh_()   { $A -s "$S" shell "$@"; }
@@ -76,7 +77,7 @@ cleanup() {
   [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null
   [ -n "$listen_pid" ] && kill -9 "$listen_pid" 2>/dev/null
   [ -f "$T/host.log" ] && cp "$T/host.log" "$W/host.log"
-  rm -rf "$T" "$BUILD/src"
+  rm -rf "$T" "$SRC"
 }
 trap cleanup EXIT
 trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT
@@ -259,16 +260,16 @@ fi
 say "Building the test PC program and the test copy from $(git rev-parse --short HEAD)"
 TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
-mkdir -p "$BUILD"; rm -rf "$BUILD/src"; mkdir -p "$BUILD/src"
+mkdir -p "$BUILD"; rm -rf "$SRC"; mkdir -p "$SRC"
 box() { distrobox enter homeport-build -- sh -c "export CARGO_TARGET_DIR='$BUILD/target' CARGO_BUILD_JOBS=12 ANDROID_NDK_HOME='$NDK'; cd '$PWD' && export PATH=\$HOME/.cargo/bin:\$PATH; $1" 2>&1 | sed -E '/^(Starting container|Installing basic|Setting up|Container Setup|Integrating|[[:space:]]*$)/d'; return "${PIPESTATUS[0]}"; }
 box "cargo build --release -q -j12 -p homeport-host" || { echo "The test PC program didn't build"; exit 1; }
 HOST_BIN=$BUILD/target/release/homeport
-tar -C "$PWD" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$BUILD/src" -xf -
-box "cargo ndk -t arm64-v8a -P 26 -o '$BUILD/src/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
-find "$BUILD/src/android/app/src/main/jniLibs" -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
-( cd "$BUILD/src/android" && echo "sdk.dir=$TC/android-sdk" > local.properties &&
+tar -C "$PWD" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$SRC" -xf -
+box "cargo ndk -t arm64-v8a -P 26 -o '$SRC/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
+find "$SRC/android/app/src/main/jniLibs" -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
+( cd "$SRC/android" && echo "sdk.dir=$TC/android-sdk" > local.properties &&
   JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -q --console=plain --max-workers=12 ) || { echo "The test copy didn't build"; exit 1; }
-APK=$BUILD/src/android/app/build/outputs/apk/debug/app-debug.apk
+APK=$SRC/android/app/build/outputs/apk/debug/app-debug.apk
 [ -f "$APK" ] || { echo "No test copy was built"; exit 1; }
 
 rm -rf "$T"; mkdir -p "$T/home/.config/homeport" "$T/bin"; : > "$T/host.log"
@@ -298,6 +299,8 @@ code=$(HOME="$T/home" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" timeout 10 "$HOST_BI
 # ------------------------------------------------------------------------- on the device --
 [ -n "$TOOL" ] && { $TOOL claim "HomePort break test" >/dev/null; act=$(claude-station activity start --name "HomePort break test" --what "Testing HomePort on the $DEVNAME" --needs "device:$DEVNAME" --minutes 8 2>/dev/null | tail -1); }
 on_device=1
+DEVIP=$(sh_ ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+wakes() { grep -c " ${DEVIP:-.*} [0-9]* ffffffffffff$mac" "$W/wake.log"; }   # wake signals from this device only
 crash_since=$(sh_ date "'+%m-%d %H:%M:%S.000'" | tr -d '\r')
 sh_ pm uninstall $PKG >/dev/null 2>&1
 $A -s "$S" install -r "$APK" >/dev/null 2>&1 || finish "FAIL: the test copy didn't install"
@@ -439,12 +442,12 @@ shot card-asleep
 ic=$(pos "Wake PC (hold)")
 if [ -n "$ic" ]; then
   : > "$W/wake.log"; mine; sh_ input swipe $ic $ic 1000; sleep 2
-  [ "$(grep -c "ffffffffffff$mac" "$W/wake.log")" = 0 ]; check $? "A 1 s hold sends nothing" "" "it woke the PC"
+  [ "$(wakes)" = 0 ]; check $? "A 1 s hold sends nothing" "" "it woke the PC"
   : > "$W/wake.log"; mine; t0=$(date +%s.%N); sh_ input swipe $ic $ic 3300
-  for _ in $(seq 1 20); do grep -q "ffffffffffff$mac" "$W/wake.log" && break; sleep 0.25; done
-  t1=$(date +%s.%N); w=$(grep -c "ffffffffffff$mac" "$W/wake.log")
+  for _ in $(seq 1 20); do [ "$(wakes)" -gt 0 ] && break; sleep 0.25; done
+  t1=$(date +%s.%N); w=$(wakes)
   [ "$w" -gt 0 ]; check $? "A 3 s hold sends the wake signal" "$w packets, first $(awk "BEGIN{printf \"%.1f\", $t1-$t0-3.3}") s after the hold" "no wake signal for this PC's network card reached the PC"
-  sleep 4; w2=$(grep -c "ffffffffffff$mac" "$W/wake.log"); [ "$w2" -gt "$w" ]; check $? "The wake signal is sent again while waiting" "$w2 packets after 4 s"
+  sleep 4; w2=$(wakes); [ "$w2" -gt "$w" ]; check $? "The wake signal is sent again while waiting" "$w2 packets after 4 s"
   m=$(mark); start_host
   connected_since "$m" 30; check $? "When the PC is back the app connects by itself" "${SECS:-?} s"
   sleep 2; card "End Session (hold)" -h; sleep 2

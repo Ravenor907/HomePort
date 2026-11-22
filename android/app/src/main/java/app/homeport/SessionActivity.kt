@@ -1426,9 +1426,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         .padding(horizontal = 12.dp, vertical = if (slim) 5.dp else 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.KeyboardHide, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.KeyboardHide, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Close", color = Color.White, fontWeight = FontWeight.Medium)
+                    Text("Close", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Medium)
                 }
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = if (slim) 3.dp else 6.dp),

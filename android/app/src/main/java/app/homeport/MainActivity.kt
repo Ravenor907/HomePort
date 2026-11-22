@@ -499,7 +499,8 @@ class MainActivity : AppCompatActivity() {
         ) { pad ->
             if (pcs.isEmpty()) {
                 Column(
-                    Modifier.padding(pad).fillMaxSize().padding(32.dp),
+                    // Scrolls, so the button can be reached on a phone held sideways.
+                    Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
