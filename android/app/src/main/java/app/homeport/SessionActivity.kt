@@ -1046,12 +1046,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             modifier.clip(RoundedCornerShape(10.dp))
                 .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else Color(0x22FFFFFF))
                 .clickable(enabled = enabled, onClick = onClick)
-                .padding(horizontal = 4.dp, vertical = 7.dp),
+                .padding(horizontal = 1.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(icon, label, tint = tint.copy(alpha = alpha), modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(3.dp))
-            Text(label, color = tint.copy(alpha = alpha * 0.9f), fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
+            Text(label, color = tint.copy(alpha = alpha * 0.9f), fontSize = 10.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
         }
     }
 
