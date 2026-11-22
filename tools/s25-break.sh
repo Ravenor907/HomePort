@@ -50,6 +50,8 @@ pos() {
     grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' ' | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'
 }
 tapon() { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
+# Taps $1 until $2 shows (a tap can be lost while a screen is still starting).
+go() { local i; for i in 1 2 3 4 5 6; do tapon "$1"; for _ in 1 2 3 4; do [ -n "$(pos "$2")" ] && return 0; sleep 0.5; done; done; finish "FAIL: '$1' didn't lead to '$2'"; }
 need() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do tapon "$@" && return 0; sleep 0.5; done; finish "FAIL: couldn't find '$1' on the screen"; }
 waitfor() { for _ in $(seq 1 "$2"); do [ -n "$(pos "$1")" ] && return 0; mine; sleep 1; done; return 1; }
 mark() { wc -l < "$T/host.log"; }
@@ -99,8 +101,8 @@ sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
 for _ in 1 2 3 4 5 6 7 8 9 10; do focus | grep -q "$PKG" && break; sleep 0.5; done
 [ "$TARGET" = s25 ] && { S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!; }
 mine
-need "Add your PC"; sleep 0.8
-need "Type the code instead"; sleep 0.8
+go "Add your PC" "Type the code instead"
+go "Type the code instead" "Pairing code"
 need android.widget.EditText -c; sleep 0.5
 mine; sh_ input text "$code"; sleep 0.5
 mine; sh_ input keyevent KEYCODE_ENTER
