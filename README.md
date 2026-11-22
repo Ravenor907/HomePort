@@ -200,6 +200,10 @@ live in `~/.var/app/io.github.ravenor907.Homeport/`.
 
 In the window: click **Allow screen sharing** (KDE asks once; tick
 **remember**), then **Pair a phone** and scan the code with the app.
+### Checks
+
+`tools/check.sh` runs clippy, the tests and debug builds of the PC and Android apps (about 80 s).
+
 
 ### Building the Flatpak
 
