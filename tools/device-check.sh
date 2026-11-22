@@ -48,7 +48,7 @@ echo "== Pairing the S8"
 adb -s $S uninstall app.homeport >/dev/null 2>&1 || true
 s8 install "$apk" >/dev/null
 s8 wake >/dev/null
-adb -s $S shell monkey -p app.homeport -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+adb -s $S shell am start -W -n app.homeport/.MainActivity >/dev/null
 s8 waitfor 'Add your PC' 15 >/dev/null || fail "home screen didn't show 'Add your PC'"
 s8 tap 'Add your PC' >/dev/null; s8 waitfor 'Type the code instead' 10 >/dev/null || fail "no 'Type the code instead'"
 s8 tap 'Type the code instead' >/dev/null; sleep 1
