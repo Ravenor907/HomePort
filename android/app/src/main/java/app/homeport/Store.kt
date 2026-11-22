@@ -147,4 +147,9 @@ class Store(context: Context) {
     var showLatency: Boolean
         get() = prefs.getBoolean("showLatency", true)
         set(v) = prefs.edit().putBoolean("showLatency", v).apply()
+
+    /** Vertical position of the edge handle as a fraction of screen height (0 = top, 1 = bottom). */
+    var handleYFraction: Float
+        get() = prefs.getFloat("handleYFraction", 0.5f)
+        set(v) = prefs.edit().putFloat("handleYFraction", v).apply()
 }

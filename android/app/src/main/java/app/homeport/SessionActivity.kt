@@ -53,8 +53,18 @@ import app.homeport.ui.GoodGreen
 import app.homeport.ui.HomeportTheme
 import app.homeport.ui.WarnAmber
 import kotlin.concurrent.thread
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** The remote-control screen: the PC's picture, touch controls and a floating toolbar. */
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
@@ -82,23 +92,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var zoom = 1f
     private val ui = Handler(Looper.getMainLooper())
     private val longPress = Runnable { gestures.onLongPress() }
-    /** Hides the toolbar after a while, but not while one of its menus is open. */
-    private val collapse: Runnable = object : Runnable {
-        override fun run() {
-            if (sendMenu || shortcutMenu || screenMenu) ui.postDelayed(this, 5000) else toolbarOpen = false
-        }
-    }
-
     // UI state (Compose reads these directly).
     private var phase by mutableStateOf(Phase.Connecting)
     private var message by mutableStateOf("")
     private var pcName by mutableStateOf("")
     private var rtt by mutableStateOf<Int?>(null)
-    private var toolbarOpen by mutableStateOf(true)
+    private var panelOpen by mutableStateOf(false)
+    private var handleYFraction by mutableFloatStateOf(0.5f)
     private var keysVisible by mutableStateOf(false)
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
-    private var sendMenu by mutableStateOf(false)
     /** Shortcuts the PC offers (by number, see Core.SHORTCUTS); PCs before 0.6 offer none. */
     private var shortcuts by mutableStateOf<List<Int>>(emptyList())
     private var shortcutMenu by mutableStateOf(false)
@@ -138,6 +141,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
+        handleYFraction = store.handleYFraction
         pcName = intent.getStringExtra("name") ?: "your PC"
         touchMode = store.touchMode
         showHelp = !store.gestureHelpSeen
@@ -161,9 +165,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             override fun handleOnBackPressed() = back()
         })
 
-        // The toolbar sits at the top; only its own area takes touches.
-        root.addView(ComposeView(this).apply { setContent { HomeportTheme { Toolbar() } } },
-            FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        root.addView(ComposeView(this).apply { setContent { HomeportTheme { EdgeHandleAndPanel() } } },
+            FrameLayout.LayoutParams(-1, -1))
         keysView = ComposeView(this).apply { visibility = View.GONE; setContent { HomeportTheme { KeysBar() } } }
         root.addView(keysView, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         // Full-screen layer for connecting, errors, help and quality; hidden when not needed.
@@ -207,11 +210,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         keysView.visibility = if (keysVisible && phase == Phase.Live) View.VISIBLE else View.GONE
     }
 
-    private fun poke() {
-        toolbarOpen = true
-        ui.removeCallbacks(collapse)
-        if (phase == Phase.Live) ui.postDelayed(collapse, 5000)
-    }
 
     // ------------------------------------------------------------- network --
 
@@ -317,7 +315,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
         if (phase != Phase.Live) {
             phase = Phase.Live
-            poke()
             updateLayers()
             clipboardToPc()
         }
@@ -370,7 +367,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         Core.key(session, Keys.forChar('v')!!, true)
         Core.key(session, Keys.forChar('v')!!, false)
         Core.key(session, Keys.LEFTCTRL, false)
-        poke()
+    }
+
+    private fun copyClipboard() {
+        if (session == 0L) return
+        Core.key(session, Keys.LEFTCTRL, true)
+        Core.key(session, Keys.forChar('c')!!, true)
+        Core.key(session, Keys.forChar('c')!!, false)
+        Core.key(session, Keys.LEFTCTRL, false)
     }
 
     private fun sendFiles() {
@@ -596,10 +600,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun back() {
         when {
             showQuality -> { showQuality = false; updateLayers() }
+            panelOpen -> { panelOpen = false; shortcutMenu = false; screenMenu = false }
             keysVisible -> { keysVisible = false; keyInput.hide(); updateLayers() }
             phase != Phase.Live -> finish()
-            toolbarOpen -> toolbarOpen = false
-            else -> poke()
+            else -> finish()
         }
     }
 
@@ -637,106 +641,230 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private val glass = Color(0xE61C1C22)
 
     @Composable
-    private fun Toolbar() {
+    private fun EdgeHandleAndPanel() {
         if (phase != Phase.Live) return
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 8.dp)) {
-            AnimatedVisibility(toolbarOpen, enter = fadeIn(), exit = fadeOut()) {
+        var containerHeightPx by remember { mutableFloatStateOf(0f) }
+        val handleHeightPx = with(LocalDensity.current) { 44.dp.toPx() }
+        var handleYPx by remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(containerHeightPx) {
+            if (containerHeightPx > 0f) {
+                val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(0f)
+                handleYPx = (handleYFraction * maxY).coerceIn(0f, maxY)
+            }
+        }
+        Box(Modifier.fillMaxSize().onSizeChanged { containerHeightPx = it.height.toFloat() }) {
+            AnimatedVisibility(panelOpen, enter = fadeIn(), exit = fadeOut()) {
+                Box(
+                    Modifier.fillMaxSize().background(Color(0x73000000)).clickable {
+                        panelOpen = false; shortcutMenu = false; screenMenu = false
+                    },
+                )
+            }
+            AnimatedVisibility(
+                visible = panelOpen,
+                enter = slideInHorizontally(initialOffsetX = { it }),
+                exit = slideOutHorizontally(targetOffsetX = { it }),
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) { ControlPanel() }
+            if (!panelOpen && containerHeightPx > 0f) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset { IntOffset(0, handleYPx.roundToInt()) }
+                        .width(10.dp).height(44.dp)
+                        .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                        .background(Color(0x38FFFFFF))
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                var dragging = false
+                                var totalDy = 0f
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull() ?: break
+                                    if (!change.pressed) {
+                                        if (!dragging) panelOpen = true
+                                        else {
+                                            val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(1f)
+                                            handleYFraction = (handleYPx / maxY).coerceIn(0f, 1f)
+                                            store.handleYFraction = handleYFraction
+                                        }
+                                        break
+                                    }
+                                    val dy = change.position.y - change.previousPosition.y
+                                    totalDy += dy
+                                    if (!dragging && abs(totalDy) > viewConfiguration.touchSlop) dragging = true
+                                    if (dragging) {
+                                        change.consume()
+                                        if (containerHeightPx > handleHeightPx)
+                                            handleYPx = (handleYPx + dy).coerceIn(0f, containerHeightPx - handleHeightPx)
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                    }
+                }
+            }
+            transfers.values.minByOrNull { it.id }?.let {
+                Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { TransferPill(it, transfers.size - 1) }
+            }
+        }
+    }
+
+    @Composable
+    private fun ControlPanel() {
+        Column(
+            Modifier.fillMaxHeight().fillMaxWidth(0.70f).background(glass)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Header
                 Row(
-                    Modifier.clip(RoundedCornerShape(28.dp)).background(glass).padding(horizontal = 6.dp, vertical = 4.dp),
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ToolButton(Icons.Default.Keyboard, "Keyboard", keysVisible) {
-                        keysVisible = !keysVisible
-                        if (keysVisible) keyInput.show() else keyInput.hide()
-                        updateLayers(); poke()
-                    }
-                    ToolButton(if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse, if (touchMode) "Touch" else "Trackpad", false) {
-                        touchMode = !touchMode
-                        gestures.touchMode = touchMode
-                        following = false
-                        placePointer()
-                        store.touchMode = touchMode
-                        poke()
-                    }
-                    ToolButton(Icons.Default.FitScreen, "Fit", false) { resetZoom(); poke() }
-                    ToolButton(Icons.Default.HighQuality, "Quality", false) { showQuality = true; updateLayers() }
-                    Box {
-                        ToolButton(Icons.Default.UploadFile, "Send", sendMenu) { sendMenu = true; poke() }
-                        DropdownMenu(expanded = sendMenu, onDismissRequest = { sendMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("File…") },
-                                leadingIcon = { Icon(Icons.Default.UploadFile, null) },
-                                onClick = { sendMenu = false; sendFiles() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Paste phone clipboard") },
-                                leadingIcon = { Icon(Icons.Default.ContentPaste, null) },
-                                onClick = { sendMenu = false; pasteClipboard() },
-                            )
-                        }
-                    }
-                    if (shortcuts.isNotEmpty()) {
-                        Box {
-                            ToolButton(Icons.Default.Bolt, "Shortcuts", shortcutMenu) { shortcutMenu = true; poke() }
-                            DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
-                                shortcuts.forEach { n ->
-                                    DropdownMenuItem(
-                                        text = { Text(Core.SHORTCUTS[n]) },
-                                        leadingIcon = { Icon(shortcutIcon(n), null) },
-                                        onClick = {
-                                            shortcutMenu = false
-                                            if (session != 0L) Core.shortcut(session, n)
-                                            poke()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (screens.size >= 2) {
-                        Box {
-                            ToolButton(Icons.Default.Monitor, "Screen", screenMenu) { screenMenu = true; poke() }
-                            DropdownMenu(expanded = screenMenu, onDismissRequest = { screenMenu = false }) {
-                                screens.forEachIndexed { i, sc ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text("Screen ${i + 1} — ${sc.width}×${sc.height}")
-                                                if (sc.name.isNotBlank()) Text(sc.name, style = MaterialTheme.typography.bodySmall)
-                                            }
-                                        },
-                                        leadingIcon = {
-                                            if (i == currentScreen) Icon(Icons.Default.Check, "Showing") else Spacer(Modifier.size(24.dp))
-                                        },
-                                        onClick = {
-                                            screenMenu = false
-                                            if (session != 0L && i != currentScreen) {
-                                                currentScreen = i
-                                                resetZoom()
-                                                Core.chooseScreen(session, i)
-                                            }
-                                            poke()
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    ToolButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", false) { showHelp = true; updateLayers() }
+                    Text("CONTROLS", color = Color(0xFFAAAAAA), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     if (store.showLatency) LatencyChip()
-                    ToolButton(Icons.Default.Close, "End", false, tint = Color(0xFFFF8A80)) { finish() }
+                    IconButton(onClick = { panelOpen = false; shortcutMenu = false; screenMenu = false }) {
+                        Icon(Icons.Default.Close, "Close", tint = Color.White)
+                    }
+                }
+                // Primary grid: Keyboard, Mode, Copy, Paste
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PanelButton(Icons.Default.Keyboard, "Keyboard", keysVisible, Modifier.weight(1f)) {
+                            keysVisible = !keysVisible
+                            if (keysVisible) keyInput.show() else keyInput.hide()
+                            updateLayers()
+                        }
+                        PanelButton(
+                            if (touchMode) Icons.Default.TouchApp else Icons.Default.Mouse,
+                            if (touchMode) "Touch" else "Trackpad",
+                            false,
+                            Modifier.weight(1f),
+                        ) {
+                            touchMode = !touchMode
+                            gestures.touchMode = touchMode
+                            following = false
+                            placePointer()
+                            store.touchMode = touchMode
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PanelButton(Icons.Default.ContentCopy, "Copy", false, Modifier.weight(1f), tint = GoodGreen) { copyClipboard() }
+                        PanelButton(Icons.Default.ContentPaste, "Paste", false, Modifier.weight(1f), tint = GoodGreen) { pasteClipboard() }
+                    }
+                }
+                // Secondary row
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallPanelButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { panelOpen = false; sendFiles() }
+                    Box(Modifier.weight(1f)) {
+                        SmallPanelButton(Icons.Default.Bolt, "Shortcuts", Modifier.fillMaxWidth(), enabled = shortcuts.isNotEmpty()) { shortcutMenu = true }
+                        DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
+                            shortcuts.forEach { n ->
+                                DropdownMenuItem(
+                                    text = { Text(Core.SHORTCUTS[n]) },
+                                    leadingIcon = { Icon(shortcutIcon(n), null) },
+                                    onClick = {
+                                        shortcutMenu = false
+                                        if (session != 0L) Core.shortcut(session, n)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        SmallPanelButton(Icons.Default.Monitor, "Screen", Modifier.fillMaxWidth(), enabled = screens.size >= 2) { screenMenu = true }
+                        DropdownMenu(expanded = screenMenu, onDismissRequest = { screenMenu = false }) {
+                            screens.forEachIndexed { i, sc ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Screen ${i + 1} — ${sc.width}×${sc.height}")
+                                            if (sc.name.isNotBlank()) Text(sc.name, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        if (i == currentScreen) Icon(Icons.Default.Check, "Showing") else Spacer(Modifier.size(24.dp))
+                                    },
+                                    onClick = {
+                                        screenMenu = false
+                                        if (session != 0L && i != currentScreen) {
+                                            currentScreen = i; resetZoom(); Core.chooseScreen(session, i)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallPanelButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { resetZoom() }
+                    SmallPanelButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { panelOpen = false; showQuality = true; updateLayers() }
+                    SmallPanelButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { panelOpen = false; showHelp = true; updateLayers() }
                 }
             }
-            if (!toolbarOpen) {
-                // A small handle to bring the toolbar back.
-                Box(
-                    Modifier.clip(RoundedCornerShape(12.dp)).background(glass).clickable { poke() }
-                        .padding(horizontal = 18.dp, vertical = 2.dp),
-                ) {
-                    Icon(Icons.Default.KeyboardArrowDown, "Show toolbar", tint = Color.White)
-                }
+            Button(
+                onClick = { finish() },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB71C1C)),
+            ) {
+                Icon(Icons.Default.PowerSettingsNew, null)
+                Spacer(Modifier.width(8.dp))
+                Text("End Session")
             }
-            transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
+        }
+    }
+
+    @Composable
+    private fun PanelButton(
+        icon: ImageVector,
+        label: String,
+        active: Boolean,
+        modifier: Modifier = Modifier,
+        tint: Color = Color.White,
+        onClick: () -> Unit,
+    ) {
+        Column(
+            modifier.clip(RoundedCornerShape(12.dp))
+                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color(0x33FFFFFF))
+                .clickable(onClick = onClick)
+                .padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, label, tint = tint, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(label, color = tint.copy(alpha = 0.9f), fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        }
+    }
+
+    @Composable
+    private fun SmallPanelButton(
+        icon: ImageVector,
+        label: String,
+        modifier: Modifier = Modifier,
+        enabled: Boolean = true,
+        onClick: () -> Unit,
+    ) {
+        val alpha = if (enabled) 1f else 0.38f
+        Column(
+            modifier.clip(RoundedCornerShape(10.dp))
+                .background(Color(0x22FFFFFF))
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(icon, label, tint = Color.White.copy(alpha = alpha), modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(3.dp))
+            Text(label, color = Color.White.copy(alpha = alpha * 0.85f), fontSize = 11.sp, textAlign = TextAlign.Center)
         }
     }
 
@@ -771,20 +899,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     @Composable
-    private fun ToolButton(icon: ImageVector, label: String, active: Boolean, tint: Color = Color.White, onClick: () -> Unit) {
-        Column(
-            Modifier.clip(RoundedCornerShape(20.dp))
-                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else Color.Transparent)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(icon, label, tint = tint, modifier = Modifier.size(22.dp))
-            Text(label, color = tint.copy(alpha = 0.85f), fontSize = 11.sp)
-        }
-    }
-
-    @Composable
     private fun LatencyChip() {
         val r = rtt
         val color = when {
@@ -806,20 +920,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             Modifier.fillMaxWidth().background(glass).horizontalScroll(rememberScrollState()).padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            KeyChip("Copy") { copyClipboard() }
+            KeyChip("Paste") { pasteClipboard() }
             KeyChip("Esc") { key(Keys.ESC) }
             KeyChip("Tab") { key(Keys.TAB) }
             KeyChip("Ctrl", ctrl) { ctrl = !ctrl }
             KeyChip("Alt", alt) { alt = !alt }
             KeyChip("Super", meta) { meta = !meta }
-            KeyChip("Copy") {
-                if (session != 0L) {
-                    Core.key(session, Keys.LEFTCTRL, true)
-                    Core.key(session, Keys.forChar('c')!!, true)
-                    Core.key(session, Keys.forChar('c')!!, false)
-                    Core.key(session, Keys.LEFTCTRL, false)
-                }
-            }
-            KeyChip("Paste") { pasteClipboard() }
             KeyChip("←") { key(Keys.LEFT) }
             KeyChip("↑") { key(Keys.UP) }
             KeyChip("↓") { key(Keys.DOWN) }
