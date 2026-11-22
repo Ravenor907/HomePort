@@ -1055,24 +1055,27 @@ class MainActivity : AppCompatActivity() {
             val wait = steps.size
             set(wait, WakeStep("Waiting for ${pc.name} to come online\u2026", StepState.Running))
             // A wake packet can get lost: send again after 3, 8 and 15 s, then every 30 s.
-            val resendAt = listOf(3, 8, 15, 45, 75, 105)
-            var next = 0
+            // Resends run on their own clock, so a slow "is it back?" check never delays them.
+            val resender = launch {
+                listOf(3, 8, 15, 45, 75, 105).forEachIndexed { n, at ->
+                    delay((at * 1000L - (System.currentTimeMillis() - t0)).coerceAtLeast(0))
+                    DevLog.i("wake", "resend ${n + 1} at ${secs()}")
+                    sendAll(show = false)
+                }
+            }
             while (isActive && System.currentTimeMillis() - t0 < 120_000) {
                 val tryStart = System.currentTimeMillis()
                 if (withContext(Dispatchers.IO) { Core.reachable(client, pc.id, 2500) }) {
+                    resender.cancel()
                     set(wait, WakeStep("${pc.name} is online", StepState.Done))
                     DevLog.i("wake", "online at ${secs()}")
                     onOnline()
                     return@LaunchedEffect
                 }
-                if (next < resendAt.size && (System.currentTimeMillis() - t0) / 1000 >= resendAt[next]) {
-                    next++
-                    DevLog.i("wake", "resend $next at ${secs()}")
-                    sendAll(show = false)
-                }
                 // At most one try a second, also when a try fails at once (e.g. no internet).
                 delay((1000 - (System.currentTimeMillis() - tryStart)).coerceAtLeast(0))
             }
+            resender.cancel()
             set(wait, WakeStep("${pc.name} didn't come online", StepState.Failed))
             failure = "The wake signal went out, but ${pc.name} didn't answer within 2 minutes."
         }
