@@ -811,6 +811,15 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             KeyChip("Ctrl", ctrl) { ctrl = !ctrl }
             KeyChip("Alt", alt) { alt = !alt }
             KeyChip("Super", meta) { meta = !meta }
+            KeyChip("Copy") {
+                if (session != 0L) {
+                    Core.key(session, Keys.LEFTCTRL, true)
+                    Core.key(session, Keys.forChar('c')!!, true)
+                    Core.key(session, Keys.forChar('c')!!, false)
+                    Core.key(session, Keys.LEFTCTRL, false)
+                }
+            }
+            KeyChip("Paste") { pasteClipboard() }
             KeyChip("←") { key(Keys.LEFT) }
             KeyChip("↑") { key(Keys.UP) }
             KeyChip("↓") { key(Keys.DOWN) }
