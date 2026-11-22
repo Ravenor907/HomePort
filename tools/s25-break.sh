@@ -50,7 +50,7 @@ pos() {
     grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' ' | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'
 }
 tapon() { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
-need() { tapon "$@" || finish "FAIL: couldn't find '$1' on the screen"; }
+need() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do tapon "$@" && return 0; sleep 0.5; done; finish "FAIL: couldn't find '$1' on the screen"; }
 waitfor() { for _ in $(seq 1 "$2"); do [ -n "$(pos "$1")" ] && return 0; mine; sleep 1; done; return 1; }
 mark() { wc -l < "$T/host.log"; }
 since() { tail -n +"$1" "$T/host.log"; }
