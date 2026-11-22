@@ -110,7 +110,7 @@ mine() {
       *) away=$((away + 1))
          if [ "$away" -ge 2 ]; then
            c=$(crash) && finish "FAIL: the test copy crashed: $(echo "$c" | cut -c1-200)"
-           finish "stopped: another app came to the front ($(echo "$f" | grep -oE '[a-z][a-z0-9.]+/' | head -1))"
+           finish "stopped: something else came to the front ($(echo "$f" | sed -E 's/.* u0 //; s/[}/].*//'))"
          fi ;;
     esac
     sleep 1
@@ -209,6 +209,12 @@ on_device=1
 crash_since=$(sh_ date "'+%m-%d %H:%M:%S.000'" | tr -d '\r')
 sh_ pm uninstall $PKG >/dev/null 2>&1
 $A -s "$S" install -r "$APK" >/dev/null 2>&1 || finish "FAIL: the test copy didn't install"
+# The test copy starts with "Confirm before waking a PC" off: on a device with a screen lock the wake would
+# otherwise stop at the fingerprint or pattern question, which a test can't answer. (The real app is untouched.)
+printf '%s\n' '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>' '<map><boolean name="confirmWake" value="false" /></map>' > "$W/prefs.xml"
+$A -s "$S" push "$W/prefs.xml" /data/local/tmp/hp-prefs.xml >/dev/null 2>&1; rm -f "$W/prefs.xml"
+sh_ "chmod 644 /data/local/tmp/hp-prefs.xml; run-as $PKG sh -c 'mkdir -p shared_prefs && cp /data/local/tmp/hp-prefs.xml shared_prefs/homeport.xml'; rm -f /data/local/tmp/hp-prefs.xml"
+sh_ "run-as $PKG cat shared_prefs/homeport.xml" 2>/dev/null | grep -q confirmWake || finish "FAIL: couldn't prepare the test copy's settings"
 if [ "$TARGET" = s25 ]; then
   S25_KEEP_SOUND=1 $H on "Claude" "HomePort break test (test copy)" 8 >/dev/null 2>&1
   # Notifications are paused for the run (owner, 2026-11-22), so a banner can't be tapped by mistake; put back at the end.
