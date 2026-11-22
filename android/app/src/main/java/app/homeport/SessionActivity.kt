@@ -167,6 +167,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         touchMode = store.touchMode
         showHelp = !store.gestureHelpSeen
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // The window is told about the keyboard's height (it is not moved: the keys bar and picture do that).
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -203,7 +205,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
         // Keys bar sits just above the phone keyboard when it is open.
         root.setOnApplyWindowInsetsListener { _, insets ->
-            val ime = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom
+            // Older Androids only report the keyboard through the classic bottom inset (system bars are hidden here).
+            @Suppress("DEPRECATION")
+            val ime = max(WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom,
+                insets.systemWindowInsetBottom)
             (keysView.layoutParams as FrameLayout.LayoutParams).bottomMargin = ime
             keysView.requestLayout()
             if (ime != imeBottom) {
