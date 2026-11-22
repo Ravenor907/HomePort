@@ -41,7 +41,12 @@ waitfor() { for _ in $(seq 1 "$2"); do [ -n "$(pos "$1")" ] && return 0; sleep 1
 clicks() { local n; n=$(wc -l < "$T/host.log"); mine; sh_ input tap "$1" "$2"; sleep 1.5
   tail -n +"$n" "$T/host.log" | grep -q 'Button { code: 272, pressed: true }' && tail -n +"$n" "$T/host.log" | grep -q 'Button { code: 272, pressed: false }'; }
 
-# ---- prepared off the phone ----
+# ---- prepared off the phone (built from this exact commit) ----
+export CARGO_TARGET_DIR=$HOME/.cache/homeport/target-s25
+distrobox enter homeport-build -- sh -c "cd '$PWD' && CARGO_TARGET_DIR='$CARGO_TARGET_DIR' ~/.cargo/bin/cargo build --release -q -j16 -p homeport-host" || { echo "RESULT: the test PC program didn't build"; exit 1; }
+HOST_BIN=$CARGO_TARGET_DIR/release/homeport
+tools/build-android.sh >/dev/null || { echo "RESULT: the phone app didn't build"; exit 1; }
+(cd android && JAVA_HOME=$HOME/.local/share/homeport-toolchain/jdk ANDROID_HOME=$HOME/.local/share/homeport-toolchain/android-sdk ./gradlew :app:assembleDebug -q --console=plain) || { echo "RESULT: the test copy didn't build"; exit 1; }
 rm -rf "$T"; mkdir -p "$T/home/.config/homeport"
 printf '{"name":"Test PC (S25 check)","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
 HOME="$T/home" HOMEPORT_TEST_PATTERN=1 HOMEPORT_NO_TRAY=1 RUST_LOG=info setsid "$HOST_BIN" run > "$T/host.log" 2>&1 < /dev/null &
