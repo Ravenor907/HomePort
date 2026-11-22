@@ -1,5 +1,5 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-21 22:40, by the HomePort coordinator session.
+**Last updated:** 2026-11-22 07:15, by the HomePort coordinator session (long session; next one should start inside a HomePort project so it can post pictures).
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-21-history.md.
 
@@ -8,18 +8,19 @@ Routine steps (device check, release, installs) on the lighter model at low effo
 
 ## 1. Where things stand
 - HomePort: control the SteamOS PC from an Android phone (README.md). Repo github.com/Ravenor907/HomePort, branch `main`.
-- **Released:** 0.9 (2026-11-21) on GitHub and the update site. Installed: PC 0.9, S25 phone app 0.9, TV wake helper 0.9, tablet phone app 0.9.
-- **Not released yet (main, local commits):** the developer log on PC (`homeport devlog`) and phone (Settings → Developer log; `adb shell cat /sdcard/Android/data/app.homeport/files/devlog/app.log`), the S8 device check and the release gate.
-- **Open bug, owner-reported 2026-11-21:** taps from the S25 don't click on the PC. The phone sends clicks correctly (S8 against a test PC, both modes). Suspect: the PC restarted at 21:46 with the monitor off, so HomePort shares the stand-in screen; KDE may drop clicks there. Not proven.
+- **Released:** 0.9 (on GitHub, the update site, PC, S25, TV helper, tablet).
+- **Ready, NOT released (main, local commits up to 46d4b1a; version says 0.10):** dev log on PC and phone; PC retries a click KDE refuses (first click after a PC restart was refused, owner-reported 2026-11-21); owner-approved layout (sideways controls card, upright mode with touchpad, picture follows typing with a "Typed:" strip); hold-to-wake on the PC icon with Online / Asleep or off / last online on each card; faster wake (sends at once, resends at 3, 8, 15 s); End Session = small round button held 3 s; disconnect screen stacked buttons and plain message; Enter pairs.
+- **Evidence:** `tools/check.sh` passes; full break test passes on the S8 (17 checks, recorded for 46d4b1a). S25 break test: first 8 checks passed twice, both runs stopped when the owner used the phone (by design).
+- **PC state:** HomePort runs with `RUST_LOG=…debug` set via `systemctl --user set-environment` (until the PC restarts); `net.ipv4.ip_unprivileged_port_start=7` until restart (for the wake listener).
 
 ## 2. Next steps, in order
-1. **Click bug (M):** ship the dev log (step 3), then have the owner reconnect from the S25 and tap once; read `flatpak run --command=homeport io.github.ravenor907.Homeport devlog` and `journalctl --user -u io.github.ravenor907.Homeport.service` for "input not delivered". Restarting the PC service needs the owner's OK (the PC's safety check blocks it).
-2. **Device check (S):** `tools/device-check.sh` must pass on the commit to release. Then walk docs/qa/regressions.md (row 1 needs the real PC: ask the owner first).
-3. **Release 0.10 (S):** bump Cargo.toml, both build.gradle.kts, metainfo, RELEASE_NOTES.md; commit, push, `tools/release.sh`. Owner already approved releasing fixes; say what wasn't verified.
+1. **Release (S):** owner must say "publish". Then: fix RELEASE_NOTES.md for everything above, commit, run `tools/device-check.sh` (records the pass for that exact commit), push (main's pre-push check), `tools/release.sh`.
+2. **S25 break test (S):** ask the owner first, every run (`tools/s25-break.sh`). Open the wake ports for the run: `sudo firewall-cmd --add-port=7/udp --add-port=9/udp`, remove after (password in the vault, "PC admin").
+3. **Not verified yet:** a real sleep and wake of the PC; the sideways card on a real phone; motion smoothness; whether the click retry fixes the owner's real case (read `homeport devlog` after the owner uses it).
 4. **SIGTERM bug (S):** `homeport run` ignores SIGTERM outside the service (regressions.md row 10).
 
 ## 3. One-command tools
-- `tools/device-check.sh`: S8 + test PC; taps arrive as clicks, panel reachable; records the commit for the release gate.
+- `tools/device-check.sh`: the full break test on the S8 (records a pass for the release gate). `tools/s25-break.sh`: the same on the S25 (owner's consent each run).
 - `tools/release.sh`: tests, builds, signs, publishes to GitHub and the update site (refuses without a passed device check).
 - `tools/build-android.sh`: phone app and wake helper.
 - `homeport devlog` (PC), phone Settings → Developer log → Share.
