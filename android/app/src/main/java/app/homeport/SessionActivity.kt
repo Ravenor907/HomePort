@@ -119,6 +119,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var typedText by mutableStateOf("")
     private val typedClear = Runnable { typedText = "" }
     private var imeBottom = 0
+    private var imeInset = 0
+    private var imeFrame = 0
     private var imeSeen = false
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
@@ -205,19 +207,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
         // Keys bar sits just above the phone keyboard when it is open.
         root.setOnApplyWindowInsetsListener { _, insets ->
-            // Older Androids only report the keyboard through the classic bottom inset (system bars are hidden here).
-            @Suppress("DEPRECATION")
-            val ime = max(WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom,
-                insets.systemWindowInsetBottom)
-            (keysView.layoutParams as FrameLayout.LayoutParams).bottomMargin = ime
-            keysView.requestLayout()
-            if (ime != imeBottom) {
-                imeBottom = ime
-                if (ime > 0) imeSeen = true
-                // The phone keyboard was closed by its own button: close the keys bar too.
-                if (ime == 0 && imeSeen && keysVisible) root.post { setKeyboard(false) } else retarget()
-            }
+            imeInset = WindowInsetsCompat.toWindowInsetsCompat(insets).getInsets(WindowInsetsCompat.Type.ime()).bottom
+            updateIme()
             insets
+        }
+        // Older Androids don't pass the keyboard on as an inset; the visible part of the window shows it.
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            val r = android.graphics.Rect()
+            root.getWindowVisibleDisplayFrame(r)
+            val below = (root.rootView.height - r.bottom).coerceAtLeast(0)
+            imeFrame = if (below > 120 * resources.displayMetrics.density) below else 0
+            updateIme()
         }
         keysView.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) retarget() }
         video.holder.addCallback(object : SurfaceHolder.Callback {
@@ -255,6 +255,18 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         padActive = false
         if (keysVisible) root.post { enterTyping() }
         fitVideo()
+    }
+
+    /** The keys bar rides on top of the phone keyboard; the picture re-aims to what is left above it. */
+    private fun updateIme() {
+        val ime = max(imeInset, imeFrame)
+        if (ime == imeBottom) return
+        imeBottom = ime
+        (keysView.layoutParams as FrameLayout.LayoutParams).bottomMargin = ime
+        keysView.requestLayout()
+        if (ime > 0) imeSeen = true
+        // The phone keyboard was closed by its own button: close the keys bar too.
+        if (ime == 0 && imeSeen && keysVisible) root.post { setKeyboard(false) } else retarget()
     }
 
     /** Opens or closes the phone keyboard and keys bar; the picture pans to the cursor while typing. */
