@@ -12,7 +12,5 @@ path = "src/main.rs"
 homeport-control.workspace = true
 homeport-viewer.workspace = true
 homeport-proto.workspace = true
-anyhow.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
-egui_extras = { version = "0.37", default-features = false }
 qrcode = { version = "0.14", default-features = false }
