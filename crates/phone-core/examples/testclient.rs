@@ -154,6 +154,7 @@ fn main() -> anyhow::Result<()> {
                         println!("pointer shape {width}x{height}, tip {hot_x},{hot_y}, screen {screen_width}x{screen_height}, {opaque} visible pixels");
                     }
                     Some(Event::Latency { .. }) => {}
+                    Some(Event::TextFocus { active }) => println!("text focus: {active} (at {} ms)", t0.elapsed().as_millis()),
                     Some(e) => println!("event: {e:?}"),
                     None => {}
                 }

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Homeport keyboard hint
+Comment=Tells Homeport when a text box on this PC needs the keyboard, so the phone can open its own. Types nothing, shows nothing.
+Exec=homeport-im
+NoDisplay=true
+X-KDE-Wayland-VirtualKeyboard=true

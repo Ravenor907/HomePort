@@ -14,6 +14,7 @@ mod hostjob;
 mod screen;
 mod server;
 mod shortcuts;
+mod textfocus;
 mod tray;
 mod update;
 mod mute;
@@ -34,6 +35,7 @@ Usage:
   homeport autostart on|off Start at login or not (Flatpak)
   homeport service start|restart  Start the background service now (Flatpak)
   homeport update           Install a new version now, if there is one (Flatpak)
+  homeport textfocus on|off|status  Open the phone's keyboard by itself when a text box on the PC needs it (KDE)
   homeport quit             Stop the background program
   homeport doctor           Check that this PC has everything Homeport needs
   homeport id               Print this PC's public id
@@ -92,6 +94,10 @@ async fn real_main() -> Result<()> {
             tokio::spawn(control::serve(server.clone()));
             tokio::spawn(tray::run(server.clone()));
             tokio::spawn(autostart::first_run());
+            {
+                let server = server.clone();
+                tokio::spawn(async move { textfocus::first_run(&server.focus).await });
+            }
             tokio::spawn(update::run(server.clone()));
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             tokio::select! {
@@ -126,6 +132,18 @@ async fn real_main() -> Result<()> {
             }
             _ => anyhow::bail!("say start or restart: homeport service start|restart"),
         },
+        Some("textfocus") => {
+            match args.get(1).map(String::as_str) {
+                Some("on") => println!("{}", textfocus::set(true).await?),
+                Some("off") => println!("{}", textfocus::set(false).await?),
+                Some("status") => {}
+                _ => anyhow::bail!("say on, off or status: homeport textfocus on|off|status"),
+            }
+            // A running Homeport looks at KDE's setting again.
+            let _ = homeport_control::call(&homeport_control::Request::TextFocusRefresh);
+            println!("{}", textfocus::status_line().await);
+            Ok(())
+        }
         Some("quit") => {
             // Nothing to do if it isn't running.
             let _ = homeport_control::call(&homeport_control::Request::Quit);
@@ -211,6 +229,7 @@ async fn doctor(paths: &Paths) -> Result<()> {
     };
     println!("{} ffmpeg (video compression)", ok(have("ffmpeg")));
     println!("{} notify-send (PC notifications)", ok(have("notify-send")));
+    println!("{}", textfocus::status_line().await);
     println!("\nVideo encoders:");
     for (e, r) in video::probe_encoders().await {
         match r {

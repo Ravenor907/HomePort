@@ -9,6 +9,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub fn socket_path() -> PathBuf {
+    // For tests that run a second copy next to the real one.
+    if let Some(p) = std::env::var_os("HOMEPORT_CONTROL_SOCKET").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("homeport-{}", user_name())));
@@ -70,6 +74,11 @@ pub enum Request {
     Restart,
     /// Stops the background program (the service is being stopped). Added in 0.6.
     Quit,
+    /// The input method helper (`homeport-im`): a text box got (`true`) or lost (`false`)
+    /// keyboard focus on this PC. Added in 0.11.
+    TextFocus { active: bool },
+    /// Look at KDE's virtual keyboard setting again (after `homeport textfocus on|off`). Added in 0.11.
+    TextFocusRefresh,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

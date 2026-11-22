@@ -32,11 +32,13 @@ modules:
   - name: homeport
     buildsystem: simple
     build-commands:
-      - cargo --offline build --release --locked -p homeport-host -p homeport-app
-      - install -Dm755 target/release/homeport target/release/homeport-app -t /app/bin
+      - cargo --offline build --release --locked -p homeport-host -p homeport-app -p homeport-im
+      - install -Dm755 target/release/homeport target/release/homeport-app target/release/homeport-im -t /app/bin
       # Flatpak names everything after the app id; a normal install uses app.homeport.
       - sed 's/app\.homeport/io.github.ravenor907.Homeport/g' packaging/app.homeport.desktop > io.github.ravenor907.Homeport.desktop
       - install -Dm644 io.github.ravenor907.Homeport.desktop -t /app/share/applications
+      # KDE's virtual keyboard slot: tells Homeport when a text box needs the keyboard (homeport textfocus).
+      - install -Dm644 packaging/flatpak/io.github.ravenor907.Homeport.TextFocus.desktop -t /app/share/applications
       - install -Dm644 packaging/flatpak/io.github.ravenor907.Homeport.metainfo.xml -t /app/share/metainfo
       - for i in packaging/icons/*.svg; do b=$(basename "$i"); install -Dm644 "$i" "/app/share/icons/hicolor/scalable/apps/io.github.ravenor907.Homeport${b#app.homeport}"; done
     sources:

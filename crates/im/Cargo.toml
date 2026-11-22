@@ -1,0 +1,15 @@
+[package]
+name = "homeport-im"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "homeport-im"
+path = "src/main.rs"
+
+[dependencies]
+homeport-control.workspace = true
+anyhow.workspace = true
+wayland-client = "0.31"
+wayland-scanner = "0.31"

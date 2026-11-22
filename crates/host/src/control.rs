@@ -112,6 +112,14 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
             tokio::spawn(async move { crate::update::restart_into_new(&server).await });
             Reply::Ok
         }
+        Request::TextFocus { active } => {
+            server.focus.report(active);
+            Reply::Ok
+        }
+        Request::TextFocusRefresh => {
+            server.focus.refresh().await;
+            Reply::Ok
+        }
         Request::Disconnect => {
             server.disconnect("Disconnected from the PC.").await;
             Reply::Ok

@@ -69,6 +69,9 @@ pub enum Event {
     Features { bits: u32, shortcuts: Vec<proto::Shortcut>, game_mode: bool },
     /// The PC's screens and which one is showing.
     Screens { screens: Vec<proto::ScreenInfo>, current: u32 },
+    /// A text box on the PC got or lost keyboard focus (see [`HostMsg::TextFocus`]).
+    /// The PC sends it only when it lists [`proto::features::TEXT_FOCUS`].
+    TextFocus { active: bool },
 }
 
 /// Something paired: a PC, or a wake helper (a TV or other always-on device).
@@ -329,6 +332,7 @@ impl Client {
                 audio: opts.audio,
                 caps: proto::caps::WAKE_INFO
                     | proto::caps::HOST_FEATURES
+                    | proto::caps::TEXT_FOCUS
                     | if opts.mute_pc { proto::caps::MUTE_PC_SPEAKERS } else { 0 },
             },
         ))?;
@@ -413,6 +417,7 @@ impl Client {
                                 }
                                 Event::Screens { screens, current }
                             }
+                            HostMsg::TextFocus { active } => Event::TextFocus { active },
                         };
                         if tx.send(ev).await.is_err() {
                             break String::new();

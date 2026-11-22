@@ -47,6 +47,18 @@ like Google Remote Desktop.
 | ⌨ Keyboard | Phone keyboard, plus Esc, Tab, Ctrl, Alt, Super, arrows, F-keys |
 | Phone Back button | Show or hide the toolbar |
 
+## Automatic keyboard (PC side)
+
+On KDE Plasma (Wayland, Desktop Mode) the PC can tell the phone when a text box
+has keyboard focus, so a phone that supports it can open and close its own keyboard
+by itself. KDE tells its chosen "virtual keyboard" program about every text box;
+Homeport ships a tiny one (`homeport-im`) that shows nothing and types nothing and
+only reports to the running Homeport. Homeport sets it up once if KDE has no virtual
+keyboard chosen, and never replaces one you chose. Turn it on or off yourself with
+`homeport textfocus on|off|status` (`off` gives your earlier choice back; `homeport
+doctor` shows the state). The message (`TextFocus`) goes only to phones that say they
+understand it. Game Mode has no such hook, so nothing is sent there.
+
 ## Sound
 
 The PC's sound plays on the phone (Opus, about 10 ms packets). By default the
@@ -251,6 +263,7 @@ with the same key to install over the app.
 ```
 homeport run | pair | devices | forget <name> | doctor | id | selftest
 homeport autostart on|off | service start|restart|check | update | quit
+homeport textfocus on|off|status
 ```
 
 As a Flatpak: `flatpak run --command=homeport io.github.ravenor907.Homeport <command>`.

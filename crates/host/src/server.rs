@@ -36,6 +36,8 @@ pub struct Server {
     pub live: std::sync::Mutex<Live>,
     /// Bumped on every change, so the tray and window can refresh.
     pub changed: watch::Sender<u64>,
+    /// Whether a text box on the PC has keyboard focus (see `textfocus`).
+    pub focus: crate::textfocus::Focus,
 }
 
 #[derive(Default)]
@@ -75,6 +77,7 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
         next_transfer: std::sync::atomic::AtomicU64::new(1),
         live: std::sync::Mutex::new(Live::default()),
         changed: watch::channel(0).0,
+        focus: crate::textfocus::Focus::start(),
     }))
 }
 
@@ -358,6 +361,8 @@ impl Server {
                 }
             }
         };
+        let mut focus_rx = self.focus.state.clone();
+        let mut focus_rx_on = false;
         // What else this PC can do, for phones that understand it.
         if caps & proto::caps::HOST_FEATURES != 0 {
             let screens = screen.as_ref().map(Screen::screens);
@@ -368,6 +373,10 @@ impl Server {
             if screens.as_ref().is_some_and(|s| s.0.len() > 1) {
                 bits |= proto::features::SCREENS;
             }
+            let text_focus = caps & proto::caps::TEXT_FOCUS != 0 && self.focus.is_enabled();
+            if text_focus {
+                bits |= proto::features::TEXT_FOCUS;
+            }
             let desktop = crate::shortcuts::Desktop::current();
             let shortcuts = if test_pattern { proto::Shortcut::ALL.to_vec() } else { desktop.shortcuts() };
             let shortcuts = shortcuts.into_iter().map(proto::Shortcut::number).collect();
@@ -375,6 +384,13 @@ impl Server {
             proto::write_msg(&mut ctl_send, &HostMsg::Features { bits, shortcuts, game_mode }).await?;
             if let Some((screens, current)) = screens.filter(|s| s.0.len() > 1) {
                 proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
+            }
+            if text_focus {
+                // The state right now, then every change (in the loop below).
+                let active = *focus_rx.borrow_and_update();
+                tracing::debug!(active, "text focus: sent to {} on connect", device.name);
+                proto::write_msg(&mut ctl_send, &HostMsg::TextFocus { active }).await?;
+                focus_rx_on = true;
             }
         }
         self.event(format!("{} connected.", device.name));
@@ -495,6 +511,13 @@ impl Server {
                     cursor_rx = Some(rx);
                 }
                 tokio::select! {
+                    Ok(()) = async {
+                        if focus_rx_on { focus_rx.changed().await } else { std::future::pending().await }
+                    } => {
+                        let active = *focus_rx.borrow_and_update();
+                        tracing::debug!(active, "text focus: sent to {}", device.name);
+                        proto::write_msg(&mut ctl_send, &HostMsg::TextFocus { active }).await?;
+                    }
                     Some(state) = async {
                         match cursor_rx.as_mut() {
                             Some(rx) => match rx.changed().await {

@@ -344,6 +344,8 @@ pub mod features {
     pub const GAMEPADS: u32 = 1;
     /// The PC takes [`super::ClientMsg::ChooseScreen`] (it has more than one screen to show).
     pub const SCREENS: u32 = 2;
+    /// The PC sends [`super::HostMsg::TextFocus`] (to phones with [`super::caps::TEXT_FOCUS`]). Added in 0.11.
+    pub const TEXT_FOCUS: u32 = 4;
 }
 
 /// One of the PC's screens.
@@ -398,6 +400,12 @@ pub enum HostMsg {
     /// The screens the PC can show and which one is showing (sent to phones
     /// with [`caps::HOST_FEATURES`] when there is more than one). Added in 0.6.
     Screens { screens: Vec<ScreenInfo>, current: u32 },
+    /// A text box on the PC got (`active`) or lost keyboard focus, so the phone
+    /// can open or close its keyboard. Sent only to phones with
+    /// [`caps::TEXT_FOCUS`], when the PC lists [`features::TEXT_FOCUS`]: once
+    /// right after [`HostMsg::Features`] (the current state) and then on every
+    /// change. Added in 0.11.
+    TextFocus { active: bool },
 }
 
 /// Bits of [`ClientMsg::Hello`]'s `caps`.
@@ -408,6 +416,8 @@ pub mod caps {
     pub const MUTE_PC_SPEAKERS: u32 = 2;
     /// The phone takes [`super::HostMsg::Features`] and [`super::HostMsg::Screens`]. Added in 0.6.
     pub const HOST_FEATURES: u32 = 4;
+    /// The phone takes [`super::HostMsg::TextFocus`]. Added in 0.11.
+    pub const TEXT_FOCUS: u32 = 8;
 }
 
 /// Length of the sound in each audio datagram.
@@ -1076,6 +1086,8 @@ mod tests {
         for m in [
             HostMsg::Features { bits: features::GAMEPADS, shortcuts: vec![Shortcut::Lock.number(), 250], game_mode: true },
             HostMsg::Screens { screens: vec![ScreenInfo { name: "DP-1".into(), width: 2560, height: 1440 }], current: 0 },
+            HostMsg::TextFocus { active: true },
+            HostMsg::TextFocus { active: false },
         ] {
             assert_eq!(postcard::from_bytes::<HostMsg>(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
         }
@@ -1083,6 +1095,19 @@ mod tests {
             assert_eq!(Shortcut::from_number(s.number()), Some(s));
         }
         assert_eq!(Shortcut::from_number(200), None);
+    }
+
+    #[test]
+    fn text_focus_wire_format() {
+        // The newest variant: older phones don't know its number, and it is never sent to them.
+        let on = postcard::to_stdvec(&HostMsg::TextFocus { active: true }).unwrap();
+        let off = postcard::to_stdvec(&HostMsg::TextFocus { active: false }).unwrap();
+        let screens = postcard::to_stdvec(&HostMsg::Screens { screens: vec![], current: 0 }).unwrap();
+        assert_eq!(on[0], screens[0] + 1, "TextFocus must stay right after Screens");
+        assert_eq!(&on[1..], [1]);
+        assert_eq!(&off[1..], [0]);
+        assert_eq!(features::TEXT_FOCUS & (features::GAMEPADS | features::SCREENS), 0);
+        assert_eq!(caps::TEXT_FOCUS & (caps::WAKE_INFO | caps::MUTE_PC_SPEAKERS | caps::HOST_FEATURES), 0);
     }
 
     #[tokio::test]

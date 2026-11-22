@@ -1840,6 +1840,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "homeport-im"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "homeport-control",
+ "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
 name = "homeport-phone-core"
 version = "0.10.0"
 dependencies = [
