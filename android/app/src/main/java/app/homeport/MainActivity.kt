@@ -13,7 +13,29 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -57,6 +79,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 
+/** How long the icon is held to wake a PC. */
+private const val HOLD_MS = 3000
+
 private enum class Screen { Home, AddPc, AddHelper, Settings, Help, Waking }
 
 /** Where updating Homeport itself stands. */
@@ -84,7 +109,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: Store
     private var unlocked by mutableStateOf(false)
     private var scanned by mutableStateOf<String?>(null)
-    /** A PC to wake (from the Wake button, or from a session that couldn't reach it). */
+    /** A PC to wake (from holding its icon, or from a session that couldn't reach it). */
     private var waking by mutableStateOf<String?>(null)
     // Updating Homeport itself: kept for the whole app, so turning the phone doesn't lose a download.
     private var upd by UpdateState::upd
@@ -378,12 +403,35 @@ class MainActivity : AppCompatActivity() {
         LaunchedEffect(scanned) { if (scanned != null && screen != Screen.AddHelper) screen = Screen.AddPc }
         LaunchedEffect(waking) { if (waking != null) screen = Screen.Waking }
         LifecycleResume { refresh() }
+        // Whether each PC answers now: checked when the list shows, then every 20 s while it stays in front.
+        val status = remember { mutableStateMapOf<String, PcState>() }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(screen == Screen.Home) {
+            if (screen != Screen.Home) return@LaunchedEffect
+            val client = withContext(Dispatchers.IO) { Core.client(store) }
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    coroutineScope {
+                        store.pcs().forEach { p ->
+                            launch {
+                                val up = withContext(Dispatchers.IO) { Core.reachable(client, p.id, 2500) }
+                                status[p.id] = if (up) PcState.Online else PcState.Offline
+                                if (up) { store.setOnline(p.id); refresh() }
+                            }
+                        }
+                    }
+                    delay(20_000)
+                }
+            }
+        }
         val backTo = if (screen == Screen.AddHelper) Screen.Settings else Screen.Home
         BackHandler(enabled = screen != Screen.Home) { waking = null; screen = backTo }
 
         when (screen) {
             Screen.Home -> HomeScreen(
                 pcs = pcs,
+                status = status,
+                waking = waking,
                 onConnect = { connect(it) },
                 onWake = { requestWake(it.id) },
                 onAdd = { screen = Screen.AddPc },
@@ -419,6 +467,8 @@ class MainActivity : AppCompatActivity() {
     @Composable
     private fun HomeScreen(
         pcs: List<Pc>,
+        status: Map<String, PcState>,
+        waking: String?,
         onConnect: (Pc) -> Unit,
         onWake: (Pc) -> Unit,
         onAdd: () -> Unit,
@@ -484,7 +534,8 @@ class MainActivity : AppCompatActivity() {
                     if (upd !is Upd.None) item(key = "update") { UpdateCard() }
                     items(pcs, key = { it.id }) { pc ->
                         PcCard(
-                            pc, onClick = { onConnect(pc) }, onWake = { onWake(pc) },
+                            pc, status[pc.id] ?: PcState.Checking, waking == pc.id,
+                            onClick = { onConnect(pc) }, onWake = { onWake(pc) },
                             onRename = { renaming = pc }, onRemove = { removing = pc },
                         )
                     }
@@ -521,26 +572,117 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private enum class PcState { Checking, Online, Offline }
+
+    /** "just now", "5 min ago", "3 h ago", "yesterday", "5 days ago". */
+    private fun agoText(then: Long): String {
+        val mins = ((System.currentTimeMillis() - then) / 60_000).coerceAtLeast(0)
+        return when {
+            mins < 1 -> "just now"
+            mins < 60 -> "$mins min ago"
+            mins < 24 * 60 -> "${mins / 60} h ago"
+            mins < 48 * 60 -> "yesterday"
+            else -> "${mins / (24 * 60)} days ago"
+        }
+    }
+
+    /** The PC's icon; on a PC that can be woken, holding it for 3 s wakes the PC (a ring fills while held). */
     @Composable
-    private fun PcCard(pc: Pc, onClick: () -> Unit, onWake: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit) {
-        var menu by remember { mutableStateOf(false) }
-        ElevatedCard(onClick = onClick, Modifier.fillMaxWidth()) {
-          Column {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.DesktopWindows, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+    private fun PcIcon(canWake: Boolean, onWake: () -> Unit) {
+        val progress = remember { Animatable(0f) }
+        val scope = rememberCoroutineScope()
+        val haptic = LocalHapticFeedback.current
+        val ringColor = MaterialTheme.colorScheme.primary
+        val wakeNow by rememberUpdatedState(onWake)
+        var m = Modifier.size(56.dp)
+        if (canWake) {
+            m = m.semantics {
+                contentDescription = "Wake PC (hold)"
+                customActions = listOf(CustomAccessibilityAction("Wake PC") { wakeNow(); true })
+            }.pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val t0 = System.currentTimeMillis()
+                    scope.launch { progress.snapTo(0f); progress.animateTo(1f, tween(HOLD_MS, easing = LinearEasing)) }
+                    val up = withTimeoutOrNull(HOLD_MS.toLong()) { waitForUpOrCancellation() }
+                    if (up == null && System.currentTimeMillis() - t0 >= HOLD_MS - 50) {
+                        // Held long enough (a null from the wait itself, before the time, is a cancelled touch).
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch { progress.snapTo(0f) }
+                        wakeNow()
+                        // Swallow the lift so it isn't also a tap on the card.
+                        waitForUpOrCancellation()?.consume()
+                    } else {
+                        scope.launch { progress.snapTo(0f) }
+                        // A quick tap goes through to the card (connect); a held-and-let-go is cancelled.
+                        if (up != null && System.currentTimeMillis() - t0 > 300) up.consume()
+                    }
                 }
+            }
+        }
+        Box(m, contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.DesktopWindows, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            if (canWake) {
+                Canvas(Modifier.size(56.dp)) {
+                    val p = progress.value
+                    if (p > 0f) {
+                        val w = 4.dp.toPx()
+                        drawArc(
+                            ringColor, startAngle = -90f, sweepAngle = 360f * p, useCenter = false,
+                            topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w),
+                            style = Stroke(w, cap = StrokeCap.Round),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PcCard(
+        pc: Pc, state: PcState, isWaking: Boolean,
+        onClick: () -> Unit, onWake: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit,
+    ) {
+        var menu by remember { mutableStateOf(false) }
+        val canWake = pc.macs.isNotEmpty() // Known once the phone has connected to this PC (since 0.5).
+        val asleep = state == PcState.Offline && !isWaking
+        ElevatedCard(onClick = onClick, Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                PcIcon(canWake, onWake)
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(pc.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (pc.lastUsed > 0) "Last used " + DateUtils.getRelativeTimeSpanString(pc.lastUsed) else "Tap to connect",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(8.dp).clip(CircleShape).background(
+                                if (state == PcState.Online && !isWaking) GoodGreen else MaterialTheme.colorScheme.outline,
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                isWaking -> "Waking\u2026"
+                                state == PcState.Online -> "Online"
+                                state == PcState.Checking -> "Checking\u2026"
+                                pc.lastOnline > 0 -> "Asleep or off \u00b7 last online " + agoText(pc.lastOnline)
+                                else -> "Asleep or off"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (asleep && canWake) {
+                        Text(
+                            "Hold the icon to wake",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
@@ -550,15 +692,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            // Known once the phone has connected to this PC (since 0.5).
-            if (pc.macs.isNotEmpty()) {
-                FilledTonalButton(onClick = onWake, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp).fillMaxWidth()) {
-                    Icon(Icons.Default.PowerSettingsNew, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Wake PC")
-                }
-            }
-          }
         }
     }
 
@@ -631,7 +764,7 @@ class MainActivity : AppCompatActivity() {
                             TextButton(onClick = onBack) { Text("Done") }
                         } else {
                             Text(
-                                "It can now wake your PCs while you're away. Tap \"Wake PC\" on a PC to use it.",
+                                "It can now wake your PCs while you're away. Hold a PC's icon to wake it.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
@@ -782,7 +915,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 ListItem(
                     headlineContent = { Text("Confirm before waking a PC") },
-                    supportingContent = { Text("Ask for your fingerprint, face or screen lock when you tap Wake PC.") },
+                    supportingContent = { Text("Ask for your fingerprint, face or screen lock when you wake a PC.") },
                     leadingContent = { Icon(Icons.Default.PowerSettingsNew, null) },
                     trailingContent = { Switch(confirmWake, { confirmWake = it; store.confirmWake = it }) },
                 )
@@ -895,12 +1028,19 @@ class MainActivity : AppCompatActivity() {
                 (listOf(local) + viaHelpers).awaitAll().sum()
             }
 
-            // Already awake? Then there is nothing to do.
-            if (withContext(Dispatchers.IO) { Core.reachable(client, pc.id, 3000) }) {
+            // Send at once; the "already awake?" check runs alongside (a wake packet to an awake PC does no harm).
+            val t0 = System.currentTimeMillis()
+            fun secs() = "%.1f s".format((System.currentTimeMillis() - t0) / 1000.0)
+            val sendFirst = async { sendAll(show = true) }
+            val awake = async(Dispatchers.IO) { Core.reachable(client, pc.id, 2500) }
+            if (awake.await()) {
+                sendFirst.cancel()
+                DevLog.i("wake", "already online at ${secs()}")
                 onOnline()
                 return@LaunchedEffect
             }
-            val ways = sendAll(show = true)
+            val ways = sendFirst.await()
+            DevLog.i("wake", "first send at 0.0 s, ways=$ways")
             if (ways == 0) {
                 noWay = helpers.isEmpty()
                 failure = if (helpers.isEmpty())
@@ -909,20 +1049,21 @@ class MainActivity : AppCompatActivity() {
                 return@LaunchedEffect
             }
             val wait = steps.size
-            set(wait, WakeStep("Waiting for ${pc.name} to come online…", StepState.Running))
-            val start = System.currentTimeMillis()
-            var resent = 0
-            while (isActive && System.currentTimeMillis() - start < 120_000) {
+            set(wait, WakeStep("Waiting for ${pc.name} to come online\u2026", StepState.Running))
+            // A wake packet can get lost: send again after 3, 8 and 15 s, then every 30 s.
+            val resendAt = listOf(3, 8, 15, 45, 75, 105)
+            var next = 0
+            while (isActive && System.currentTimeMillis() - t0 < 120_000) {
                 val tryStart = System.currentTimeMillis()
-                if (withContext(Dispatchers.IO) { Core.reachable(client, pc.id, 4000) }) {
+                if (withContext(Dispatchers.IO) { Core.reachable(client, pc.id, 2500) }) {
                     set(wait, WakeStep("${pc.name} is online", StepState.Done))
+                    DevLog.i("wake", "online at ${secs()}")
                     onOnline()
                     return@LaunchedEffect
                 }
-                // A wake packet can get lost; send again a couple of times.
-                val secs = (System.currentTimeMillis() - start) / 1000
-                if ((resent == 0 && secs >= 20) || (resent == 1 && secs >= 50)) {
-                    resent++
+                if (next < resendAt.size && (System.currentTimeMillis() - t0) / 1000 >= resendAt[next]) {
+                    next++
+                    DevLog.i("wake", "resend $next at ${secs()}")
                     sendAll(show = false)
                 }
                 // At most one try a second, also when a try fails at once (e.g. no internet).
@@ -1130,7 +1271,7 @@ private val CLIP_FILES = listOf(
 )
 
 private val WAKE = listOf(
-    "Wake PC" to "After you've connected to a PC once, its card shows \"Wake PC\". At home on Wi-Fi the phone wakes it directly.",
+    "Wake PC" to "After you've connected to a PC once, hold the PC's icon for 3 seconds to wake it. At home on Wi-Fi the phone wakes it directly.",
     "From anywhere" to "Install Homeport Wake Helper on a device at home that stays on (like an Android or Google TV) and pair it under Settings → Waking your PC.",
     "It doesn't wake" to "The PC must be plugged in with a network cable. Most PCs wake from sleep; some also from shut down. Some need \"Wake on LAN\" turned on in the BIOS.",
 )

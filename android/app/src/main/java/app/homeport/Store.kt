@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A paired PC. `macs`: its network cards that can wake it (comma-separated), learned while connected. */
-data class Pc(val id: String, val name: String, val lastUsed: Long = 0, val macs: String = "")
+data class Pc(val id: String, val name: String, val lastUsed: Long = 0, val macs: String = "", val lastOnline: Long = 0)
 
 /** A paired wake helper (a TV or other always-on device at home that wakes PCs). */
 data class Helper(val id: String, val name: String)
@@ -30,7 +30,7 @@ class Store(context: Context) {
         val arr = JSONArray(prefs.getString("pcs", "[]"))
         return (0 until arr.length()).map {
             arr.getJSONObject(it).let { o ->
-                Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0), o.optString("macs", ""))
+                Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0), o.optString("macs", ""), o.optLong("lastOnline", 0))
             }
         }
     }
@@ -39,7 +39,7 @@ class Store(context: Context) {
     private fun write(list: List<Pc>) {
         val arr = JSONArray()
         list.forEach {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed).put("macs", it.macs))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed).put("macs", it.macs).put("lastOnline", it.lastOnline))
         }
         prefs.edit().putString("pcs", arr.toString()).apply()
     }
@@ -88,7 +88,14 @@ class Store(context: Context) {
 
     @Synchronized
     fun markUsed(id: String) {
-        write(pcs().map { if (it.id == id) it.copy(lastUsed = System.currentTimeMillis()) else it })
+        val now = System.currentTimeMillis()
+        write(pcs().map { if (it.id == id) it.copy(lastUsed = now, lastOnline = now) else it })
+    }
+
+    /** The PC answered at [at] (epoch ms). */
+    @Synchronized
+    fun setOnline(id: String, at: Long = System.currentTimeMillis()) {
+        write(pcs().map { if (it.id == id) it.copy(lastOnline = at) else it })
     }
 
     @Synchronized
