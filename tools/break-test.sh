@@ -99,19 +99,21 @@ real_forget() {
 }
 # Runs a few lines of KWin script and prints what they print (one line).
 kwin_js() {
-  local js=$W/kwin-$$.js name=hpcheck$$ id t0
-  echo "$1" > "$js"; t0=$(date '+%Y-%m-%d %H:%M:%S')
+  # Each call marks its own line (two calls in the same second must not read each other's answer).
+  local tag="hpcheck$RANDOM$RANDOM" js name id t0
+  js=$W/kwin-$tag.js; name=$tag
+  echo "${1//hpcheck:/$tag:}" > "$js"; t0=$(date '+%Y-%m-%d %H:%M:%S')
   id=$(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$js" "$name" 2>/dev/null)
   qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run >/dev/null 2>&1; sleep 0.7
   qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.stop >/dev/null 2>&1
   qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$name" >/dev/null 2>&1; rm -f "$js"
-  journalctl --user --since "$t0" --no-pager -o cat 2>/dev/null | grep -m1 -oE 'hpcheck:.*' | cut -d: -f2-
+  journalctl --user --since "$t0" --no-pager -o cat 2>/dev/null | grep -m1 -oE "$tag:.*" | cut -d: -f2-
 }
 front_is_terminal() { [ "$(kwin_js 'print("hpcheck:" + (workspace.activeWindow ? workspace.activeWindow.pid : 0));')" = "$kpid" ]; }
 # This PC's own Homeport and desktop: the keyboard helper in KDE, a real click, real typing. Types only
 # into a full-screen terminal it opens itself, and only while that terminal is the active window.
 real_pc() {
-  local st r code typed m0 i n
+  local st r code typed m0 i n c spot tx ty vw
   rsince() { tail -n +"$1" "$REAL_LOG"; }
   note "Real PC: the automatic keyboard, a click and typing on this PC's own desktop"
   st=$($HP textfocus status 2>&1 | tail -1)
@@ -133,6 +135,10 @@ real_pc() {
   r=1; for i in $(seq 1 25); do rsince "$m0" | grep -q ' connected\.$' && { r=0; break; }; mine; sleep 1; done
   check $r "Real PC: the phone connects" "$i s"; [ "$r" = 0 ] || return
   sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Real PC: a text box that already had focus doesn't pop the keyboard up on connecting"
+  # Touch mode for everything here: a tap goes to the spot under the finger (inside the full-screen terminal),
+  # never to wherever the PC's pointer happened to be.
+  panel_open; seen "Trackpad" && { tapon "Trackpad"; sleep 0.4; }
+  [ -n "$UP" ] || { tapon "Close"; sleep 0.6; }
   if front_is_terminal; then
     mine; sh_ input tap $px $py; waitfor "Hide" 5; check $? "Real PC: tapping into the text box opens the phone's keyboard"
     seen "Hide" || { card "Keyboard"; sleep 1; }
@@ -141,6 +147,19 @@ real_pc() {
       grep -q hpcheck "$typed" 2>/dev/null; check $? "Real PC: typing from the phone arrives while Homeport is KDE's keyboard helper" "" "the terminal got: '$(head -c 40 "$typed" 2>/dev/null)'"
     else bad "Real PC: typing" "the test terminal lost focus; nothing was typed"; fi
   else bad "Real PC: click and typing" "the test terminal lost focus; nothing was clicked or typed"; fi
+  # Touch mode: a tap must put the PC's pointer exactly under the finger, also in the far corner of the
+  # picture (with the monitor off, KDE refuses positions beyond its stand-in screen's first size).
+  seen "Hide" && { tapon "Hide"; sleep 1; }
+  for spot in 40 90; do
+    if [ -n "$UP" ]; then tx=$((SW*spot/100)); ty=$((SW*9/16*spot/100)); else vw=$((SH*16/9)); tx=$(( (SW-vw)/2 + vw*spot/100 )); ty=$((SH*spot/100)); fi
+    if front_is_terminal; then
+      mine; sh_ input tap $tx $ty; sleep 1
+      c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
+      echo "$c" | awk -v s=$spot '{ ex=$3*s/100; ey=$4*s/100; dx=$1-ex; dy=$2-ey; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
+      check $? "Real PC: a tap at ${spot}% of the picture puts the pointer there" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
+      seen "Hide" && { tapon "Hide"; sleep 1; }
+    else bad "Real PC: tap at ${spot}%" "the test terminal lost focus; nothing was tapped"; fi
+  done
   close_terminal; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5

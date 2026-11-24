@@ -16,6 +16,7 @@
   <url type="homepage">https://github.com/Ravenor907/HomePort</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12" date="2026-11-24"/>
     <release version="0.11" date="2026-11-22"/>
     <release version="0.10" date="2026-11-21"/>
     <release version="0.9" date="2026-11-21"/>
