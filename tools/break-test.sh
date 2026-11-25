@@ -109,11 +109,13 @@ kwin_js() {
   qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$name" >/dev/null 2>&1; rm -f "$js"
   journalctl --user --since "$t0" --no-pager -o cat 2>/dev/null | grep -m1 -oE "$tag:.*" | cut -d: -f2-
 }
+# What is in front instead, for the failure line.
+front_now() { kwin_js 'var a = workspace.activeWindow; print("hpcheck:" + (a ? a.resourceClass + " (" + a.caption + ")" : "nothing"));'; }
 front_is_terminal() { [ "$(kwin_js 'print("hpcheck:" + (workspace.activeWindow ? workspace.activeWindow.pid : 0));')" = "$kpid" ]; }
 # This PC's own Homeport and desktop: the keyboard helper in KDE, a real click, real typing. Types only
 # into a full-screen terminal it opens itself, and only while that terminal is the active window.
 real_pc() {
-  local st r code typed m0 i n c spot tx ty vw x1 y1 x2 y2 f
+  local st r code typed m0 i n c spot sx sy tx ty vw x1 y1 x2 y2 f
   rsince() { tail -n +"$1" "$REAL_LOG"; }
   note "Real PC: the automatic keyboard, a click and typing on this PC's own desktop"
   st=$($HP textfocus status 2>&1 | tail -1)
@@ -135,6 +137,12 @@ real_pc() {
   r=1; for i in $(seq 1 25); do rsince "$m0" | grep -q ' connected\.$' && { r=0; break; }; mine; sleep 1; done
   check $r "Real PC: the phone connects" "$i s"; [ "$r" = 0 ] || return
   sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Real PC: a text box that already had focus doesn't pop the keyboard up on connecting"
+  # The terminal opened before the phone connected. With the monitor off, the stand-in screen grows after
+  # that and the terminal keeps its old size: a tap beyond it lands on the desktop and takes the focus away.
+  # So make it fill the screen as it is now, and say how big it is.
+  c=$(kwin_js "var f=null; workspace.windowList().forEach(function(w){ if (w.pid == $kpid) f = w; }); if (f) { f.fullScreen = false; f.frameGeometry = workspace.clientArea(KWin.FullScreenArea, f); f.fullScreen = true; workspace.activeWindow = f; } print('hpcheck:' + (f ? 1 : 0));")
+  c=$(kwin_js "var f=null; workspace.windowList().forEach(function(w){ if (w.pid == $kpid) f = w; }); var g = f ? f.frameGeometry : null; print('hpcheck:' + (g ? g.width + 'x' + g.height : 'none') + ' of ' + workspace.virtualScreenSize.width + 'x' + workspace.virtualScreenSize.height);")
+  note "Real PC: the test terminal fills $c"
   # Touch mode for everything here: a tap goes to the spot under the finger (inside the full-screen terminal),
   # never to wherever the PC's pointer happened to be.
   panel_open; seen "Trackpad" && { tapon "Trackpad"; sleep 0.4; }
@@ -150,30 +158,33 @@ real_pc() {
   # Touch mode: a tap must put the PC's pointer exactly under the finger, also in the far corner of the
   # picture (with the monitor off, KDE refuses positions beyond its stand-in screen's first size).
   seen "Hide" && { tapon "Hide"; sleep 1; }
-  for spot in 40 90; do
-    if [ -n "$UP" ]; then tx=$((SW*spot/100)); ty=$((SW*9/16*spot/100)); else vw=$((SH*16/9)); tx=$(( (SW-vw)/2 + vw*spot/100 )); ty=$((SH*spot/100)); fi
+  # Spots as "x% y%": inside, far right, far down. Not the lower right corner: KDE shows its notices there,
+  # and a tap on one takes the focus away from the test terminal.
+  for spot in "40 40" "90 50" "50 90"; do
+    sx=${spot% *}; sy=${spot#* }
+    if [ -n "$UP" ]; then tx=$((SW*sx/100)); ty=$((SW*9/16*sy/100)); else vw=$((SH*16/9)); tx=$(( (SW-vw)/2 + vw*sx/100 )); ty=$((SH*sy/100)); fi
     if front_is_terminal; then
       mine; sh_ input tap $tx $ty; sleep 1
       c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
-      echo "$c" | awk -v s=$spot '{ ex=$3*s/100; ey=$4*s/100; dx=$1-ex; dy=$2-ey; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
-      check $? "Real PC: a tap at ${spot}% of the picture puts the pointer there" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
+      echo "$c" | awk -v sx=$sx -v sy=$sy '{ ex=$3*sx/100; ey=$4*sy/100; dx=$1-ex; dy=$2-ey; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
+      check $? "Real PC: a tap at ${sx}% across, ${sy}% down the picture puts the pointer there" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
       seen "Hide" && { tapon "Hide"; sleep 1; }
-    else bad "Real PC: tap at ${spot}%" "the test terminal lost focus; nothing was tapped"; fi
+    else bad "Real PC: tap at ${sx}% ${sy}%" "the test terminal lost focus to: $(front_now); nothing was tapped"; fi
   done
   # A drag across the far corner: the pointer must follow the finger by small steps. (0.12 jumped to the
   # nearest position KDE accepts and back on every move; KDE's "shake to find the pointer" then blew it up.)
   if front_is_terminal; then
     n=$(wc -l < "$REAL_LOG")
-    if [ -n "$UP" ]; then x1=$((SW*82/100)); y1=$((SW*9/16*82/100)); x2=$((SW*95/100)); y2=$((SW*9/16*95/100))
-    else vw=$((SH*16/9)); x1=$(( (SW-vw)/2 + vw*82/100 )); y1=$((SH*82/100)); x2=$(( (SW-vw)/2 + vw*95/100 )); y2=$((SH*95/100)); fi
+    if [ -n "$UP" ]; then x1=$((SW*40/100)); y1=$((SW*9/16*82/100)); x2=$((SW*55/100)); y2=$((SW*9/16*95/100))
+    else vw=$((SH*16/9)); x1=$(( (SW-vw)/2 + vw*40/100 )); y1=$((SH*82/100)); x2=$(( (SW-vw)/2 + vw*55/100 )); y2=$((SH*95/100)); fi
     mine; sh_ input swipe $x1 $y1 $x2 $y2 1200; sleep 1
     c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
-    echo "$c" | awk '{ dx=$1-$3*0.95; dy=$2-$4*0.95; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
-    check $? "Real PC: dragging through the far corner keeps the pointer under the finger" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
+    echo "$c" | awk '{ dx=$1-$3*0.55; dy=$2-$4*0.95; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
+    check $? "Real PC: dragging along the lower edge keeps the pointer under the finger" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
     f=$(rsince "$n" | grep -c "found its place again"); [ "$f" -le 1 ]
     check $? "Real PC: the pointer moved there in small steps, without jumping back and forth" "$f jump" "$f jumps during one drag"
     seen "Hide" && { tapon "Hide"; sleep 1; }
-  else bad "Real PC: drag in the far corner" "the test terminal lost focus; nothing was dragged"; fi
+  else bad "Real PC: drag along the lower edge" "the test terminal lost focus to: $(front_now); nothing was dragged"; fi
   close_terminal; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5
@@ -277,7 +288,13 @@ upright() { sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | awk
 panel_open() { seen "End Session (hold)" && return 0; need "Controls"; sleep 0.8; }
 # Taps (or with -h holds) a button in the controls, opening them first; upright they fold by themselves
 # after 10 s, so this tries again if they folded in between.
-card() { local i; for i in 1 2 3 4; do panel_open; if [ "${2:-}" = -h ]; then seen "$1" && { hold "$1"; return 0; }; else tapon "$1" && return 0; fi; done
+# A hold needs the button to stay for 3 s, so upright it starts from freshly opened controls (ones that
+# were already open may fold between finding the button and pressing it).
+card() { local i p; for i in 1 2 3 4; do
+           if [ "${2:-}" = -h ]; then
+             [ -n "${UP:-}" ] && seen "$1" && { tapon "Close"; sleep 0.6; }
+             panel_open; p=$(pos "$1"); [ -n "$p" ] && { mine; sh_ input swipe $p $p 3300; return 0; }
+           else panel_open; tapon "$1" && return 0; fi; done
          finish "FAIL: couldn't find '$1' in the controls"; }
 start_host() {
   HOME="$T/home" PATH="$T/bin:$PATH" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" HOMEPORT_TEST_PATTERN=1 HOMEPORT_NO_TRAY=1 RUST_LOG=info \
