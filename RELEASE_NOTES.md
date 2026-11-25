@@ -3,5 +3,5 @@
 - With the monitor off, taps and the zoomed-in pointer reach the whole screen (since 0.12).
 
 **Install**
-- Nothing to do: PCs, handhelds, phones and the TV wake helper update themselves. (Only the PC side changed; the phone and TV apps only change their version number.)
+- Nothing to do: PCs, handhelds, phones and the TV wake helper update themselves. (The fix is on the PC side. The phone app only adds a line to its developer log when the PC stops showing its pointer.)
 - New installs: `Homeport-0.13.flatpak` for a PC or handheld, `Homeport-0.13.apk` for a phone, `Homeport-Wake-Helper-0.13.apk` for a TV.
