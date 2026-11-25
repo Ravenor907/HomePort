@@ -80,7 +80,8 @@ cleanup() {
   rm -rf "$T" "$SRC"
 }
 trap cleanup EXIT
-trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT
+# HUP too: a run started in the background by Claude's own tools has TERM and INT blocked (found 2026-11-24).
+trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT HUP
 
 # Closes the test terminal on this PC's desktop (ending what runs inside it first, or Konsole asks to confirm).
 close_terminal() {
@@ -115,7 +116,7 @@ front_is_terminal() { [ "$(kwin_js 'print("hpcheck:" + (workspace.activeWindow ?
 # This PC's own Homeport and desktop: the keyboard helper in KDE, a real click, real typing. Types only
 # into a full-screen terminal it opens itself, and only while that terminal is the active window.
 real_pc() {
-  local st r code typed m0 i n c spot sx sy tx ty vw x1 y1 x2 y2 f
+  local st r code typed m0 i n c spot sx sy tx ty vw x1 y1 x2 y2 f px1 px2 py1 py2 base edge
   rsince() { tail -n +"$1" "$REAL_LOG"; }
   note "Real PC: the automatic keyboard, a click and typing on this PC's own desktop"
   st=$($HP textfocus status 2>&1 | tail -1)
@@ -168,6 +169,7 @@ real_pc() {
       c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
       echo "$c" | awk -v sx=$sx -v sy=$sy '{ ex=$3*sx/100; ey=$4*sy/100; dx=$1-ex; dy=$2-ey; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
       check $? "Real PC: a tap at ${sx}% across, ${sy}% down the picture puts the pointer there" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
+      shot "tap-$sx-$sy"
       seen "Hide" && { tapon "Hide"; sleep 1; }
     else bad "Real PC: tap at ${sx}% ${sy}%" "the test terminal lost focus to: $(front_now); nothing was tapped"; fi
   done
@@ -185,6 +187,49 @@ real_pc() {
     check $? "Real PC: the pointer moved there in small steps, without jumping back and forth" "$f jump" "$f jumps during one drag"
     seen "Hide" && { tapon "Hide"; sleep 1; }
   else bad "Real PC: drag along the lower edge" "the test terminal lost focus to: $(front_now); nothing was dragged"; fi
+  # As a person would: zoomed in, sliding the pointer to the edges with the touchpad, and looking at the
+  # picture on the phone. The pointer must stay the size it has in the middle. (0.12 passed every position
+  # check and still showed a huge pointer near the right and lower edges: nothing looked at the picture.)
+  if [ -n "$UP" ] && front_is_terminal; then
+    px1=$((SW*25/100)); px2=$((SW*75/100)); py1=$((SH*50/100)); py2=$((SH*75/100))
+    mine; sh_ input tap $((SW/2)) $((SW*9/32)); sleep 1; seen "Hide" && { tapon "Hide"; sleep 1; }
+    panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
+    gonein "End Session (hold)" 30 || bad "Real PC, zoomed in" "the controls stayed open over the touchpad"
+    sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 3 >/dev/null 2>&1; sleep 1
+    # Takes a picture of the phone during "$2..." (a slow slide, or any command) and prints how big the
+    # pointer looks in it: "size dots".
+    look() {
+      local name=$1 job; shift; mine; "$@" & job=$!; sleep "${LOOK_AFTER:-1.2}"; shot "zoom-$name"; wait $job
+      ffmpeg -v error -i "$W/zoom-$name.png" -vf "crop=$SW:$((SW*9/16)):0:0" -f rawvideo -pix_fmt gray - 2>/dev/null | python3 tools/pointer-look.py "$SW" 120
+    }
+    base=$(look middle sh_ input swipe $px1 $py1 $((px1+60)) $((py1+60)) 3000); base=${base%% *}
+    [ "${base:-0}" -ge 6 ]; check $? "Real PC, zoomed in: the pointer shows in the picture" "$base px tall" "nothing pointer-like in the picture (${base:-0} px); see zoom-middle.png"
+    # The check must be able to tell a bigger pointer from a normal one: zoomed in further (5x instead of
+    # 3x) the phone draws it 5/3 as big, and the picture has to show that.
+    sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 1.667 >/dev/null 2>&1; sleep 1
+    n=$(look bigger sh_ input swipe $px1 $py1 $((px1+60)) $((py1+60)) 3000); n=${n%% *}
+    [ "${n:-0}" -ge $((base*14/10)) ]
+    check $? "Real PC, zoomed in: this check can tell a bigger pointer from a normal one" "$n px tall at 5x, $base at 3x" "at 5x the pointer measured ${n:-0} px, $base at 3x: the check cannot see size; see zoom-bigger.png"
+    sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.6 >/dev/null 2>&1; sleep 1
+    #          name         slides to get there: how many, from, to      then slowly, while looking    where the PC's pointer must be (x from-to, y from-to, in %)
+    # (Into the corner, a little way back out so the whole pointer is in the picture, then slowly along the edge.)
+    for edge in "lower-left   7 $px2 $py1 $px1 $py2   $px1 $py2 $((px1+200)) $py2   0 30 80 100" \
+                "lower-right  7 $px1 $py1 $px2 $py2   $px2 $py2 $((px2-200)) $py2   70 100 80 100" \
+                "right        1 $px2 $py2 $px2 $py1   $px1 $py2 $px1 $((py2-200))   85 100 10 75"; do
+      set -- $edge
+      for i in $(seq 1 $2); do mine; sh_ input swipe $3 $4 $5 $6 250; done
+      case $1 in lower-left) mine; sh_ input swipe $px1 $py2 $((px1+90)) $((py2-90)) 250 ;; lower-right|right) mine; sh_ input swipe $px2 $py2 $((px2-90)) $((py2-90)) 250 ;; esac
+      sleep 0.5
+      n=$(look "$1" sh_ input swipe $7 $8 $9 ${10} 3000); n=${n%% *}
+      c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
+      echo "$c" | awk -v a=${11} -v b=${12} -v e=${13} -v f=${14} '{ x=$1*100/$3; y=$2*100/$4; exit !(NF==4 && x>=a && x<=b && y>=e && y<=f) }'
+      check $? "Real PC, zoomed in: the touchpad takes the pointer to the $1 edge" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
+      [ -n "$n" ] && [ "$n" -ge $((base/2)) ] && [ "$n" -lt $((base*2)) ]
+      check $? "Real PC, zoomed in: the pointer shows at its usual size at the $1 edge" "$n px tall, $base in the middle" "${n:-?} px tall there, $base in the middle; see zoom-$1.png"
+    done
+    sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 2
+  elif [ -n "$UP" ]; then bad "Real PC, zoomed in" "the test terminal lost focus to: $(front_now); nothing was looked at"
+  else res "Real PC, zoomed in: only checked upright (sideways has no touchpad)"; fi
   close_terminal; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5
@@ -201,7 +246,7 @@ real_pc() {
 finish() {
   # Never from inside $(...) or a pipe: hand over to the main shell.
   if [ "$BASHPID" != "$MAIN" ]; then echo "$1" > "$W/stop"; kill -TERM "$MAIN"; exit 0; fi
-  trap - TERM INT
+  trap - TERM INT HUP
   local c code=0
   case "$1" in FAIL*) bad "Run" "${1#FAIL: }" ;; esac
   if [ -n "$on_device" ]; then

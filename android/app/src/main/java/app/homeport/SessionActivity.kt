@@ -692,6 +692,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     private fun pcCursor(c: Event.Cursor) {
+        // Only when it changes: a pointer the PC stops reporting is one the phone stops drawing.
+        if (c.visible != pcVisible || !pcCursorKnown) DevLog.i("pointer", "PC says its pointer is ${if (c.visible) "visible" else "not visible"} at ${"%.3f".format(c.x)}, ${"%.3f".format(c.y)}")
         pcCursorKnown = true
         pcX = c.x.coerceIn(0f, 1f); pcY = c.y.coerceIn(0f, 1f); pcVisible = c.visible
         // The PC's word only counts once the finger has rested, so it never fights the finger
