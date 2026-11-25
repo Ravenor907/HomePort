@@ -1,5 +1,5 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-24 17:15, after 0.13 (released, update site live).
+**Last updated:** 2026-11-24 18:20, after the human-style check of 0.13 (findings below, nothing fixed yet).
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-21-history.md.
 
@@ -17,7 +17,17 @@ Routine steps (device check, release, installs) on the lighter model at low effo
 - **Not verified:** a real sleep and wake of the PC; the S25 on 0.13; motion smoothness; two-finger gestures on the upright touchpad; Game Mode.
 
 ## 2. Next steps, in order (plan and rules: memory "helper-stall-and-one-worker")
-0. **After 0.13:** ask the owner whether the giant pointer is gone on the S25; confirm the PC swapped to the published 0.13 and the S25 updated itself.
+0. **Fix what the human-style check found (2026-11-24 17:58 to 18:15, released 0.13 app on the S8, upright, trackpad mode, real PC with its monitor on; helpers: `tools/human-check.sh`, pictures in ~/.cache/homeport/qa/).** Each fix gets a regression row.
+   - **A. Drag-select in a text box is cut short** when the automatic keyboard is on: the keyboard opens about 0.45 s after the first tap, in the middle of "double tap, hold and drag", and the drag ends ("bro" selected instead of "brown fox"; with the round A off the same drag selects all of it). Do not open the keyboard while a finger is down or a double tap may still follow.
+   - **B. Every tap in a text box puts the keyboard over the whole touchpad** (upright). The next slide lands on the keys and types (it typed "g" and "e" into the document). Needs a design answer (for example: open only on a tap that changes text focus or a second tap; or keep a pad strip).
+   - **C. A slide shorter than about 32 px (about 3 mm on the S8) counts as a tap, so small corrections click** (six stray clicks in a row in one try). `Gestures.kt` drops everything before `scaledTouchSlop`; use a smaller dead zone for moving.
+   - **D. The PC's app launcher does not bring up the keyboard** (KDE reports text focus only after the first letter).
+   - **E. While typing, the zoomed picture stays where the pointer was, not where the text goes:** launcher results out of view, a long line runs off the right edge, and a dialog that opens elsewhere ("Close Document") is not visible while zoomed.
+   - **F. Small things:** "Pair" button half cut off under the code box on the S8; first-run help speaks of a "handle on the right edge" that upright mode does not have; the "Typed:" strip joins lines ("dogsecond"); the picture is soft when zoomed at the default quality (1280x720); two-finger scroll is laptop-style (fingers down = page down).
+   - **G. Unexplained, check with real fingers:** one stray left click and a pointer jump around injected pinch gestures. The PC also reports its pointer "not visible" a few seconds after it stops (also with the monitor on).
+   - **Worked:** pairing, connect, moving and clicking, keyboard by itself on New File and on the Save dialog, typing (81 characters exact, capitals, digits, Enter, backspace), Esc/Copy/Paste strip buttons, double tap selects a word, two-finger tap = right click and choosing from the menu, toolbar clicks, two-finger scroll, pinch in and out, clicks land while zoomed, hold to end; no crash.
+   - **Not covered:** sideways, web page text boxes (the owner's browser was not touched), monitor off, the S25 and Samsung's keyboard, middle click, Shortcuts, Send File.
+   **After 0.13 also:** ask the owner whether the giant pointer is gone on the S25. The PC swapped to the published 0.13 at 17:29.
 1. **Owner feedback** (the owner uses it daily from the S25): read `homeport devlog` on the PC and the phone's dev log for anything they report.
 2. **Open question for the owner:** hold-to-wake still asks for the fingerprint after the hold when "Confirm before waking a PC" is on (the default). Turn the default off?
 3. **SIGTERM bug (S):** `homeport run` ignores SIGTERM outside the service (regressions.md row 10).
