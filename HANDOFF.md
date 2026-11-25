@@ -1,5 +1,5 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-24 18:20, after the human-style check of 0.13 (findings below, nothing fixed yet).
+**Last updated:** 2026-11-24 19:13: 0.14 built and put on the owner's S25 on their word, NOT released; all testing stopped until the owner says how it feels.
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-21-history.md.
 
@@ -17,6 +17,7 @@ Routine steps (device check, release, installs) on the lighter model at low effo
 - **Not verified:** a real sleep and wake of the PC; the S25 on 0.13; motion smoothness; two-finger gestures on the upright touchpad; Game Mode.
 
 ## 2. Next steps, in order (plan and rules: memory "helper-stall-and-one-worker")
+0a. **0.14 is waiting for the owner's verdict (19:13).** Branch `fix/touch-014` (worktree `~/Projects/Homeport-wt/touch-014`, commit 63674d9, brief `docs/designs/briefs/0.14-touch-and-keyboard.md`) fixes A, B and C below in `Gestures.kt` and `SessionActivity.kt` and adds checks N1 to N6 to the real-PC part of `tools/break-test.sh`. The builder reported N1 to N6 passing on the S8 at 19:06 (its own word; it was stopped before writing its results file). The owner then said: "Install it on my s25, stop all other testing I will tell you if it's good or not". Done 19:12: signed 0.14 (versionCode 14) installed on the S25 over wireless debugging. **Not done:** full break test on the S8 and tablet, verifier, review, merge, release (other devices are on 0.13). The owner said no to a hint line over the picture ("Slide here to move the pointer"). If the owner says it is good: run the gate on S8 and tablet, merge with `--ff-only`, run-checks, push, `tools/release.sh`. Test ports 7/9 are closed again.
 0. **Fix what the human-style check found (2026-11-24 17:58 to 18:15, released 0.13 app on the S8, upright, trackpad mode, real PC with its monitor on; helpers: `tools/human-check.sh`, pictures in ~/.cache/homeport/qa/).** Each fix gets a regression row.
    - **A. Drag-select in a text box is cut short** when the automatic keyboard is on: the keyboard opens about 0.45 s after the first tap, in the middle of "double tap, hold and drag", and the drag ends ("bro" selected instead of "brown fox"; with the round A off the same drag selects all of it). Do not open the keyboard while a finger is down or a double tap may still follow.
    - **B. Every tap in a text box puts the keyboard over the whole touchpad** (upright). The next slide lands on the keys and types (it typed "g" and "e" into the document). Needs a design answer (for example: open only on a tap that changes text focus or a second tap; or keep a pad strip).
