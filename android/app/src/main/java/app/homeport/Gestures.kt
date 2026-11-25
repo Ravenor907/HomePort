@@ -31,6 +31,10 @@ class Gestures(context: Context, private val out: Output) {
         fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float)
         fun isZoomed(): Boolean
         fun longPressTimer(start: Boolean)
+        /** The first finger just touched the screen. */
+        fun touchDown() {}
+        /** All fingers are up; [wasDrag] is true when the gesture that just ended held the button while moving. */
+        fun touchesUp(wasDrag: Boolean) {}
     }
 
     var touchMode = false
@@ -38,6 +42,11 @@ class Gestures(context: Context, private val out: Output) {
     var speed = 1f
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val dp = context.resources.displayMetrics.density
+    /** A young touch (could still be a tap) moves the pointer after this much travel; a wobbly tap stays a tap. */
+    private val youngMove = minOf(slop, 8f * dp)
+    /** A touch older than a tap can no longer click, so even a small slide moves the pointer at once. */
+    private val oldMove = 2f * dp
     private val tapTimeout = 220L
     private val doubleTapWindow = 300L
 
@@ -72,6 +81,7 @@ class Gestures(context: Context, private val out: Output) {
                 twoMode = TwoMode.UNDECIDED
                 val nearLastTap = hypot(e.x - lastTapX, e.y - lastTapY) < slop * 4
                 maybeDrag = !touchMode && e.eventTime - lastTapUpTime < doubleTapWindow && nearLastTap
+                out.touchDown()
                 if (touchMode) {
                     out.moveTo(e.x, e.y)
                     out.longPressTimer(true)
@@ -93,7 +103,8 @@ class Gestures(context: Context, private val out: Output) {
                 } else if (maxPointers == 1) {
                     val dx = e.x - lastX
                     val dy = e.y - lastY
-                    if (!moved && hypot(e.x - downX, e.y - downY) > slop) {
+                    val threshold = if (touchMode || e.eventTime - downTime < tapTimeout) (if (touchMode) slop else youngMove) else oldMove
+                    if (!moved && hypot(e.x - downX, e.y - downY) > threshold) {
                         moved = true
                         out.longPressTimer(false)
                         if (maybeDrag || touchMode) {
@@ -113,6 +124,7 @@ class Gestures(context: Context, private val out: Output) {
             MotionEvent.ACTION_UP -> {
                 out.longPressTimer(false)
                 val quick = e.eventTime - downTime < tapTimeout * (if (maxPointers > 1) 2 else 1)
+                val wasDrag = dragging
                 if (dragging) {
                     out.button(Core.BTN_LEFT, false)
                     dragging = false
@@ -127,10 +139,13 @@ class Gestures(context: Context, private val out: Output) {
                     out.button(Core.BTN_MIDDLE, true); out.button(Core.BTN_MIDDLE, false)
                 }
                 maybeDrag = false
+                out.touchesUp(wasDrag)
             }
             MotionEvent.ACTION_CANCEL -> {
                 out.longPressTimer(false)
+                val wasDrag = dragging
                 if (dragging) { out.button(Core.BTN_LEFT, false); dragging = false }
+                out.touchesUp(wasDrag)
             }
         }
         return true

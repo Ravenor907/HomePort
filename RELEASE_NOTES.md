@@ -1,7 +1,8 @@
 **Fixed**
-- With the PC's monitor switched off, the pointer no longer grows huge when you move it near the right or lower edge while zoomed in. (0.12 reached those parts by jumping the pointer back and forth, which KDE took for "shake to find the pointer". It now moves there in small steps.)
-- With the monitor off, taps and the zoomed-in pointer reach the whole screen (since 0.12).
+- "Double tap, hold and drag" across words in a text box now selects all of them. Before, the phone's keyboard popped up in the middle of the drag and cut it short.
+- The phone's keyboard no longer pops up while your thumb is still working the touchpad. After a tap in a text box it waits until no finger has touched the screen for a moment, and a new touch (a second tap, a slide, a drag) cancels it. A tap and then rest opens it as before.
+- A small, deliberate slide on the touchpad now moves the pointer and no longer counts as a click. Quick taps that wobble a little still click.
 
 **Install**
-- Nothing to do: PCs, handhelds, phones and the TV wake helper update themselves. (The fix is on the PC side. The phone app only adds a line to its developer log when the PC stops showing its pointer.)
-- New installs: `Homeport-0.13.flatpak` for a PC or handheld, `Homeport-0.13.apk` for a phone, `Homeport-Wake-Helper-0.13.apk` for a TV.
+- Nothing to do for PCs, handhelds and the TV wake helper (nothing changed there). The fix is in the phone app, which updates itself.
+- New installs: `Homeport-0.14.flatpak` for a PC or handheld, `Homeport-0.14.apk` for a phone, `Homeport-Wake-Helper-0.14.apk` for a TV.

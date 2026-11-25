@@ -215,10 +215,10 @@ real_pc() {
     # (Into the corner, a little way back out so the whole pointer is in the picture, then slowly along the edge.)
     for edge in "lower-left   7 $px2 $py1 $px1 $py2   $px1 $py2 $((px1+200)) $py2   0 30 80 100" \
                 "lower-right  7 $px1 $py1 $px2 $py2   $px2 $py2 $((px2-200)) $py2   70 100 80 100" \
-                "right        1 $px2 $py2 $px2 $py1   $px1 $py2 $px1 $((py2-200))   85 100 10 75"; do
+                "right        1 $px2 $py2 $px2 $py1   $px1 $py2 $px1 $((py2-100))   85 100 10 75"; do
       set -- $edge
       for i in $(seq 1 $2); do mine; sh_ input swipe $3 $4 $5 $6 250; done
-      case $1 in lower-left) mine; sh_ input swipe $px1 $py2 $((px1+90)) $((py2-90)) 250 ;; lower-right|right) mine; sh_ input swipe $px2 $py2 $((px2-90)) $((py2-90)) 250 ;; esac
+      case $1 in lower-left) mine; sh_ input swipe $px1 $py2 $((px1+90)) $((py2-90)) 250 ;; lower-right) mine; sh_ input swipe $px2 $py2 $((px2-90)) $((py2-90)) 250 ;; right) mine; sh_ input swipe $px2 $py2 $((px2-45)) $((py2-45)) 250 ;; esac
       sleep 0.5
       n=$(look "$1" sh_ input swipe $7 $8 $9 ${10} 3000); n=${n%% *}
       c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
@@ -230,6 +230,61 @@ real_pc() {
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 2
   elif [ -n "$UP" ]; then bad "Real PC, zoomed in" "the test terminal lost focus to: $(front_now); nothing was looked at"
   else res "Real PC, zoomed in: only checked upright (sideways has no touchpad)"; fi
+  # Touchpad taps and the automatic keyboard, as a thumb does them (0.14): Trackpad mode, the test
+  # terminal in front, the phone keyboard closed. One-finger monkey scripts give the exact timing.
+  if [ -n "$UP" ] && front_is_terminal; then
+    local gx=$((SW/2)) gy=$((SH*76/100)) pc0 pc1 nl0 nl1 lg0 g
+    mine; panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
+    gonein "End Session (hold)" 30 || bad "Real PC, touchpad" "the controls stayed open over the touchpad"
+    seen "Hide" && { tapon "Hide"; sleep 1; }
+    pcx() { kwin_js 'print("hpcheck:" + workspace.cursorPos.x);'; }
+    nclicks() { applog | grep -c 'click button=272'; }
+    # one finger with exact timing: words like "D x y", "M x y", "U x y", "W ms"
+    gest() {
+      { printf 'type= raw events\ncount= 10\nspeed= 1.0\nstart data >>\n'; local a
+        for a in "$@"; do set -- $a; case $1 in
+          D) echo "DispatchPointer(0,0,0,$2,$3,1,1,0,1,1,0,0)" ;; M) echo "DispatchPointer(0,0,2,$2,$3,1,1,0,1,1,0,0)" ;;
+          U) echo "DispatchPointer(0,0,1,$2,$3,1,1,0,1,1,0,0)" ;; W) echo "UserWait($2)" ;; esac; done; } > "$W/g.txt"
+      $A -s "$S" push "$W/g.txt" /sdcard/hp-g.txt >/dev/null 2>&1; sh_ monkey -f /sdcard/hp-g.txt 1 >/dev/null 2>&1; sh_ rm -f /sdcard/hp-g.txt; }
+    room() { mine; sh_ input swipe $((SW*8/10)) $gy $((SW*2/10)) $gy 200; sh_ input swipe $((SW*8/10)) $gy $((SW*2/10)) $gy 200; sleep 0.5; }
+    words() { local i a=(); for i in $(seq 1 $(( $1 / $2 ))); do a+=("W|$3" "M|$((gx + $2*i))|$gy"); done; echo "${a[@]}"; }
+    run() { local w=() t; for t in "$@"; do w+=("${t//|/ }"); done; mine; gest "${w[@]}"; }
+    # N1
+    room; pc0=$(pcx); nl0=$(nclicks); lg0=$(logn)
+    run "D|$gx|$gy" "W|300" $(words 20 2 12) "W|30" "U|$((gx+20))|$gy"; sleep 1.5; pc1=$(pcx)
+    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge 15 ] && [ "$(nclicks)" = "$nl0" ] && ! seen "Hide"
+    check $? "Real PC, touchpad N1: a small slow slide moves the pointer and does not click" "pointer $pc0 to $pc1, clicks $(( $(nclicks) - nl0 ))" "pointer x $pc0 to $pc1 (needs 15 or more), new clicks $(( $(nclicks) - nl0 )) (needs 0)"
+    # N2
+    room; pc0=$(pcx); nl0=$(nclicks)
+    run "D|$gx|$gy" $(words 24 8 15) "W|15" "U|$((gx+24))|$gy"; sleep 1.5; pc1=$(pcx)
+    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge 5 ] && [ "$(nclicks)" = "$nl0" ]
+    check $? "Real PC, touchpad N2: a short quick slide does not click" "pointer $pc0 to $pc1, clicks $(( $(nclicks) - nl0 ))" "pointer x $pc0 to $pc1 (needs 5 or more), new clicks $(( $(nclicks) - nl0 )) (needs 0)"
+    seen "Hide" && { tapon "Hide"; sleep 1; }
+    # N3
+    nl0=$(nclicks)
+    run "D|$gx|$gy" "W|30" "M|$((gx+4))|$gy" "W|30" "U|$((gx+4))|$gy"; sleep 1.5
+    [ "$(( $(nclicks) - nl0 ))" = 1 ]
+    check $? "Real PC, touchpad N3: a tap with a wobble still clicks" "" "new clicks $(( $(nclicks) - nl0 )) (needs exactly 1)"
+    sleep 1; seen "Hide" && { tapon "Hide"; sleep 1; }
+    # N4
+    room; pc0=$(pcx); lg0=$(logn)
+    run "D|$gx|$gy" "W|40" "U|$gx|$gy" "W|90" "D|$gx|$gy" "W|120" $(words 120 3 25) "W|300" "U|$((gx+120))|$gy"; sleep 2; pc1=$(pcx)
+    g=$(applog | tail -n +$((lg0+1)))
+    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge 150 ] && ! echo "$g" | grep -q 'Keyboard visible=true' && echo "$g" | grep -q 'keyboard not opened: that was a drag'
+    check $? "Real PC, touchpad N4: double tap, hold and drag is not cut short by the keyboard" "pointer $pc0 to $pc1" "pointer x $pc0 to $pc1 (needs 150 or more); keyboard opened: $(echo "$g" | grep -c 'Keyboard visible=true'); drag line: $(echo "$g" | grep -c 'that was a drag')"
+    seen "Hide" && { tapon "Hide"; sleep 1; }
+    # N5
+    n=$(wc -c < "$typed" 2>/dev/null || echo 0); lg0=$(logn)
+    run "D|$gx|$gy" "W|40" "U|$gx|$gy" "W|250" "D|$gx|$gy" $(words 80 5 25) "U|$((gx+80))|$gy"; sleep 2
+    g=$(applog | tail -n +$((lg0+1)))
+    ! seen "Hide" && [ "$(wc -c < "$typed" 2>/dev/null || echo 0)" = "$n" ] && echo "$g" | grep -q 'keyboard not opened: finger back on the screen'
+    check $? "Real PC, touchpad N5: a tap, then straight back to the touchpad: no keyboard" "" "keyboard on screen: $(seen Hide && echo yes || echo no); log line: $(echo "$g" | grep -c 'finger back on the screen')"
+    seen "Hide" && { tapon "Hide"; sleep 1; }
+    # N6
+    run "D|$gx|$gy" "W|40" "U|$gx|$gy"; waitfor "Hide" 4; check $? "Real PC, touchpad N6: a tap and then rest: the keyboard opens"
+    seen "Hide" && { tapon "Hide"; sleep 1; }
+  elif [ -n "$UP" ]; then bad "Real PC, touchpad" "the test terminal lost focus to: $(front_now); nothing was tried"
+  else res "Real PC, touchpad: only checked upright"; fi
   close_terminal; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5
@@ -395,8 +450,12 @@ while True:
         d,a=s.recvfrom(2048); out.write("%s %s %d %s\n"%(time.strftime("%T"),a[0],s.getsockname()[1],d.hex()))
 ' "$W/wake.log" 2>/dev/null & listen_pid=$!
 sleep 0.5
-kill -0 "$listen_pid" 2>/dev/null || { echo "Can't listen for wake signals on UDP 7/9 (see the top of this script)"; exit 1; }
-{ firewall-cmd --query-port=7/udp && firewall-cmd --query-port=9/udp; } >/dev/null 2>&1 || { echo "The PC's firewall blocks UDP 7/9, so the wake check can't hear the phone (see the top of this script)"; exit 1; }
+if ! kill -0 "$listen_pid" 2>/dev/null; then
+  echo "Can't listen for wake signals on UDP 7/9 (see the top of this script)"
+  [ "${ONLY:-}" = real ] || exit 1
+  echo "(ONLY=real: going on without the wake step)"
+fi
+{ firewall-cmd --query-port=7/udp && firewall-cmd --query-port=9/udp; } >/dev/null 2>&1 || { echo "The PC's firewall blocks UDP 7/9, so the wake check can't hear the phone (see the top of this script)"; [ "${ONLY:-}" = real ] || exit 1; }
 start_host || { echo "The test PC didn't start"; tail -5 "$T/host.log"; exit 1; }
 code=$(HOME="$T/home" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" timeout 10 "$HOST_BIN" pair 2>&1 | grep -oE 'homeport1:[^ ]+')
 [ -n "$code" ] || { echo "The test PC gave no pairing code"; exit 1; }

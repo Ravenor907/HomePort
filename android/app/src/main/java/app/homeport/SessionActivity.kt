@@ -25,6 +25,7 @@ import android.view.animation.DecelerateInterpolator
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -98,6 +99,8 @@ import kotlin.math.roundToInt
 private const val END_HOLD_MS = 3000
 private const val LEFT_BUTTON = 272
 private const val CARD_HIDE_MS = 10_000L
+/** The automatic keyboard opens only after no finger has touched the screen for this long. */
+private const val KB_REST_MS = 700L
 
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private enum class Phase { Connecting, Live, Ended }
@@ -158,6 +161,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     /** False until the PC's first TextFocus of this connection (its state at connect) has arrived. */
     private var textFocusSeen = false
     private val typedClear = Runnable { typedText = "" }
+    // The automatic keyboard waits for a quiet thumb (0.14): see askKeyboard().
+    private var fingerDown = false
+    private var lastTouchEnd = 0L
+    private var kbAsked = false
+    private val kbOpen = Runnable { openAskedKeyboard() }
     private var imeBottom = 0
     private var imeInset = 0
     private var imeFrame = 0
@@ -348,7 +356,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             !autoKb -> "ignored (automatic keyboard is off)"
             active && keysVisible -> "already open"
             first && active -> "waiting for a tap (the box had focus before connecting)"
-            active -> { setKeyboard(true, auto = true); "opened keyboard" }
+            active -> { askKeyboard(); "asked for the keyboard" }
             keysVisible && kbAuto -> { setKeyboard(false); "closed keyboard (it was opened automatically)" }
             keysVisible -> "left keyboard open (opened by hand)"
             else -> "nothing to close"
@@ -373,6 +381,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         pointer.clear()
         pcCursorKnown = false
         textFocusSeen = false; pcTextFocus = false
+        cancelKeyboardAsk(null)
         shortcuts = emptyList()
         screens = emptyList()
         phase = Phase.Connecting
@@ -868,17 +877,47 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (pressed) DevLog.i("touch", "click button=$code mode=${if (touchMode) "touch" else "trackpad"}")
         if (session != 0L) Core.button(session, code, pressed)
         // A tap while a text box on the PC has focus (it already had it, or the tap moved between two
-        // boxes, which the PC doesn't report as a change): if the box still has focus a moment later,
-        // open the keyboard.
-        if (!pressed && code == LEFT_BUTTON && autoKb && pcTextFocus && !keysVisible) {
-            val my = attempt
-            root.postDelayed({
-                if (attempt == my && phase == Phase.Live && autoKb && pcTextFocus && !keysVisible) {
-                    setKeyboard(true, auto = true)
-                    DevLog.i("textfocus", "tap with a focused text box: opened keyboard")
-                }
-            }, 450)
+        // boxes, which the PC doesn't report as a change): ask for the keyboard (it opens once the thumb rests).
+        if (!pressed && code == LEFT_BUTTON && pcTextFocus) askKeyboard()
+    }
+
+    /**
+     * The one rule for opening the keyboard by itself: automatic keyboard on, the PC says a text box has
+     * focus, a tap or a change of text focus asked for it, no finger on the screen and none for 700 ms,
+     * and the gesture that asked was not a drag. A new finger before it opens cancels the ask.
+     */
+    private fun askKeyboard() {
+        if (!autoKb || !pcTextFocus || keysVisible) return
+        kbAsked = true
+        ui.removeCallbacks(kbOpen)
+        if (!fingerDown) ui.postDelayed(kbOpen, maxOf(0L, lastTouchEnd + KB_REST_MS - SystemClock.uptimeMillis()))
+    }
+
+    private fun openAskedKeyboard() {
+        if (!kbAsked) return
+        kbAsked = false
+        if (phase == Phase.Live && !fingerDown && autoKb && pcTextFocus && !keysVisible) {
+            setKeyboard(true, auto = true)
+            DevLog.i("textfocus", "opened keyboard (a text box has focus and the finger rested)")
         }
+    }
+
+    private fun cancelKeyboardAsk(why: String?) {
+        ui.removeCallbacks(kbOpen)
+        if (kbAsked && why != null) DevLog.i("textfocus", "keyboard not opened: $why")
+        kbAsked = false
+    }
+
+    override fun touchDown() {
+        fingerDown = true
+        cancelKeyboardAsk("finger back on the screen")
+    }
+
+    override fun touchesUp(wasDrag: Boolean) {
+        fingerDown = false
+        lastTouchEnd = SystemClock.uptimeMillis()
+        if (wasDrag) cancelKeyboardAsk("that was a drag")
+        else if (kbAsked) { ui.removeCallbacks(kbOpen); ui.postDelayed(kbOpen, KB_REST_MS) }
     }
 
     override fun scroll(dx: Float, dy: Float) {

@@ -1757,7 +1757,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "homeport-app"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "eframe",
  "homeport-control",
@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "homeport-control"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1777,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "homeport-host"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1805,7 +1805,7 @@ dependencies = [
 
 [[package]]
 name = "homeport-im"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "homeport-control",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "homeport-phone-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "homeport-proto",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "homeport-proto"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "homeport-viewer"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "homeport-phone-core",

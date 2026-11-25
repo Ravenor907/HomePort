@@ -12,8 +12,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // -PversionCodeOverride / -PversionNameOverride: test builds only (e.g. a pretend newer version).
-        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toInt() ?: 13
-        versionName = (project.findProperty("versionNameOverride") as String?) ?: "0.13"
+        versionCode = (project.findProperty("versionCodeOverride") as String?)?.toInt() ?: 14
+        versionName = (project.findProperty("versionNameOverride") as String?) ?: "0.14"
         // Where updates are listed. -PupdateUrl=http://10.0.2.2:8000/latest.json points a test build at a local server.
         val updateUrl = (project.findProperty("updateUrl") as String?)
             ?: "https://github.com/Ravenor907/HomePort-updates/releases/latest/download/latest.json"
