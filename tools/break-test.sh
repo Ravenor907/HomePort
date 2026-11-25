@@ -113,7 +113,7 @@ front_is_terminal() { [ "$(kwin_js 'print("hpcheck:" + (workspace.activeWindow ?
 # This PC's own Homeport and desktop: the keyboard helper in KDE, a real click, real typing. Types only
 # into a full-screen terminal it opens itself, and only while that terminal is the active window.
 real_pc() {
-  local st r code typed m0 i n c spot tx ty vw
+  local st r code typed m0 i n c spot tx ty vw x1 y1 x2 y2 f
   rsince() { tail -n +"$1" "$REAL_LOG"; }
   note "Real PC: the automatic keyboard, a click and typing on this PC's own desktop"
   st=$($HP textfocus status 2>&1 | tail -1)
@@ -160,6 +160,20 @@ real_pc() {
       seen "Hide" && { tapon "Hide"; sleep 1; }
     else bad "Real PC: tap at ${spot}%" "the test terminal lost focus; nothing was tapped"; fi
   done
+  # A drag across the far corner: the pointer must follow the finger by small steps. (0.12 jumped to the
+  # nearest position KDE accepts and back on every move; KDE's "shake to find the pointer" then blew it up.)
+  if front_is_terminal; then
+    n=$(wc -l < "$REAL_LOG")
+    if [ -n "$UP" ]; then x1=$((SW*82/100)); y1=$((SW*9/16*82/100)); x2=$((SW*95/100)); y2=$((SW*9/16*95/100))
+    else vw=$((SH*16/9)); x1=$(( (SW-vw)/2 + vw*82/100 )); y1=$((SH*82/100)); x2=$(( (SW-vw)/2 + vw*95/100 )); y2=$((SH*95/100)); fi
+    mine; sh_ input swipe $x1 $y1 $x2 $y2 1200; sleep 1
+    c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
+    echo "$c" | awk '{ dx=$1-$3*0.95; dy=$2-$4*0.95; if (dx<0) dx=-dx; if (dy<0) dy=-dy; exit !(NF==4 && dx <= $3*0.03 && dy <= $4*0.03) }'
+    check $? "Real PC: dragging through the far corner keeps the pointer under the finger" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
+    f=$(rsince "$n" | grep -c "found its place again"); [ "$f" -le 1 ]
+    check $? "Real PC: the pointer moved there in small steps, without jumping back and forth" "$f jump" "$f jumps during one drag"
+    seen "Hide" && { tapon "Hide"; sleep 1; }
+  else bad "Real PC: drag in the far corner" "the test terminal lost focus; nothing was dragged"; fi
   close_terminal; sleep 1
   seen "Hide" && { tapon "Hide"; sleep 0.8; }
   card "End Session (hold)" -h; sleep 1.5

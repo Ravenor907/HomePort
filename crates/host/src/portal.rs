@@ -32,15 +32,39 @@ pub struct Shared {
     pub portal_size: (u32, u32),
 }
 
-/// Splits "pointer to pixel (x, y)" on a screen of `size` into a position the portal accepts (inside
-/// `portal`, the size it knows) and the rest of the way as a relative move. With a normal monitor the
-/// rest is zero; with a stand-in screen enlarged after sharing started, it reaches the part beyond.
-fn split_move(x: f64, y: f64, size: (u32, u32), portal: (u32, u32)) -> ((f64, f64), (f64, f64)) {
+/// How one "pointer to pixel" is sent to KDE.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Move {
+    /// One absolute position (the normal case).
+    Abs(f64, f64),
+    /// The rest of the way from where Homeport last put the pointer.
+    Rel(f64, f64),
+    /// An absolute position the portal accepts, then the rest as a relative step.
+    AbsThenRel((f64, f64), (f64, f64)),
+}
+
+/// Plans "pointer to pixel (x, y)" on a screen of `size`. KDE's portal only accepts positions inside
+/// `portal` (the size it was told when sharing started); a stand-in screen enlarged afterwards has a part
+/// beyond that. There the pointer is moved by relative steps from `known`, the place Homeport last put
+/// it. Only when that isn't known does it go to the nearest accepted position first: doing that for
+/// every move made the pointer jump back and forth, which KDE's "shake to find the pointer" took for
+/// shaking and blew the pointer up. Returns the plan and the position reached.
+fn plan_move(x: f64, y: f64, size: (u32, u32), portal: (u32, u32), known: Option<(f64, f64)>) -> (Move, (f64, f64)) {
     let last = |n: u32| (n.max(1) - 1) as f64;
     let (tx, ty) = (x.clamp(0.0, last(size.0)), y.clamp(0.0, last(size.1)));
     let (ax, ay) = (tx.min(last(portal.0)), ty.min(last(portal.1)));
-    ((ax, ay), (tx - ax, ty - ay))
+    let plan = if (ax, ay) == (tx, ty) {
+        Move::Abs(tx, ty)
+    } else if let Some((px, py)) = known {
+        Move::Rel(tx - px, ty - py)
+    } else {
+        Move::AbsThenRel((ax, ay), (tx - ax, ty - ay))
+    };
+    (plan, (tx, ty))
 }
+
+/// How long Homeport trusts its own idea of where the pointer is (something else may move it).
+const POINTER_KNOWN_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct ScreenSession {
     rd: RemoteDesktop,
@@ -54,6 +78,8 @@ pub struct ScreenSession {
     pub cursor_apart: bool,
     /// No monitor was on, so KDE made a stand-in screen for this session.
     pub stand_in: bool,
+    /// Where Homeport last put the pointer on the shown screen (desktop pixels), and when.
+    pointer: std::sync::Mutex<Option<(f64, f64, std::time::Instant)>>,
 }
 
 /// How many screens are plugged in and on (from /sys, which the Flatpak sees).
@@ -311,7 +337,7 @@ impl ScreenSession {
         .await;
         match started {
             Ok((screens, first, fd, cursor_apart)) => {
-                Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart, stand_in })
+                Ok(Self { rd, session, screens, current: first.into(), pipewire_fd: Some(fd), cursor_apart, stand_in, pointer: Default::default() })
             }
             Err(e) => {
                 let _ = session.close().await;
@@ -336,6 +362,7 @@ impl ScreenSession {
             return false;
         }
         self.current.store(i, std::sync::atomic::Ordering::Relaxed);
+        *self.pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         true
     }
 
@@ -343,6 +370,16 @@ impl ScreenSession {
         let s = &self.session;
         match ev {
             InputEvent::PointerMove { dx, dy } => {
+                {
+                    // Keep track of where this leaves the pointer (KDE stops it at the screen's edges).
+                    let shown = self.shown();
+                    let mut p = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((x, y, at)) = p.as_mut() {
+                        *x = (*x + *dx as f64).clamp(0.0, (shown.width.max(1) - 1) as f64);
+                        *y = (*y + *dy as f64).clamp(0.0, (shown.height.max(1) - 1) as f64);
+                        *at = std::time::Instant::now();
+                    }
+                }
                 self.rd
                     .notify_pointer_motion(s, *dx as f64, *dy as f64, NotifyPointerMotionOptions::default())
                     .await?
@@ -351,13 +388,31 @@ impl ScreenSession {
                 let shown = self.shown();
                 let x = (x.clamp(0.0, 1.0) as f64) * shown.width as f64;
                 let y = (y.clamp(0.0, 1.0) as f64) * shown.height as f64;
-                let ((ax, ay), (dx, dy)) = split_move(x, y, (shown.width, shown.height), shown.portal_size);
-                self.rd
-                    .notify_pointer_motion_absolute(s, shown.node_id, ax, ay, NotifyPointerMotionAbsoluteOptions::default())
-                    .await?;
-                if dx != 0.0 || dy != 0.0 {
-                    self.rd.notify_pointer_motion(s, dx, dy, NotifyPointerMotionOptions::default()).await?
+                let plan = {
+                    let mut p = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+                    let known = p.filter(|(_, _, at)| at.elapsed() < POINTER_KNOWN_FOR).map(|(x, y, _)| (x, y));
+                    let (plan, (tx, ty)) = plan_move(x, y, (shown.width, shown.height), shown.portal_size, known);
+                    *p = Some((tx, ty, std::time::Instant::now()));
+                    plan
+                };
+                let abs = |x: f64, y: f64| self.rd.notify_pointer_motion_absolute(s, shown.node_id, x, y, NotifyPointerMotionAbsoluteOptions::default());
+                let rel = |dx: f64, dy: f64| self.rd.notify_pointer_motion(s, dx, dy, NotifyPointerMotionOptions::default());
+                let sent = match plan {
+                    Move::Abs(x, y) => abs(x, y).await,
+                    Move::Rel(dx, dy) if dx == 0.0 && dy == 0.0 => Ok(()),
+                    Move::Rel(dx, dy) => rel(dx, dy).await,
+                    Move::AbsThenRel((ax, ay), (dx, dy)) => {
+                        tracing::debug!("pointer: found its place again beyond the size KDE's portal knows");
+                        match abs(ax, ay).await {
+                            Ok(()) => rel(dx, dy).await,
+                            e => e,
+                        }
+                    }
+                };
+                if sent.is_err() {
+                    *self.pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
+                sent?
             }
             InputEvent::Button { code, pressed } => {
                 let button = || self.rd.notify_pointer_button(s, *code as i32, key_state(*pressed), NotifyPointerButtonOptions::default());
@@ -421,18 +476,42 @@ pub fn keysym_for(c: char) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{keysym_for, split_move};
+    use super::{Move, keysym_for, plan_move};
 
     #[test]
     fn pointer_positions_beyond_what_the_portal_knows_are_reached() {
-        // A normal monitor: one absolute move, nothing left over; the far edge is the last pixel.
-        assert_eq!(split_move(1280.0, 720.0, (2560, 1440), (2560, 1440)), ((1280.0, 720.0), (0.0, 0.0)));
-        assert_eq!(split_move(2560.0, 1440.0, (2560, 1440), (2560, 1440)), ((2559.0, 1439.0), (0.0, 0.0)));
+        let (full, known_size) = ((2560, 1440), (1920, 1080));
+        // A normal monitor: one absolute move; the far edge is the last pixel.
+        assert_eq!(plan_move(1280.0, 720.0, full, full, None).0, Move::Abs(1280.0, 720.0));
+        assert_eq!(plan_move(2560.0, 1440.0, full, full, None).0, Move::Abs(2559.0, 1439.0));
         // A stand-in screen shared as 1920x1080, then made 2560x1440: inside is unchanged ...
-        assert_eq!(split_move(1024.0, 576.0, (2560, 1440), (1920, 1080)), ((1024.0, 576.0), (0.0, 0.0)));
-        // ... beyond, the portal gets its last pixel and the rest follows as a relative move.
-        assert_eq!(split_move(2304.0, 1296.0, (2560, 1440), (1920, 1080)), ((1919.0, 1079.0), (385.0, 217.0)));
-        assert_eq!(split_move(0.0, 1362.0, (2560, 1440), (1920, 1080)), ((0.0, 1079.0), (0.0, 283.0)));
+        assert_eq!(plan_move(1024.0, 576.0, full, known_size, None).0, Move::Abs(1024.0, 576.0));
+        // ... beyond, with no idea where the pointer is: the nearest accepted position, then the rest.
+        assert_eq!(plan_move(2304.0, 1296.0, full, known_size, None), (Move::AbsThenRel((1919.0, 1079.0), (385.0, 217.0)), (2304.0, 1296.0)));
+        assert_eq!(plan_move(0.0, 1362.0, full, known_size, None).0, Move::AbsThenRel((0.0, 1079.0), (0.0, 283.0)));
+        // ... and from a known place: only the step from there.
+        assert_eq!(plan_move(2310.0, 1300.0, full, known_size, Some((2304.0, 1296.0))).0, Move::Rel(6.0, 4.0));
+    }
+
+    #[test]
+    fn moving_about_beyond_the_portals_size_never_jumps_back_and_forth() {
+        // The pointer followed across the lower right part: one "find its place" at the start, then only
+        // small steps (a jump to the accepted corner and back on every move looked like shaking to KDE).
+        let (full, known_size) = ((2560, 1440), (1920, 1080));
+        let mut known = None;
+        let mut finds = 0;
+        for i in 0..200 {
+            let (x, y) = (2000.0 + i as f64 * 2.0, 1100.0 + i as f64);
+            let (plan, at) = plan_move(x, y, full, known_size, known);
+            match plan {
+                Move::AbsThenRel(..) => finds += 1,
+                Move::Rel(dx, dy) => assert!(dx.abs() <= 2.0 && dy.abs() <= 1.0, "a small step, got {dx} {dy}"),
+                Move::Abs(..) => panic!("this part can't be reached by an absolute move"),
+            }
+            assert_eq!(at, (x, y));
+            known = Some(at);
+        }
+        assert_eq!(finds, 1);
     }
 
     #[test]
