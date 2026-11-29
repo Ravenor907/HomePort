@@ -5,7 +5,7 @@
 
 mod audio;
 mod gamepad;
-mod video;
+pub mod video;
 
 use anyhow::{Context, Result};
 use homeport_phone_core::{Client, ConnectOptions, Event, Paired, Session};
@@ -13,7 +13,7 @@ use homeport_proto::{Codec, InputEvent, ScreenInfo, Shortcut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use homeport_proto::InputEvent as Input;
 pub use video::Frame;
@@ -305,6 +305,7 @@ pub struct Viewer {
     features: Arc<Mutex<Option<Features>>>,
     screens: Arc<Mutex<Option<Screens>>>,
     wake_info: Arc<Mutex<Option<Vec<[u8; 6]>>>>,
+    stages: Mutex<video::StageTimes>,
     /// Send this device's controllers to the PC.
     controllers_on: Arc<AtomicBool>,
     controllers_active: Arc<AtomicUsize>,
@@ -448,6 +449,7 @@ impl Viewer {
             features,
             screens,
             wake_info,
+            stages: Default::default(),
             controllers_on,
             controllers_active,
             stop,
@@ -505,6 +507,15 @@ impl Viewer {
         self.frames.take()
     }
 
+    /// The window has the picture taken (its times); every 10 s one line says
+    /// how long pictures took, in the developer log.
+    pub fn handed_over(&self, arrived: Instant, decoded: Instant) {
+        if let Some(line) = lock(&self.stages).add(arrived, decoded, Instant::now()) {
+            tracing::info!("{line}");
+            dev_log(&line);
+        }
+    }
+
     /// Text copied on the PC, to put on this device's clipboard.
     pub fn take_clipboard(&self) -> Option<String> {
         lock(&self.clipboard).take()
@@ -541,6 +552,41 @@ impl Drop for Viewer {
                 Err(_) => tracing::debug!("session still in use at close"),
             }
         }
+    }
+}
+
+/// Adds a line to the developer log (`homeport devlog`), which the PC side
+/// writes and rotates: the window has no logger of its own.
+fn dev_log(line: &str) {
+    let Some(state) = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+    else {
+        return;
+    };
+    // The time as the other lines have it (UTC).
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = now.as_secs() as libc::time_t;
+    // SAFETY: gmtime_r fills the zeroed struct from a valid time.
+    let t = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&secs, &mut t);
+        t
+    };
+    let entry = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}Z  INFO {line}\n",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec,
+        now.subsec_micros()
+    );
+    let path = state.join("homeport").join("dev.log");
+    // (No size limit here: the PC side rotates the file.)
+    if let Ok(log) = homeport_proto::devlog::DevLog::open(path, u64::MAX) {
+        log.write_entry(entry.as_bytes());
     }
 }
 

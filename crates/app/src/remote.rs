@@ -52,6 +52,16 @@ pub struct RemoteUi {
     fullscreen: bool,
 }
 
+/// The decoder's pixels (R, G, B, A in memory, alpha 255, so already
+/// "premultiplied") as egui's, without touching one.
+fn egui_pixels(pixels: Vec<u32>) -> Vec<Color32> {
+    const { assert!(size_of::<Color32>() == size_of::<u32>() && align_of::<Color32>() == align_of::<u32>()) };
+    let mut pixels = std::mem::ManuallyDrop::new(pixels);
+    // SAFETY: Color32 is repr(C) four bytes, aligned to 4 like u32 (checked
+    // above), any bytes are a valid one, and the Vec is given up here.
+    unsafe { Vec::from_raw_parts(pixels.as_mut_ptr().cast::<Color32>(), pixels.len(), pixels.capacity()) }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -398,12 +408,14 @@ impl RemoteUi {
         }
         let status = viewer.status();
         if let Some(f) = viewer.take_frame() {
-            let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
+            let (arrived, decoded) = (f.arrived, f.decoded);
             self.picture = [f.width, f.height];
+            let img = egui::ColorImage::new([f.width as usize, f.height as usize], egui_pixels(f.pixels));
             match self.texture.as_mut() {
                 Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                 None => self.texture = Some(ctx.load_texture("remote-pc", img, egui::TextureOptions::LINEAR)),
             }
+            viewer.handed_over(arrived, decoded);
         }
         if let Some(text) = viewer.take_clipboard() {
             ctx.copy_text(text);

@@ -34,7 +34,7 @@ jobs:
           echo "TAG=v$v" >> "$GITHUB_ENV"
 
       - name: PipeWire's development files (screen capture)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libpipewire-0.3-dev
+        run: sudo apt-get update -q && sudo apt-get install -y -q libpipewire-0.3-dev libavcodec-dev libavutil-dev libswscale-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:

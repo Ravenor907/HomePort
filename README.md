@@ -229,7 +229,7 @@ SteamOS ships no C compiler:
 
 ```sh
 distrobox create --image docker.io/library/debian:13 --name homeport-build --yes
-distrobox enter homeport-build -- sudo apt-get install -y build-essential pkg-config clang libpipewire-0.3-dev
+distrobox enter homeport-build -- sudo apt-get install -y build-essential pkg-config clang libpipewire-0.3-dev libavcodec-dev libavutil-dev libswscale-dev ffmpeg mesa-va-drivers
 tools/install-host.sh
 ```
 

@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
                     frames += 1;
                     size = (f.width, f.height);
                     first.get_or_insert(t.elapsed());
-                    assert_eq!(f.rgba.len(), f.width as usize * f.height as usize * 4);
+                    assert_eq!(f.pixels.len(), f.width as usize * f.height as usize);
                 }
                 if let Status::Ended { reason } = v.status() {
                     println!("ended: {reason}");
@@ -131,15 +131,15 @@ fn main() -> anyhow::Result<()> {
             anyhow::ensure!(!spots.is_empty(), "POINTER has no places");
             let v = r.connect(&args[1], &me, max, Arc::new(|| {}))?;
             v.set_controllers(false);
-            let mut last: Option<Vec<u8>> = None;
+            let mut last: Option<Vec<u32>> = None;
             let mut size = (0, 0);
-            let settle = |v: &homeport_viewer::Viewer, last: &mut Option<Vec<u8>>, size: &mut (u32, u32), ms: u64| {
+            let settle = |v: &homeport_viewer::Viewer, last: &mut Option<Vec<u32>>, size: &mut (u32, u32), ms: u64| {
                 let t = Instant::now();
                 let mut seen = 0u32;
                 while t.elapsed() < Duration::from_millis(ms) {
                     if let Some(f) = v.take_frame() {
                         *size = (f.width, f.height);
-                        *last = Some(f.rgba);
+                        *last = Some(f.pixels);
                         seen += 1;
                     }
                     std::thread::sleep(Duration::from_millis(1));
@@ -158,10 +158,10 @@ fn main() -> anyhow::Result<()> {
                 let mut got = None;
                 while t0.elapsed() < Duration::from_secs(2) && got.is_none() {
                     if let Some(f) = v.take_frame() {
-                        if last.as_deref() != Some(&f.rgba[..]) {
+                        if last.as_deref() != Some(&f.pixels[..]) {
                             got = Some(t0.elapsed().as_millis() as u64);
                         }
-                        last = Some(f.rgba);
+                        last = Some(f.pixels);
                     }
                     std::thread::sleep(Duration::from_millis(1));
                 }

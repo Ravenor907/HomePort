@@ -1,8 +1,8 @@
 //! How late a change on a still screen reaches the other PC's picture: the PC
 //! side's writer, compressor and reader and the viewer's decoder, all the real
 //! code, in one process (no screen, no network). Run: tools/pc-still-delay.sh
-//! `FIX=0` switches the still screen fix off (as it was before: no repeats, no
-//! end markers, decoding on the processor).
+//! `FIX=0` switches the PC side's repeats off (the viewer decodes each picture
+//! as it arrives, so it must not need them).
 
 #[allow(dead_code)]
 #[path = "../src/capture.rs"]
@@ -10,10 +10,9 @@ mod capture;
 #[allow(dead_code)]
 #[path = "../src/video.rs"]
 mod video;
-#[allow(dead_code)]
-#[path = "../../viewer/src/video.rs"]
-mod viewer;
 
+// The viewer's decoder. (As a dependency, not by its file: it links C code.)
+use homeport_viewer::video as viewer;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -40,9 +39,8 @@ fn picture(lit: bool) -> Vec<u8> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let fix = std::env::var("FIX").as_deref() != Ok("0");
-    // Before the fix this PC decoded on the processor (only its first card was tried).
-    let card = if fix { viewer::hardware_card() } else { None };
-    println!("still screen fix: {}; decoding on {}", if fix { "on" } else { "off" }, card.unwrap_or("the processor"));
+    let card = viewer::hardware_card();
+    println!("PC side repeats: {}; decoding on {}", if fix { "on" } else { "off" }, card.unwrap_or("the processor"));
 
     // The processor's compressor, with the PC side's real settings. By hand,
     // `ENC=HEVC` or `ENC=H.264` takes the graphics card's compressor instead.
@@ -85,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(move || {
             let Some(f) = shown.take() else { return };
             let now = Instant::now();
-            let lit = f.rgba[((f.height / 2 * f.width + f.width / 2) * 4) as usize] > 128;
+            let lit = f.rgba()[((f.height / 2 * f.width + f.width / 2) * 4) as usize] > 128;
             if last.lock().unwrap().replace(lit) != Some(lit) {
                 let _ = turned.send((lit, now));
             }
@@ -97,11 +95,7 @@ async fn main() -> anyhow::Result<()> {
         let mut decoder = None;
         while let Some(f) = rx.blocking_recv() {
             if decoder.is_none() && f.keyframe {
-                let mut d = viewer::Decoder::start_on(card, encoder.codec, W, H, shown.clone(), woke.clone())?;
-                if !fix {
-                    d.without_end_markers();
-                }
-                decoder = Some(d);
+                decoder = Some(viewer::Decoder::start_on(card, encoder.codec, W, H, shown.clone(), woke.clone())?);
             }
             if let Some(d) = decoder.as_mut() {
                 d.feed(&f.data)?;

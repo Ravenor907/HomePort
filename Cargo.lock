@@ -1844,6 +1844,7 @@ name = "homeport-viewer"
 version = "0.15.0"
 dependencies = [
  "anyhow",
+ "cc",
  "homeport-phone-core",
  "homeport-proto",
  "libc",

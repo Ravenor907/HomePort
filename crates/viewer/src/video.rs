@@ -1,18 +1,33 @@
-//! Turns the PC's compressed video into pictures: ffmpeg (from the Flatpak
-//! runtime) decodes on the graphics card when it can, and hands back raw RGBA
-//! pictures, of which only the newest is kept.
+//! Turns the PC's compressed video into pictures: ffmpeg's libraries (from the
+//! Flatpak runtime; src/decode.c) decode inside the app, on the graphics card
+//! when they can. Each picture is decoded the moment it arrives, and only the
+//! newest is kept.
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use homeport_proto::Codec;
-use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// One decoded picture.
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// One pixel each, row by row: the bytes R, G, B, A in memory, A always 255.
+    /// (Whole words, so that the window can take them as its own pixels.)
+    pub pixels: Vec<u32>,
+    /// When its compressed picture arrived, and when it was decoded.
+    pub arrived: Instant,
+    pub decoded: Instant,
+}
+
+impl Frame {
+    /// The pixels as bytes (R, G, B, A, …).
+    pub fn rgba(&self) -> &[u8] {
+        // SAFETY: the same memory, four bytes to each word; bytes need no alignment.
+        unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast(), self.pixels.len() * 4) }
+    }
 }
 
 /// The newest picture, waiting for the window.
@@ -31,52 +46,108 @@ impl LatestFrame {
     }
 }
 
-pub struct Decoder {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    codec: Codec,
-    end_markers: bool,
+/// How long pictures take through this app, summed up every 10 seconds.
+#[derive(Default)]
+pub struct StageTimes {
+    since: Option<Instant>,
+    /// From arrival: to decoded, and to handed to the window.
+    decoded: Vec<Duration>,
+    handed: Vec<Duration>,
 }
 
-/// The codec's access unit delimiter: "a picture ends here, the next begins".
-fn end_marker(codec: Codec) -> &'static [u8] {
-    match codec {
-        Codec::H264 => &[0, 0, 0, 1, 0x09, 0xf0],
-        Codec::Hevc => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
-    }
-}
+impl StageTimes {
+    const EVERY: Duration = Duration::from_secs(10);
 
-/// `data` without the delimiter at its start, if it has one.
-fn strip_leading_delimiter(codec: Codec, data: &[u8]) -> &[u8] {
-    let header = if data.starts_with(&[0, 0, 0, 1]) {
-        4
-    } else if data.starts_with(&[0, 0, 1]) {
-        3
-    } else {
-        return data;
-    };
-    let delimiter = data.get(header).is_some_and(|&b| match codec {
-        Codec::H264 => b & 0x1f == 9,
-        Codec::Hevc => (b >> 1) & 0x3f == 35,
-    });
-    if !delimiter {
-        return data;
-    }
-    // On to the next start code (with its leading zero, if it has four bytes).
-    match data[header..].windows(3).position(|w| w == [0, 0, 1]) {
-        Some(p) => {
-            let at = header + p;
-            &data[if data[at - 1] == 0 { at - 1 } else { at }..]
+    /// Notes one picture; returns the log line when 10 seconds are full.
+    pub fn add(&mut self, arrived: Instant, decoded: Instant, handed: Instant) -> Option<String> {
+        let since = *self.since.get_or_insert(handed);
+        self.decoded.push(decoded.saturating_duration_since(arrived));
+        self.handed.push(handed.saturating_duration_since(arrived));
+        if handed.saturating_duration_since(since) < Self::EVERY {
+            return None;
         }
-        None => &[],
+        let middle_and_worst = |v: &mut Vec<Duration>| {
+            v.sort_unstable();
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            format!("middle {:.1} ms, worst {:.1} ms", ms(v[v.len() / 2]), ms(v[v.len() - 1]))
+        };
+        let line = format!(
+            "viewer: {} pictures; arrival to decoded {}; arrival to handed to the window {}",
+            self.handed.len(),
+            middle_and_worst(&mut self.decoded),
+            middle_and_worst(&mut self.handed)
+        );
+        *self = Self { since: Some(handed), ..Self::default() };
+        Some(line)
     }
 }
 
-/// One picture as the decoder gets it: its end marker after it, and none before
-/// it (the previous picture's end marker already stands there).
-fn with_end_marker(codec: Codec, data: &[u8]) -> Vec<u8> {
-    let body = strip_leading_delimiter(codec, data);
-    [body, end_marker(codec)].concat()
+#[repr(C)]
+struct HpCtx {
+    _private: [u8; 0],
+}
+
+// src/decode.c
+unsafe extern "C" {
+    fn hp_open(hevc: c_int, render_node: *const c_char, width: c_int, height: c_int) -> *mut HpCtx;
+    fn hp_decode(ctx: *mut HpCtx, data: *const u8, len: c_int, out_rgba: *mut u8, out_stride: c_int) -> c_int;
+    fn hp_close(ctx: *mut HpCtx);
+}
+
+/// The C decoder.
+struct Context {
+    ptr: NonNull<HpCtx>,
+    width: u32,
+    height: u32,
+}
+
+// SAFETY: one owner at a time uses it; ffmpeg doesn't tie it to a thread.
+unsafe impl Send for Context {}
+
+impl Context {
+    fn open(codec: Codec, card: Option<&str>, width: u32, height: u32) -> Result<Self> {
+        anyhow::ensure!((1..=16384).contains(&width) && (1..=16384).contains(&height), "an impossible picture size");
+        let card = card.map(CString::new).transpose()?;
+        let node: Option<&CStr> = card.as_deref();
+        // SAFETY: the name is NUL-terminated and lives through the call.
+        let ptr = unsafe {
+            hp_open(matches!(codec, Codec::Hevc) as c_int, node.map_or(std::ptr::null(), CStr::as_ptr), width as c_int, height as c_int)
+        };
+        let ptr = NonNull::new(ptr).context("couldn't start the video decoder")?;
+        Ok(Self { ptr, width, height })
+    }
+
+    /// One compressed picture in; the decoded one, if there is one.
+    fn decode(&mut self, data: &[u8]) -> Result<Option<Vec<u32>>> {
+        let size = self.width as usize * self.height as usize;
+        // (A little more than needed: the converter may write a few bytes past
+        // the last line.)
+        let mut pixels = vec![0u32; size + 32];
+        let len = c_int::try_from(data.len()).context("an impossible compressed picture")?;
+        // SAFETY: `pixels` holds `height` lines of `width` words, as opened.
+        let got = unsafe {
+            hp_decode(self.ptr.as_ptr(), data.as_ptr(), len, pixels.as_mut_ptr().cast(), self.width as c_int * 4)
+        };
+        anyhow::ensure!(got >= 0, "the video decoder failed ({got})");
+        pixels.truncate(size);
+        Ok((got > 0).then_some(pixels))
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: opened by hp_open, closed once.
+        unsafe { hp_close(self.ptr.as_ptr()) }
+    }
+}
+
+pub struct Decoder {
+    context: Context,
+    codec: Codec,
+    out: Arc<LatestFrame>,
+    woke: Arc<dyn Fn() + Send + Sync>,
+    /// Decoding on a graphics card that has not yet given a picture.
+    untried_card: bool,
 }
 
 impl Decoder {
@@ -85,61 +156,43 @@ impl Decoder {
         Self::start_on(hardware_card(), codec, width, height, out, woke)
     }
 
-    /// As `start`, on the graphics card named (`None`: the processor).
+    /// As `start`, on the graphics card named (`None`: the processor). A card
+    /// that doesn't work leaves the processor to do it.
     pub fn start_on(card: Option<&str>, codec: Codec, width: u32, height: u32, out: Arc<LatestFrame>, woke: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-        // Picture out as soon as it's decoded: no reordering, no probing.
-        // (Not "-fflags nobuffer": with a pipe, ffmpeg then produces nothing.)
-        cmd.args(["-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"]);
-        if let Some(card) = card {
-            cmd.args(["-hwaccel", "vaapi", "-hwaccel_device", card]);
-        } else {
-            cmd.args(["-threads", "4", "-thread_type", "slice"]);
-        }
-        cmd.args(["-f", match codec {
-            Codec::H264 => "h264",
-            Codec::Hevc => "hevc",
-        }]);
-        cmd.args(["-i", "-", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba"]);
-        cmd.args(["-s", &format!("{width}x{height}"), "-"]);
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .context("couldn't start the video decoder (ffmpeg)")?;
-        let stdin = child.stdin.take();
-        let mut stdout = child.stdout.take().context("no decoder output")?;
-        let size = width as usize * height as usize * 4;
-        std::thread::Builder::new().name("homeport-decode".into()).spawn(move || {
-            loop {
-                let mut rgba = vec![0u8; size];
-                if stdout.read_exact(&mut rgba).is_err() {
-                    break;
-                }
-                out.put(Frame { width, height, rgba });
-                woke();
+        let on_card = card.and_then(|card| match Context::open(codec, Some(card), width, height) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!("{e:#} on the graphics card ({card}); decoding on the processor");
+                None
             }
-        })?;
-        Ok(Self { child, stdin, codec, end_markers: true })
+        });
+        let untried_card = on_card.is_some();
+        let context = match on_card {
+            Some(c) => c,
+            None => Context::open(codec, None, width, height)?,
+        };
+        Ok(Self { context, codec, out, woke, untried_card })
     }
 
-    /// Only for `tools/pc-still-delay.sh`: feed pictures as they come, as before.
-    #[allow(dead_code)]
-    pub fn without_end_markers(&mut self) {
-        self.end_markers = false;
-    }
-
-    /// Hands one compressed picture to the decoder. Fails once ffmpeg has stopped.
+    /// Decodes one compressed picture now, on the caller's thread, and puts it
+    /// in the `LatestFrame`.
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
-        let w = self.stdin.as_mut().context("decoder closed")?;
-        if self.end_markers {
-            w.write_all(&with_end_marker(self.codec, data))?;
-        } else {
-            w.write_all(data)?;
+        let arrived = Instant::now();
+        let (width, height) = (self.context.width, self.context.height);
+        let mut got = self.context.decode(data);
+        if self.untried_card
+            && let Err(e) = &got
+        {
+            tracing::warn!("{e:#} on the graphics card; decoding on the processor");
+            self.untried_card = false;
+            self.context = Context::open(self.codec, None, width, height)?;
+            got = self.context.decode(data);
         }
-        w.flush()?;
+        if let Some(pixels) = got? {
+            self.untried_card = false;
+            self.out.put(Frame { width, height, pixels, arrived, decoded: Instant::now() });
+            (self.woke)();
+        }
         Ok(())
     }
 }
@@ -149,13 +202,13 @@ pub fn hardware_decoding() -> bool {
     hardware_card().is_some()
 }
 
-/// The graphics card that decodes video here (found once: ffmpeg no longer falls
-/// back to the CPU by itself when it can't). A PC may have two, and the first
-/// one need not work with the video driver set up, so each is tried in turn.
+/// The graphics card that decodes video here (found once). A PC may have two,
+/// and the first one need not work with the video driver set up, so each is
+/// tried in turn.
 pub fn hardware_card() -> Option<&'static str> {
     static CARD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     CARD.get_or_init(|| {
-        let card = render_cards().into_iter().find(|card| decodes_on(card));
+        let card = render_cards().into_iter().find(|card| Context::open(Codec::H264, Some(card), 128, 128).is_ok());
         match &card {
             Some(card) => tracing::info!("video decoding on the graphics card ({card})"),
             None => tracing::info!("video decoding on the processor"),
@@ -177,73 +230,6 @@ fn render_cards() -> Vec<String> {
         .unwrap_or_default();
     cards.sort();
     cards
-}
-
-fn decodes_on(card: &str) -> bool {
-    Command::new("sh")
-        .args([
-            "-c",
-            "ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x128:rate=1 -frames:v 1 -c:v libx264 -f h264 - \
-             | ffmpeg -hide_banner -loglevel error -hwaccel vaapi -hwaccel_device \"$1\" -f h264 -i - -f null -",
-            "sh",
-            card,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        drop(self.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SLICE_4: &[u8] = &[0, 0, 0, 1, 0x65, 9, 9, 9];
-    const SLICE_3: &[u8] = &[0, 0, 1, 0x41, 7, 7, 7];
-
-    #[test]
-    fn h264_delimiter_moves_from_the_start_to_the_end() {
-        let marker: &[u8] = &[0, 0, 0, 1, 0x09, 0xf0];
-        for body in [SLICE_4, SLICE_3] {
-            let want = [body, marker].concat();
-            // With a four byte or a three byte delimiter in front, or none.
-            for lead in [&[0u8, 0, 0, 1, 0x09, 0xf0][..], &[0, 0, 1, 0x09, 0x30], &[]] {
-                assert_eq!(with_end_marker(Codec::H264, &[lead, body].concat()), want);
-            }
-        }
-    }
-
-    #[test]
-    fn hevc_delimiter_moves_from_the_start_to_the_end() {
-        let marker: &[u8] = &[0, 0, 0, 1, 0x46, 0x01, 0x50];
-        let body: &[u8] = &[0, 0, 0, 1, 0x26, 0x01, 5, 5];
-        let want = [body, marker].concat();
-        for lead in [&[0u8, 0, 0, 1, 0x46, 0x01, 0x50][..], &[0, 0, 1, 0x46, 0x01, 0x10], &[]] {
-            assert_eq!(with_end_marker(Codec::Hevc, &[lead, body].concat()), want);
-        }
-    }
-
-    #[test]
-    fn only_a_leading_delimiter_is_removed() {
-        // Parameter sets first (H.264 0x67, HEVC 0x40), and bytes that are no stream.
-        for (codec, data) in [
-            (Codec::H264, &[0u8, 0, 0, 1, 0x67, 1, 2][..]),
-            (Codec::Hevc, &[0, 0, 0, 1, 0x40, 1, 2]),
-            (Codec::H264, &[1, 2, 3]),
-            (Codec::H264, &[0, 0, 1]),
-        ] {
-            assert_eq!(strip_leading_delimiter(codec, data), data);
-        }
-        assert!(strip_leading_delimiter(Codec::H264, &[0, 0, 0, 1, 0x09, 0xf0]).is_empty());
-    }
 }
 
 #[cfg(test)]
@@ -271,8 +257,9 @@ mod picture_tests {
 
     /// The middle pixel.
     fn middle(f: &Frame) -> [u8; 3] {
-        let i = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
-        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+        let [r, g, b, a] = f.pixels[(f.height / 2 * f.width + f.width / 2) as usize].to_ne_bytes();
+        assert_eq!(a, 255);
+        [r, g, b]
     }
 
     /// Which of the grey steps a picture is: picture N has luma 40 + 25 N.
@@ -339,5 +326,82 @@ mod picture_tests {
     #[test]
     fn hevc_each_picture_comes_out_at_once() {
         each_comes_out_at_once(None, Codec::Hevc, STEPS_HEVC);
+    }
+
+    const BLUE_H264: &[u8] = include_bytes!("../tests/data/blue.h264");
+    const BLUE_HEVC: &[u8] = include_bytes!("../tests/data/blue.hevc");
+    /// The middle pixel of `blue.*` (0x3366cc) as the ffmpeg program decoded it,
+    /// before decoding moved into the app: on the processor. (On the graphics
+    /// card it gave 50, 101, 203.)
+    const OLD_BLUE: [u8; 3] = [49, 100, 201];
+
+    fn blue_stays(card: Option<&str>) {
+        for (codec, data) in [(Codec::H264, BLUE_H264), (Codec::Hevc, BLUE_HEVC)] {
+            let shown = Arc::new(LatestFrame::default());
+            let mut d = Decoder::start_on(card, codec, W, H, shown.clone(), Arc::new(|| {})).unwrap();
+            for au in pictures(codec, data) {
+                d.feed(au).unwrap();
+                let got = middle(&shown.take().expect("a picture for each one fed"));
+                println!("{codec:?} on {}: 0x3366cc comes out as {got:?}", card.unwrap_or("the processor"));
+                assert!(got.iter().zip(OLD_BLUE).all(|(&a, b)| a.abs_diff(b) <= 3), "{codec:?}: {got:?}, was {OLD_BLUE:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn colours_stay_as_they_were() {
+        blue_stays(None);
+    }
+
+    /// On this PC the card must work; machines without one skip.
+    #[test]
+    fn hardware_each_picture_comes_out_at_once() {
+        let Some(card) = hardware_card() else {
+            println!("no card, skipped");
+            return;
+        };
+        println!("graphics card: {card}");
+        // (Asked of the card itself: no silent step down to the processor.)
+        for (codec, data) in [(Codec::H264, STEPS_H264), (Codec::Hevc, STEPS_HEVC)] {
+            let mut c = Context::open(codec, Some(card), W, H).unwrap();
+            assert!(c.decode(pictures(codec, data)[0]).unwrap().is_some(), "{codec:?}: no picture from the card");
+            each_comes_out_at_once(Some(card), codec, data);
+        }
+        blue_stays(Some(card));
+    }
+
+    #[test]
+    fn a_card_that_does_not_work_leaves_the_processor_to_decode() {
+        let mut broken = vec!["/dev/dri/renderD999"];
+        // An Intel card with the AMD driver asked for (this PC's first card).
+        if std::env::var("LIBVA_DRIVER_NAME").as_deref() == Ok("radeonsi")
+            && std::fs::read_to_string("/sys/class/drm/renderD128/device/vendor").is_ok_and(|v| v.trim() == "0x8086")
+        {
+            broken.push("/dev/dri/renderD128");
+        }
+        for card in broken {
+            println!("a card that does not work: {card}");
+            for (codec, data) in [(Codec::H264, STEPS_H264), (Codec::Hevc, STEPS_HEVC)] {
+                assert!(Context::open(codec, Some(card), W, H).is_err(), "{card} opened");
+                each_comes_out_at_once(Some(card), codec, data);
+            }
+        }
+    }
+
+    #[test]
+    fn stage_times_make_one_line_every_ten_seconds() {
+        let mut times = StageTimes::default();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut lines = vec![];
+        for i in 0..=21u64 {
+            let arrived = start + Duration::from_secs(i);
+            lines.extend(times.add(arrived, arrived + ms(5), arrived + ms(8)));
+        }
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0],
+            "viewer: 11 pictures; arrival to decoded middle 5.0 ms, worst 5.0 ms; arrival to handed to the window middle 8.0 ms, worst 8.0 ms"
+        );
     }
 }
