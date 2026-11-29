@@ -4,6 +4,7 @@ Written 2026-11-28 by the coordinator, before building. Reviewed once (2026-11-2
 
 ## 1. Outcome, in the owner's words
 The owner, 2026-11-28, after trying 0.14 on the S25: "it works great", and: "when I'm in vertical mode on my phone, controlling the computer, I don't think I need a track pad at the bottom in a small screen on top. in the whole thing be a trackpad with a completely full screen even if it's vertical".
+Again, 2026-11-28 22:40: "essentially trackpad mode horizontal feel and usability but when you turn it vertical it goes full screen the same, keyboard pops up the same way that it did in vertical before, but no big old black track pad section for no reason".
 
 When this works, holding the phone upright looks and behaves like holding it sideways: the PC picture uses the whole phone screen and a finger anywhere on it works the pointer. Because the PC screen is wide and the phone is tall, the picture is enlarged until it fills the screen from top to bottom, and it slides along with the pointer so the pointer is always in view. Pinching out shows the whole PC screen as a band across the middle. The picture strip on top, the touchpad area under it and the folding controls bar between them are gone.
 
