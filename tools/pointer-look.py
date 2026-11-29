@@ -64,8 +64,9 @@ def cut(b):  # reaches the box's edge, so it may go on outside it
     return b[0] <= left or b[1] <= top or b[2] >= right or b[3] >= bottom
 
 
-# Specks are not a pointer; neither is anything farther from the spot than a pointer's own size.
-near = [(away(b), cut(b), -size(b), b) for b in groups.values() if size(b) >= max(6, mid // 3)]
+# Specks are not a pointer, nor is a thin line or a letter (a pointer's rim at its usual size is about 4 x
+# MIDDLE dots); neither is anything farther from the spot than a pointer's own size.
+near = [(away(b), cut(b), -size(b), b) for b in groups.values() if size(b) >= max(6, mid // 3) and b[4] >= 3 * mid // 2]
 near = [n for n in near if n[0] <= mid]
 if not near:
     print("0 0")
