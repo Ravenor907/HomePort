@@ -306,11 +306,11 @@ mod picture_tests {
         println!("{codec:?}: warm-up picture after {} ms", t.elapsed().as_millis());
         // The next one alone, then four more, 300 ms apart.
         let next = if alone { 1 } else { 2 };
-        for n in next..next + 5 {
+        for (n, au) in aus.iter().enumerate().skip(next).take(5) {
             std::thread::sleep(Duration::from_millis(300));
             while shown.take().is_some() {}
             let t = Instant::now();
-            d.feed(aus[n]).unwrap();
+            d.feed(au).unwrap();
             wait_for(&shown, n as i32, Duration::from_millis(200).saturating_sub(t.elapsed()))
                 .unwrap_or_else(|e| panic!("{codec:?}, one fed, nothing after: {e}"));
             println!("{codec:?}: picture {n} after {} ms", t.elapsed().as_millis());
