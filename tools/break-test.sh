@@ -391,6 +391,8 @@ finish() {
   exit $code
 }
 
+# Turns the device sideways (cleanup puts it back).
+turn()    { sh_ settings put system accelerometer_rotation 0; sh_ settings put system user_rotation 1; sleep 1; }
 # Stops when the person takes the device: the home screen or another app in front, seen twice in a row.
 # Notifications, the shade, the keyboard and turning the device only make it wait (never tap through them).
 mine() {
@@ -570,13 +572,15 @@ fi
 
 if [ "${SIDEWAYS:-}" = 1 ] && [ "$TARGET" != s25 ]; then
   rot0="$(sh_ settings get system accelerometer_rotation | tr -d '\r') $(sh_ settings get system user_rotation | tr -d '\r')"
-  sh_ settings put system accelerometer_rotation 0; sh_ settings put system user_rotation 1; sleep 1
+  [ "$TARGET" = emu ] || turn
 fi
 note "Break test 1 of 9: opening the test copy and pairing"
 for try in 1 2 3; do
   sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
   for _ in 1 2 3 4 5 6; do focus | grep -q "$PKG" && break 2; sleep 0.5; done
 done
+# The emulator's home screen puts the rotation back to upright, so it is turned once the app is in front.
+[ "$TARGET" = emu ] && [ "${SIDEWAYS:-}" = 1 ] && turn
 [ "$TARGET" = s25 ] && { S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!; }
 mine
 go "Add your PC" "Type the code instead"
@@ -590,6 +594,7 @@ connected_since "$m" 25 || finish "FAIL: the phone didn't connect to the test PC
 sleep 2; tapon "Got it" && sleep 0.8
 UP=""; upright && UP=1
 ok "Pair and connect" "$([ -n "$UP" ] && echo upright || echo sideways)"
+[ "$TARGET" = emu ] && [ "${SIDEWAYS:-}" = 1 ] && [ -n "$UP" ] && finish "FAIL: asked to run sideways, but the emulator stayed upright"
 read -r SW SH <<<"$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2 | tr x ' ')"
 if [ -n "$UP" ]; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH/2)); fi
 
