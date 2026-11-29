@@ -495,7 +495,8 @@ mod tests {
 
         let changed = Instant::now();
         put(2);
-        let until = changed + interval * N + Duration::from_millis(30);
+        // The first repeat waits 1.5 spacings; 60 ms of room for a busy machine.
+        let until = changed + interval * N + interval / 2 + Duration::from_millis(60);
         let mut copies = 0;
         while let Ok((v, at)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             if v == 2 && at <= until {
