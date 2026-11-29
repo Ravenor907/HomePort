@@ -509,8 +509,14 @@ inpicture() { local b; read -r b _ <<<"$(patch "$@")"; [ "${b:-0}" -gt 60 ]; }
 spots9()  { local x y n=0; for x in 15 50 85; do for y in 15 50 85; do inpicture "$1" $((SW*x/100)) $((SH*y/100)) && n=$((n+1)); done; done; echo $n; }
 # First and last pixel of a one-pixel line that is not the empty background.
 span()    { pixels "$1" "$2" | python3 -c 'import sys; d=sys.stdin.buffer.read(); on=[i//3 for i in range(0,len(d),3) if max(d[i:i+3])>40]; print(on[0] if on else -1, on[-1] if on else -1)'; }
-# Where the keys bar starts: the first row, near the right edge, in the blue of the "Typed" strip.
-keystop() { pixels "$1" "1:$SH:$((SW-8)):0" | python3 -c 'import sys; d=sys.stdin.buffer.read(); print(next((i//3 for i in range(0,len(d),3) if abs(d[i]-13)<14 and abs(d[i+1]-71)<14 and abs(d[i+2]-161)<14), ""))'; }
+# Where the keys bar starts: the first of 30 rows that are the "Typed" strip's blue at both screen edges
+# (the test picture has thin lines of similar blue).
+keystop() { { pixels "$1" "1:$SH:4:0"; pixels "$1" "1:$SH:$((SW-8)):0"; } | python3 -c '
+import sys; d=sys.stdin.buffer.read(); h=len(d)//6; run=0
+blue=lambda i: abs(d[i]-13)<14 and abs(d[i+1]-71)<14 and abs(d[i+2]-161)<14
+for y in range(h):
+    run = run+1 if blue(y*3) and blue((h+y)*3) else 0
+    if run == 30: print(y-29); break'; }
 imetop()  { sh_ dumpsys window 2>/dev/null | grep -E 'type=ime' | grep 'visible=true' | grep -oE 'frame=\[[0-9]+,[0-9]+\]' | head -1 | grep -oE '[0-9]+\]$' | tr -d ']'; }
 closecard() { seen "End Session (hold)" && { tapon "Close"; sleep 0.8; }; return 0; }
 slide()   { mine; sh_ input swipe "$1" "$2" "$3" "$4" "${5:-300}"; }
