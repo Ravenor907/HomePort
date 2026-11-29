@@ -233,7 +233,12 @@ real_pc() {
   # Touch mode for everything here: a tap goes to the spot under the finger (inside the full-screen terminal),
   # never to wherever the PC's pointer happened to be.
   panel_open; seen "Trackpad" && { tapon "Trackpad"; sleep 0.4; }
-  [ -n "$UP" ] || { tapon "Close"; sleep 0.6; }
+  tapon "Close"; sleep 0.6
+  # The Touch-mode taps, the drag and the zoom checks look at the whole PC screen: upright that is the band
+  # across the middle (pinched all the way out), starting bt pixels down.
+  local bt=$(( (SH - SW*9/16) / 2 ))
+  whole() { [ -n "$UP" ] && { sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 1; }; return 0; }
+  whole
   if front_is_terminal; then
     mine; sh_ input tap $px $py; waitfor "Hide" 5; check $? "Real PC: tapping into the text box opens the phone's keyboard"
     seen "Hide" || { card "Keyboard"; sleep 1; }
@@ -245,11 +250,12 @@ real_pc() {
   # Touch mode: a tap must put the PC's pointer exactly under the finger, also in the far corner of the
   # picture (with the monitor off, KDE refuses positions beyond its stand-in screen's first size).
   seen "Hide" && { tapon "Hide"; sleep 1; }
+  whole
   # Spots as "x% y%": inside, far right, far down. Not the lower right corner: KDE shows its notices there,
   # and a tap on one takes the focus away from the test terminal.
   for spot in "40 40" "90 50" "50 90"; do
     sx=${spot% *}; sy=${spot#* }
-    if [ -n "$UP" ]; then tx=$((SW*sx/100)); ty=$((SW*9/16*sy/100)); else vw=$((SH*16/9)); tx=$(( (SW-vw)/2 + vw*sx/100 )); ty=$((SH*sy/100)); fi
+    if [ -n "$UP" ]; then tx=$((SW*sx/100)); ty=$((bt + SW*9/16*sy/100)); else vw=$((SH*16/9)); tx=$(( (SW-vw)/2 + vw*sx/100 )); ty=$((SH*sy/100)); fi
     if front_is_terminal; then
       mine; sh_ input tap $tx $ty; sleep 1
       c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
@@ -263,7 +269,7 @@ real_pc() {
   # nearest position KDE accepts and back on every move; KDE's "shake to find the pointer" then blew it up.)
   if front_is_terminal; then
     n=$(wc -l < "$REAL_LOG")
-    if [ -n "$UP" ]; then x1=$((SW*40/100)); y1=$((SW*9/16*82/100)); x2=$((SW*55/100)); y2=$((SW*9/16*95/100))
+    if [ -n "$UP" ]; then x1=$((SW*40/100)); y1=$((bt + SW*9/16*82/100)); x2=$((SW*55/100)); y2=$((bt + SW*9/16*95/100))
     else vw=$((SH*16/9)); x1=$(( (SW-vw)/2 + vw*40/100 )); y1=$((SH*82/100)); x2=$(( (SW-vw)/2 + vw*55/100 )); y2=$((SH*95/100)); fi
     mine; sh_ input swipe $x1 $y1 $x2 $y2 1200; sleep 1
     c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
@@ -273,20 +279,22 @@ real_pc() {
     check $? "Real PC: the pointer moved there in small steps, without jumping back and forth" "$f jump" "$f jumps during one drag"
     seen "Hide" && { tapon "Hide"; sleep 1; }
   else bad "Real PC: drag along the lower edge" "the test terminal lost focus to: $(front_now); nothing was dragged"; fi
-  # As a person would: zoomed in, sliding the pointer to the edges with the touchpad, and looking at the
+  # As a person would: zoomed in, sliding the pointer to the edges with a finger on the screen, and looking at the
   # picture on the phone. The pointer must stay the size it has in the middle. (0.12 passed every position
   # check and still showed a huge pointer near the right and lower edges: nothing looked at the picture.)
   if [ -n "$UP" ] && front_is_terminal; then
     px1=$((SW*25/100)); px2=$((SW*75/100)); py1=$((SH*50/100)); py2=$((SH*75/100))
-    mine; sh_ input tap $((SW/2)) $((SW*9/32)); sleep 1; seen "Hide" && { tapon "Hide"; sleep 1; }
+    whole; mine; sh_ input tap $((SW/2)) $((SH/2)); sleep 1; seen "Hide" && { tapon "Hide"; sleep 1; }
     panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
-    gonein "End Session (hold)" 30 || bad "Real PC, zoomed in" "the controls stayed open over the touchpad"
+    gonein "End Session (hold)" 30 || bad "Real PC, zoomed in" "the controls stayed open over the picture"
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 3 >/dev/null 2>&1; sleep 1
     # Takes a picture of the phone during "$2..." (a slow slide, or any command) and prints how big the
     # pointer looks in it: "size dots".
     look() {
       local name=$1 job; shift; mine; "$@" & job=$!; sleep "${LOOK_AFTER:-1.2}"; shot "zoom-$name"; wait $job
-      ffmpeg -v error -i "$W/zoom-$name.png" -vf "crop=$SW:$((SW*9/16)):0:0" -f rawvideo -pix_fmt gray - 2>/dev/null | python3 tools/pointer-look.py "$SW" 120
+      local v ty b top bot; v=$(view); ty=$(vf "$v" ty); b=$(vf "$v" bottom)
+      top=$(( bt + ${ty:-0} )); [ "$top" -lt 0 ] && top=0; bot=${b:-$SH}; [ "$bot" -gt "$SH" ] && bot=$SH
+      ffmpeg -v error -i "$W/zoom-$name.png" -vf "crop=$SW:$((bot-top)):0:$top" -f rawvideo -pix_fmt gray - 2>/dev/null | python3 tools/pointer-look.py "$SW" 120
     }
     base=$(look middle sh_ input swipe $px1 $py1 $((px1+60)) $((py1+60)) 3000); base=${base%% *}
     [ "${base:-0}" -ge 6 ]; check $? "Real PC, zoomed in: the pointer shows in the picture" "$base px tall" "nothing pointer-like in the picture (${base:-0} px); see zoom-middle.png"
@@ -315,14 +323,21 @@ real_pc() {
     done
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 2
   elif [ -n "$UP" ]; then bad "Real PC, zoomed in" "the test terminal lost focus to: $(front_now); nothing was looked at"
-  else res "Real PC, zoomed in: only checked upright (sideways has no touchpad)"; fi
-  # Touchpad taps and the automatic keyboard, as a thumb does them (0.14): Trackpad mode, the test
-  # terminal in front, the phone keyboard closed. One-finger monkey scripts give the exact timing.
+  else res "Real PC, zoomed in: only checked upright"; fi
+  # Touchpad taps and the automatic keyboard, as a thumb does them (0.14): Trackpad mode, the filled
+  # view, the test terminal in front, the phone keyboard closed. One-finger monkey scripts give the exact timing.
   if [ -n "$UP" ] && front_is_terminal; then
     local gx=$((SW/2)) gy=$((SH*76/100)) pc0 pc1 nl0 nl1 lg0 g
     mine; panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
-    gonein "End Session (hold)" 30 || bad "Real PC, touchpad" "the controls stayed open over the touchpad"
+    gonein "End Session (hold)" 30 || bad "Real PC, touchpad" "the controls stayed open over the picture"
     seen "Hide" && { tapon "Hide"; sleep 1; }
+    # The filled view: from the whole picture (the zoom checks above end there), "Fit" fills it.
+    whole; panel_open; tapon "Fit"; sleep 0.8; tapon "Close"; sleep 0.8
+    # In the filled view the same finger travel covers fill times fewer PC pixels, so the travel limits
+    # are divided by fill, rounded up. Nothing else about N1 to N6 changes.
+    local fill l1 l2 l4; fill=$(vf "$(view)" fill)
+    read -r l1 l2 l4 <<<"$(awk -v f="${fill:-1}" 'BEGIN { split("15 5 150", a); for (i = 1; i <= 3; i++) { v = a[i] / f; printf "%d ", (v == int(v)) ? v : int(v) + 1 } }')"
+    note "Real PC: filled zoom $fill, pointer travel limits $l1, $l2 and $l4 PC pixels"
     pcx() { kwin_js 'print("hpcheck:" + workspace.cursorPos.x);'; }
     nclicks() { applog | grep -c 'click button=272'; }
     # one finger with exact timing: words like "D x y", "M x y", "U x y", "W ms"
@@ -338,13 +353,13 @@ real_pc() {
     # N1
     room; pc0=$(pcx); nl0=$(nclicks); lg0=$(logn)
     run "D|$gx|$gy" "W|300" $(words 20 2 12) "W|30" "U|$((gx+20))|$gy"; sleep 1.5; pc1=$(pcx)
-    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge 15 ] && [ "$(nclicks)" = "$nl0" ] && ! seen "Hide"
-    check $? "Real PC, touchpad N1: a small slow slide moves the pointer and does not click" "pointer $pc0 to $pc1, clicks $(( $(nclicks) - nl0 ))" "pointer x $pc0 to $pc1 (needs 15 or more), new clicks $(( $(nclicks) - nl0 )) (needs 0)"
+    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge $l1 ] && [ "$(nclicks)" = "$nl0" ] && ! seen "Hide"
+    check $? "Real PC, touchpad N1: a small slow slide moves the pointer and does not click" "pointer $pc0 to $pc1, clicks $(( $(nclicks) - nl0 ))" "pointer x $pc0 to $pc1 (needs $l1 or more), new clicks $(( $(nclicks) - nl0 )) (needs 0)"
     # N2
     room; pc0=$(pcx); nl0=$(nclicks)
     run "D|$gx|$gy" $(words 24 8 15) "W|15" "U|$((gx+24))|$gy"; sleep 1.5; pc1=$(pcx)
-    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge 5 ] && [ "$(nclicks)" = "$nl0" ]
-    check $? "Real PC, touchpad N2: a short quick slide does not click" "pointer $pc0 to $pc1, clicks $(( $(nclicks) - nl0 ))" "pointer x $pc0 to $pc1 (needs 5 or more), new clicks $(( $(nclicks) - nl0 )) (needs 0)"
+    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge $l2 ] && [ "$(nclicks)" = "$nl0" ]
+    check $? "Real PC, touchpad N2: a short quick slide does not click" "pointer $pc0 to $pc1, clicks $(( $(nclicks) - nl0 ))" "pointer x $pc0 to $pc1 (needs $l2 or more), new clicks $(( $(nclicks) - nl0 )) (needs 0)"
     seen "Hide" && { tapon "Hide"; sleep 1; }
     # N3
     nl0=$(nclicks)
@@ -356,8 +371,8 @@ real_pc() {
     room; pc0=$(pcx); lg0=$(logn)
     run "D|$gx|$gy" "W|40" "U|$gx|$gy" "W|90" "D|$gx|$gy" "W|120" $(words 120 3 25) "W|300" "U|$((gx+120))|$gy"; sleep 2; pc1=$(pcx)
     g=$(applog | tail -n +$((lg0+1)))
-    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge 150 ] && ! echo "$g" | grep -q 'Keyboard visible=true' && echo "$g" | grep -q 'keyboard not opened: that was a drag'
-    check $? "Real PC, touchpad N4: double tap, hold and drag is not cut short by the keyboard" "pointer $pc0 to $pc1" "pointer x $pc0 to $pc1 (needs 150 or more); keyboard opened: $(echo "$g" | grep -c 'Keyboard visible=true'); drag line: $(echo "$g" | grep -c 'that was a drag')"
+    [ "$(( ${pc1:-0} - ${pc0:-0} ))" -ge $l4 ] && ! echo "$g" | grep -q 'Keyboard visible=true' && echo "$g" | grep -q 'keyboard not opened: that was a drag'
+    check $? "Real PC, touchpad N4: double tap, hold and drag is not cut short by the keyboard" "pointer $pc0 to $pc1" "pointer x $pc0 to $pc1 (needs $l4 or more); keyboard opened: $(echo "$g" | grep -c 'Keyboard visible=true'); drag line: $(echo "$g" | grep -c 'that was a drag')"
     seen "Hide" && { tapon "Hide"; sleep 1; }
     # N5
     n=$(wc -c < "$typed" 2>/dev/null || echo 0); lg0=$(logn)
@@ -462,7 +477,7 @@ mark()    { wc -l < "$T/host.log"; }
 since()   { tail -n +"$1" "$T/host.log"; }
 connected_since() { local i; for i in $(seq 1 "$2"); do since "$1" | grep -q ' connected\.' && { SECS=$i; return 0; }; mine; sleep 1; done; return 1; }
 # Taps a spot $3 times and sets N to the left clicks the test PC got.
-clicks()  { local n i; [ -z "${UP:-}" ] && seen "End Session (hold)" && { tapon "Close"; sleep 0.6; }   # sideways the panel stays open until closed
+clicks()  { local n i; seen "End Session (hold)" && { tapon "Close"; sleep 0.6; }   # the panel stays open until closed
             n=$(mark); N=0; for i in $(seq 1 "$3"); do [ $((i % 5)) = 1 ] && mine; sh_ input tap "$1" "$2"; done; sleep 1.5
             N=$(since "$n" | grep -c 'Button { code: 272, pressed: true }'); }
 # The test copy's own log (its times are the device's clock), for checks that need exact timing.
@@ -476,13 +491,9 @@ between() { applog | tail -n +$(($3+1)) | awk -v a="$1" -v b="$2" '
 inrange() { [ -n "$1" ] && awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v >= lo && v <= hi) }'; }
 upright() { sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | awk -F'[=x]' '{exit !($2<$3)}'; }
 panel_open() { seen "End Session (hold)" && return 0; need "Controls"; sleep 0.8; }
-# Taps (or with -h holds) a button in the controls, opening them first; upright they fold by themselves
-# after 10 s, so this tries again if they folded in between.
-# A hold needs the button to stay for 3 s, so upright it starts from freshly opened controls (ones that
-# were already open may fold between finding the button and pressing it).
+# Taps (or with -h holds) a button in the controls, opening them first.
 card() { local i p; for i in 1 2 3 4; do
            if [ "${2:-}" = -h ]; then
-             [ -n "${UP:-}" ] && seen "$1" && { tapon "Close"; sleep 0.6; }
              panel_open; p=$(pos "$1"); [ -n "$p" ] && { mine; sh_ input swipe $p $p 3300; return 0; }
            else panel_open; tapon "$1" && return 0; fi; done
          finish "FAIL: couldn't find '$1' in the controls"; }
@@ -742,7 +753,7 @@ UP=""; upright && UP=1
 ok "Pair and connect" "$([ -n "$UP" ] && echo upright || echo sideways)"
 [ "$TARGET" = emu ] && [ "${SIDEWAYS:-}" = 1 ] && [ -n "$UP" ] && finish "FAIL: asked to run sideways, but the emulator stayed upright"
 read -r SW SH <<<"$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2 | tr x ' ')"
-if [ -n "$UP" ]; then px=$((SW/2)); py=$((SW*9/32)); else px=$((SW/2)); py=$((SH/2)); fi
+px=$((SW/2)); py=$((SH/2))   # the middle of the picture, both ways up
 
 # ONLY=real (with REAL_PC=1): just pair, then the real-PC part; for re-checking this PC's side quickly. No pass is recorded.
 if [ "${ONLY:-}" = real ]; then
@@ -752,38 +763,16 @@ if [ "${ONLY:-}" = real ]; then
 fi
 
 note "Break test 2 of 10: the controls"
-if [ -n "$UP" ]; then
-  # Upright: the card starts folded, folds 10 s after the last touch on it, and the lock keeps it open.
-  # Times come from the app's own log, so a slow look at the screen can't blur them.
-  seen "End Session (hold)"; r=$?; [ "$r" = 1 ] && seen "Controls"; check $? "Upright controls start folded"
-  cbar=$(pos "Controls"); L=$(logn)
-  need "Controls"; sleep 1
-  bmode=$(pos "Trackpad"); [ -n "$bmode" ] || bmode=$(pos "Touch"); block=$(pos "Keep controls open")
-  [ -n "$cbar" ] && [ -n "$bmode" ] && [ -n "$block" ]; r=$?; check $r "Tapping the slim bar opens the controls"
-  if [ "$r" = 0 ]; then
-    logwait 'panel: card hides itself' "$L" 16
-    d=$(between 'panel: card opened' 'panel: card hides itself' "$L"); inrange "$d" 9 11.5; check $? "Untouched, the controls fold 10 s after opening" "$d s" "${d:-never} s"
-    L=$(logn); mine; sh_ input tap $cbar; sleep 4; mine; sh_ input tap $bmode
-    logwait 'panel: card hides itself' "$L" 20
-    d=$(between 'panel: card finger down=false' 'panel: card hides itself' "$L"); d2=$(between 'panel: card opened' 'panel: card hides itself' "$L")
-    inrange "$d" 9 11.5 && inrange "$d2" 12.5 20; check $? "A touch on the controls restarts the 10 s" "folded $d s after the touch, $d2 s after opening" "${d:-never} s after the touch, ${d2:-never} s after opening"
-    L=$(logn); mine; sh_ input tap $cbar; sleep 1.5; mine; sh_ input tap $block; sleep 15
-    applog | tail -n +$((L+1)) | grep -q 'panel: card hides itself'; r=$?; [ "$r" = 1 ]; check $? "Locked: the controls stay open (15 s)"
-    L=$(logn); mine; sh_ input tap $block
-    logwait 'panel: card hides itself' "$L" 16
-    d=$(between 'panel: keep controls open=false' 'panel: card hides itself' "$L"); inrange "$d" 9 11.5; check $? "Unlocked: the controls fold 10 s later" "$d s" "${d:-never} s"
-  fi
-else
-  n=0; for _ in 1 2 3 4 5 6; do tapon "Controls" && sleep 0.5 && seen "End Session (hold)" && tapon "Close" && sleep 0.5 && n=$((n+1)); done
-  [ "$n" = 6 ]; check $? "Sideways: panel opens and closes 6 times" "" "$n of 6"
-fi
+way=Sideways; [ -n "$UP" ] && way=Upright
+n=0; for _ in 1 2 3 4 5 6; do tapon "Controls" && sleep 0.5 && seen "End Session (hold)" && tapon "Close" && sleep 0.5 && n=$((n+1)); done
+[ "$n" = 6 ]; check $? "$way: panel opens and closes 6 times" "" "$n of 6"
 shot session
 
 note "Break test 3 of 10: taps"
 clicks $px $py 20; [ "$N" -ge 20 ]; check $? "20 fast taps on the picture" "$N clicks" "only $N clicks"
-if [ -n "$UP" ]; then clicks $px $((SH*85/100)) 3; [ "$N" -ge 3 ]; check $? "Upright touchpad taps" "$N" "$N of 3"; fi
+if [ -n "$UP" ]; then clicks $px $((SH*85/100)) 3; [ "$N" -ge 3 ]; check $? "Upright taps low on the screen" "$N" "$N of 3"; fi
 panel_open; for _ in 1 2 3 4 5 6; do tapon "Trackpad" || tapon "Touch" || { panel_open; tapon "Trackpad" || tapon "Touch"; }; sleep 0.3; done
-[ -n "$UP" ] || { tapon "Close"; sleep 0.6; }
+tapon "Close"; sleep 0.6
 clicks $px $py 2; [ "$N" -ge 2 ]; check $? "Taps after switching modes 6 times" "" "$N of 2"
 
 note "Break test 4 of 10: typing"
