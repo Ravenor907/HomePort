@@ -132,6 +132,8 @@ emu_start() {
     [ "$i" = 120 ] && finish "FAIL: the emulator didn't finish starting"
     sleep 2
   done
+  # A brand-new Android covers the first full-screen app with its own one-time notice; a used phone has seen it.
+  sh_ settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1
   # Keep the screen on, and wait for the home screen before anything is opened.
   sh_ svc power stayon true >/dev/null 2>&1
   for i in $(seq 1 60); do sh_ wm dismiss-keyguard >/dev/null 2>&1; focus | grep -qi launcher && break; sleep 1; done
