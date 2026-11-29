@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One command for all of Homeport's checks. Run from the repo root: tools/check.sh
 # Exit 0 only if everything passes. Builds run in the homeport-build box; all build
-# output goes to /tmp/homeport-build (RAM; or HOMEPORT_BUILD_DIR), never into the repo. At most 12 threads.
+# output goes to /tmp/homeport-build (RAM), never into the repo. At most 12 threads.
 #
 # Runs (the same checks the Release workflow runs, minus packaging):
 #   1. cargo clippy --workspace --all-targets -D warnings
