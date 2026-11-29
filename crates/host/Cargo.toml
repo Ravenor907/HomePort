@@ -30,6 +30,10 @@ blake3 = "1"
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
 
+[dev-dependencies]
+# examples/still_delay.rs times the viewer's own decoder
+homeport-viewer.workspace = true
+
 [build-dependencies]
 cc = "1"
 pkg-config = "0.3"

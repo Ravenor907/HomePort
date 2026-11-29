@@ -1787,6 +1787,7 @@ dependencies = [
  "futures-util",
  "homeport-control",
  "homeport-proto",
+ "homeport-viewer",
  "iroh",
  "ksni",
  "libc",

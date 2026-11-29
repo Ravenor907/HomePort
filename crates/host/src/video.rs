@@ -16,6 +16,11 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
 
+// Only examples/still_delay.rs uses the viewer (a dev-dependency). cargo does not
+// count an example's use and would call it unused, so the test build names it.
+#[cfg(test)]
+use homeport_viewer as _;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoder {
     /// Plain-words name for logs and `homeport doctor`.
@@ -70,7 +75,7 @@ impl Encoder {
             }
             EncoderKind::X264 => {
                 a.extend(["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency"].map(String::from));
-                a.extend(["-x264-params", "sliced-threads=0:threads=4:bframes=0"].map(String::from));
+                a.extend(["-x264-params", "sliced-threads=1:threads=4:bframes=0"].map(String::from));
             }
         }
         a.extend(["-b:v".into(), b.clone(), "-maxrate".into(), b.clone()]);
