@@ -110,7 +110,7 @@ emu_start() {
     ss -ltnH 2>/dev/null | grep -qE ':558[67]\b' && finish "stopped: port 5586 or 5587 is already taken"
     [ -x "$bin" ] || finish "FAIL: no emulator program at $bin"
     [ -f "$EMU_SDK/$EMU_IMG/system.img" ] || finish "FAIL: no Android 14 image at $EMU_SDK/$EMU_IMG"
-    mkdir -p "$avd/$EMU_AVD.avd" "$EMU_DIR/tmp"
+    mkdir -p "$avd/$EMU_AVD.avd" "$EMU_DIR/tmp" "$EMU_DIR/home"
     if [ ! -f "$avd/$EMU_AVD.ini" ] || [ ! -f "$avd/$EMU_AVD.avd/config.ini" ]; then
       note "Creating the virtual device $EMU_AVD"
       printf '%s\n' "avd.ini.encoding=UTF-8" "path=$avd/$EMU_AVD.avd" "target=android-34" > "$avd/$EMU_AVD.ini"
@@ -121,7 +121,7 @@ emu_start() {
         > "$avd/$EMU_AVD.avd/config.ini"
     fi
     note "Starting the emulator"
-    ANDROID_SDK_ROOT=$EMU_SDK ANDROID_HOME=$EMU_SDK ANDROID_AVD_HOME=$avd ANDROID_TMPDIR=$EMU_DIR/tmp TMPDIR=$EMU_DIR/tmp \
+    ANDROID_SDK_ROOT=$EMU_SDK ANDROID_HOME=$EMU_SDK ANDROID_AVD_HOME=$avd ANDROID_EMULATOR_HOME=$EMU_DIR/home ANDROID_TMPDIR=$EMU_DIR/tmp TMPDIR=$EMU_DIR/tmp \
       setsid "$bin" -avd "$EMU_AVD" -port 5586 -cores 4 -memory 4096 -no-window -no-audio -no-boot-anim -no-snapshot -read-only \
       > "$EMU_DIR/emulator.log" 2>&1 < /dev/null &
     emu_pid=$!
@@ -149,7 +149,7 @@ emu_stop() {
   for i in $(seq 1 20); do $A devices | grep -q "^$S[[:space:]]" || break; sleep 0.5; done
   emu_pid=""
   cp "$EMU_DIR/emulator.log" "$W/emulator.log" 2>/dev/null
-  rm -rf "$EMU_DIR/tmp"
+  rm -rf "$EMU_DIR/tmp" "$EMU_DIR/home"
 }
 
 # Closes the test terminal on this PC's desktop (ending what runs inside it first, or Konsole asks to confirm).
