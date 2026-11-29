@@ -520,6 +520,8 @@ frames()  { sh_ dumpsys gfxinfo $PKG framestats 2>/dev/null | tr -d '\r' | grep 
 
 upright_checks() {
   local v w n z f m b i t prev lim rt top bot x0 x1 y esc it kt lc t0 t1 l
+  # These checks are for Trackpad mode, whatever the mode switches before them left behind.
+  panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
   closecard; sleep 1
   # U1: right after connecting upright the picture is everywhere.
   shot upright-filled; n=$(spots9 upright-filled); v=$(view)
