@@ -1,19 +1,26 @@
 #!/bin/bash
-# The Homeport break test: drives the phone app on a real device against a test PC (test picture,
+# The Homeport break test: drives the phone app on a device or an emulator against a test PC (test picture,
 # input only logged, so the real desktop is never touched) and checks everything a person would do.
 #
 #   TARGET=s8  tools/break-test.sh          Claude's test phone (Android 9)          = tools/device-check.sh
 #   TARGET=tab TAB_PATTERN=... tools/break-test.sh   the shared tablet (Android 14), over Wi-Fi
 #   TARGET=s25 S25_CONSENT=yes tools/break-test.sh   the owner's phone: ask for a yes before EVERY run
-#   SIDEWAYS=1 TARGET=s8|tab tools/break-test.sh     the same with the device turned sideways (put back afterwards)
-#   REAL_PC=1 TARGET=s8 tools/break-test.sh   also checks THIS PC's installed Homeport at the end: the
+#   TARGET=emu tools/break-test.sh          an emulator on this PC shaped like the S25, no phone needed
+#   SIDEWAYS=1 TARGET=s8|tab|emu tools/break-test.sh the same with the device turned sideways (put back afterwards)
+#   REAL_PC=1 TARGET=s8|emu tools/break-test.sh   also checks THIS PC's installed Homeport at the end: the
 #       automatic keyboard through KDE, a real click and real typing. It opens a full-screen terminal on
 #       the desktop for about 20 s and types only into that; ask the owner first.
+#
+# emu: the virtual device homeport-s25 (Android 14, x86_64, 1080 x 2340, density 450), emulator-5586. The
+# script creates it when missing, in RAM under /tmp/homeport-build/emu/, starts it without a window or sound,
+# and stops it at the end only if it started it. It uses the emulator program in the Homeport toolchain and
+# the Android 14 image under ~/ci/android-sdk (another SDK folder: HOMEPORT_EMU_SDK); it downloads nothing.
+# What an emulator cannot do is listed in the results as "not checked (emulator)".
 #
 # It installs the test copy (app.homeport.dev) beside any real Homeport, and removes it afterwards.
 # Exit: 0 passed, 1 failed (evidence in ~/.cache/homeport/break-<target>/), 3 device busy or the
 # person took the device back. A pass is recorded for the commit (the release gate reads it).
-# The wake check needs UDP 7 and 9 open on this PC for the run:
+# The wake check (not on the emulator) needs UDP 7 and 9 open on this PC for the run:
 #   sudo sysctl net.ipv4.ip_unprivileged_port_start=7; sudo firewall-cmd --add-port=7/udp --add-port=9/udp
 set -u
 cd "$(dirname "$0")/.."
@@ -28,15 +35,23 @@ case "$TARGET" in
   tab) sh "$HOME/.local/bin/adb-keep" >/dev/null 2>&1; S=$(cat "$HOME/.cache/adb-keep/tab.addr" 2>/dev/null); TOOL=tab; DEVNAME=tablet ;;
   s25) [ "${S25_CONSENT:-}" = yes ] || { echo "The S25 run needs the owner's yes for THIS run (S25_CONSENT=yes). Helpers never use the S25."; exit 2; }
        S=$($A devices -l | awk '/SM_S938U/ && /adb-tls-connect/ {print $1; exit}'); TOOL=""; DEVNAME=S25; H=$HOME/.local/bin/s25-hands-off ;;
-  *)   echo "Say which device: TARGET=s8, TARGET=tab, or TARGET=s25 with S25_CONSENT=yes"; exit 2 ;;
+  emu) S=emulator-5586; TOOL=""; DEVNAME=emulator ;;
+  *)   echo "Say which device: TARGET=s8, TARGET=tab, TARGET=emu, or TARGET=s25 with S25_CONSENT=yes"; exit 2 ;;
 esac
-[ -n "${S:-}" ] && [ "$($A -s "$S" get-state 2>/dev/null)" = device ] || { echo "The $DEVNAME isn't reachable over adb"; exit 3; }
+# The emulator is started later, after the build.
+[ "$TARGET" = emu ] || { [ -n "${S:-}" ] && [ "$($A -s "$S" get-state 2>/dev/null)" = device ]; } || { echo "The $DEVNAME isn't reachable over adb"; exit 3; }
+TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
+EMU_AVD=homeport-s25
+EMU_DIR=/tmp/homeport-build/emu      # the emulator's device and temporary files, all in RAM
+EMU_SDK=${HOMEPORT_EMU_SDK:-$HOME/ci/android-sdk}
+EMU_IMG=system-images/android-34/google_apis/x86_64
+ABI=arm64-v8a; [ "$TARGET" = emu ] && ABI=x86_64
 W=$HOME/.cache/homeport/break-$TARGET
 T=$W/testpc
 OUT=$W/results.txt
 BUILD=/tmp/homeport-break-build      # shared compile cache; each device gets its own copy of the app sources
 SRC=$BUILD/src-$TARGET
-mkdir -p "$W"; rm -f "$W"/*.png "$W"/crash.txt "$W"/stop; : > "$OUT"
+mkdir -p "$W"; rm -f "$W"/*.png "$W"/crash.txt "$W"/stop "$W"/emulator.log; : > "$OUT"
 
 sh_()   { $A -s "$S" shell "$@"; }
 say()   { echo "$(date +%T) $*"; }
@@ -44,6 +59,8 @@ note()  { [ "$TARGET" = s25 ] && S25_KEEP_SOUND=1 $H note "$1" >/dev/null 2>&1; 
 res()   { echo "$1" | tee -a "$OUT"; }
 ok()    { res "$1: ok${2:+ ($2)}"; }
 bad()   { res "$1: FAIL${2:+ ($2)}"; }
+# A check an emulator cannot run is listed with its reason, never as ok and never left out.
+noemu() { res "$1: not checked (emulator) because $2"; }
 check() { if [ "$1" = 0 ]; then ok "$2" "${3:-}"; else bad "$2" "${4:-${3:-}}"; fi; }   # check <status> <name> [detail-ok] [detail-fail]
 focus() { sh_ dumpsys window 2>/dev/null | grep -m1 mCurrentFocus; }
 shot()  { sh_ screencap -p /sdcard/hp.png >/dev/null 2>&1 && $A -s "$S" pull /sdcard/hp.png "$W/$1.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png; }
@@ -52,7 +69,7 @@ crash() { sh_ logcat -d -b crash -t "'$crash_since'" 2>/dev/null | grep -A40 "Pr
 
 kpid=""; real_before=""; HP="env XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland flatpak run --command=homeport io.github.ravenor907.Homeport"
 REAL_LOG=$HOME/.var/app/io.github.ravenor907.Homeport/.local/state/homeport/dev.log   # this PC's own Homeport writes here
-rot0=""; host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; MAIN=$BASHPID
+rot0=""; host_pid=""; listen_pid=""; guard=""; act=""; zen0=""; asleep0=""; on_device=""; crash_since=""; CLEANED=""; emu_pid=""; MAIN=$BASHPID
 cleanup() {
   [ -n "$CLEANED" ] && return; CLEANED=1
   if [ -n "$on_device" ]; then
@@ -71,6 +88,7 @@ cleanup() {
   fi
   close_terminal
   real_forget
+  emu_stop
   [ -n "$guard" ] && kill "$guard" 2>/dev/null
   [ -n "$TOOL" ] && $TOOL release >/dev/null 2>&1
   [ -n "$act" ] && claude-station activity stop "$act" >/dev/null 2>&1
@@ -82,6 +100,55 @@ cleanup() {
 trap cleanup EXIT
 # HUP too: a run started in the background by Claude's own tools has TERM and INT blocked (found 2026-11-24).
 trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM INT HUP
+
+# Starts the emulator (unless it already runs) and waits until Android is up.
+emu_start() {
+  local i bin=$TC/android-sdk/emulator/emulator avd=$EMU_DIR/avd
+  if [ "$($A -s "$S" get-state 2>/dev/null)" = device ]; then
+    $A -s "$S" emu avd name 2>/dev/null | tr -d '\r' | grep -qx "$EMU_AVD" || finish "stopped: $S is some other emulator"
+  else
+    ss -ltnH 2>/dev/null | grep -qE ':558[67]\b' && finish "stopped: port 5586 or 5587 is already taken"
+    [ -x "$bin" ] || finish "FAIL: no emulator program at $bin"
+    [ -f "$EMU_SDK/$EMU_IMG/system.img" ] || finish "FAIL: no Android 14 image at $EMU_SDK/$EMU_IMG"
+    mkdir -p "$avd/$EMU_AVD.avd" "$EMU_DIR/tmp"
+    if [ ! -f "$avd/$EMU_AVD.ini" ] || [ ! -f "$avd/$EMU_AVD.avd/config.ini" ]; then
+      note "Creating the virtual device $EMU_AVD"
+      printf '%s\n' "avd.ini.encoding=UTF-8" "path=$avd/$EMU_AVD.avd" "target=android-34" > "$avd/$EMU_AVD.ini"
+      printf '%s\n' "AvdId=$EMU_AVD" avd.ini.encoding=UTF-8 "image.sysdir.1=$EMU_IMG/" target=android-34 \
+        tag.id=google_apis abi.type=x86_64 hw.cpu.arch=x86_64 hw.cpu.ncore=4 hw.ramSize=4096M vm.heapSize=512M \
+        hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=450 hw.keyboard=no hw.mainKeys=no hw.accelerometer=yes \
+        hw.gpu.enabled=yes hw.gpu.mode=auto disk.dataPartition.size=6G PlayStore.enabled=false \
+        > "$avd/$EMU_AVD.avd/config.ini"
+    fi
+    note "Starting the emulator"
+    ANDROID_SDK_ROOT=$EMU_SDK ANDROID_HOME=$EMU_SDK ANDROID_AVD_HOME=$avd ANDROID_TMPDIR=$EMU_DIR/tmp TMPDIR=$EMU_DIR/tmp \
+      setsid "$bin" -avd "$EMU_AVD" -port 5586 -cores 4 -memory 4096 -no-window -no-audio -no-boot-anim -no-snapshot -read-only \
+      > "$EMU_DIR/emulator.log" 2>&1 < /dev/null &
+    emu_pid=$!
+  fi
+  for i in $(seq 1 120); do
+    [ "$(timeout 5 $A -s "$S" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+    [ -n "$emu_pid" ] && ! kill -0 "$emu_pid" 2>/dev/null && finish "FAIL: the emulator ended while starting"
+    [ "$i" = 120 ] && finish "FAIL: the emulator didn't finish starting"
+    sleep 2
+  done
+  # Keep the screen on, and wait for the home screen before anything is opened.
+  sh_ svc power stayon true >/dev/null 2>&1
+  for i in $(seq 1 60); do sh_ wm dismiss-keyguard >/dev/null 2>&1; focus | grep -qi launcher && break; sleep 1; done
+  sleep 5
+}
+# Stops the emulator, only if this run started it.
+emu_stop() {
+  [ -n "$emu_pid" ] || return 0
+  local i
+  timeout 10 $A -s "$S" emu kill >/dev/null 2>&1
+  for i in $(seq 1 60); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 0.5; done
+  kill -9 -- "-$emu_pid" 2>/dev/null     # anything it left behind in its own process group
+  for i in $(seq 1 20); do $A devices | grep -q "^$S[[:space:]]" || break; sleep 0.5; done
+  emu_pid=""
+  cp "$EMU_DIR/emulator.log" "$W/emulator.log" 2>/dev/null
+  rm -rf "$EMU_DIR/tmp"
+}
 
 # Closes the test terminal on this PC's desktop (ending what runs inside it first, or Konsole asks to confirm).
 close_terminal() {
@@ -418,14 +485,13 @@ if [ "$TARGET" = tab ]; then
 fi
 
 say "Building the test PC program and the test copy from $(git rev-parse --short HEAD)"
-TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
 mkdir -p "$BUILD"; rm -rf "$SRC"; mkdir -p "$SRC"
 box() { distrobox enter homeport-build -- sh -c "export CARGO_TARGET_DIR='$BUILD/target' CARGO_BUILD_JOBS=12 ANDROID_NDK_HOME='$NDK'; cd '$PWD' && export PATH=\$HOME/.cargo/bin:\$PATH; $1" 2>&1 | sed -E '/^(Starting container|Installing basic|Setting up|Container Setup|Integrating|[[:space:]]*$)/d'; return "${PIPESTATUS[0]}"; }
 box "cargo build --release -q -j12 -p homeport-host" || { echo "The test PC program didn't build"; exit 1; }
 HOST_BIN=$BUILD/target/release/homeport
 tar -C "$PWD" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$SRC" -xf -
-box "cargo ndk -t arm64-v8a -P 26 -o '$SRC/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
+box "cargo ndk -t $ABI -P 26 -o '$SRC/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
 find "$SRC/android/app/src/main/jniLibs" -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
 ( cd "$SRC/android" && echo "sdk.dir=$TC/android-sdk" > local.properties &&
   JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -q --console=plain --max-workers=12 ) || { echo "The test copy didn't build"; exit 1; }
@@ -439,6 +505,7 @@ printf '#!/bin/sh\necho /usr/share/applications/app.homeport.TextFocus.desktop\n
 printf '{"name":"Break Test PC","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
 mac=$(tr -d ':' < /sys/class/net/enp8s0/address)
 : > "$W/wake.log"
+if [ "$TARGET" != emu ]; then      # the emulator's wake signals never reach this PC, so nothing to listen for
 python3 -c '
 import socket,select,sys,time
 socks=[]
@@ -456,11 +523,16 @@ if ! kill -0 "$listen_pid" 2>/dev/null; then
   echo "(ONLY=real: going on without the wake step)"
 fi
 { firewall-cmd --query-port=7/udp && firewall-cmd --query-port=9/udp; } >/dev/null 2>&1 || { echo "The PC's firewall blocks UDP 7/9, so the wake check can't hear the phone (see the top of this script)"; [ "${ONLY:-}" = real ] || exit 1; }
+fi
 start_host || { echo "The test PC didn't start"; tail -5 "$T/host.log"; exit 1; }
 code=$(HOME="$T/home" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" timeout 10 "$HOST_BIN" pair 2>&1 | grep -oE 'homeport1:[^ ]+')
 [ -n "$code" ] || { echo "The test PC gave no pairing code"; exit 1; }
 
 # ------------------------------------------------------------------------- on the device --
+if [ "$TARGET" = emu ]; then
+  claude-station activity list >/dev/null 2>&1 && act=$(claude-station activity start --name "HomePort break test" --what "Testing HomePort on an emulator on this PC" --needs cpu --minutes 10 2>/dev/null | tail -1)
+  emu_start
+fi
 [ -n "$TOOL" ] && { $TOOL claim "HomePort break test" >/dev/null; act=$(claude-station activity start --name "HomePort break test" --what "Testing HomePort on the $DEVNAME" --needs "device:$DEVNAME" --minutes 8 2>/dev/null | tail -1); }
 on_device=1
 DEVIP=$(sh_ ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
@@ -605,13 +677,22 @@ waitfor "Asleep or off" 30; check $? "Card shows the PC as asleep"
 shot card-asleep
 ic=$(pos "Wake PC (hold)")
 if [ -n "$ic" ]; then
-  : > "$W/wake.log"; mine; sh_ input swipe $ic $ic 1000; sleep 2
-  [ "$(wakes)" = 0 ]; check $? "A 1 s hold sends nothing" "" "it woke the PC"
-  : > "$W/wake.log"; mine; t0=$(date +%s.%N); sh_ input swipe $ic $ic 3300
-  for _ in $(seq 1 20); do [ "$(wakes)" -gt 0 ] && break; sleep 0.25; done
-  t1=$(date +%s.%N); w=$(wakes)
-  [ "$w" -gt 0 ]; check $? "A 3 s hold sends the wake signal" "$w packets, first $(awk "BEGIN{printf \"%.1f\", $t1-$t0-3.3}") s after the hold" "no wake signal for this PC's network card reached the PC"
-  sleep 4; w2=$(wakes); [ "$w2" -gt "$w" ]; check $? "The wake signal is sent again while waiting" "$w2 packets after 4 s"
+  if [ "$TARGET" = emu ]; then
+    why="its broadcasts don't leave it, and this PC doesn't listen on UDP 7 and 9 for it"
+    noemu "Wake signal" "$why"
+    noemu "A 1 s hold sends nothing" "$why"
+    noemu "A 3 s hold sends the wake signal" "$why"
+    noemu "The wake signal is sent again while waiting" "$why"
+    mine; sh_ input swipe $ic $ic 3300; sleep 4     # still hold it, as a person would, so the app waits for the PC
+  else
+    : > "$W/wake.log"; mine; sh_ input swipe $ic $ic 1000; sleep 2
+    [ "$(wakes)" = 0 ]; check $? "A 1 s hold sends nothing" "" "it woke the PC"
+    : > "$W/wake.log"; mine; t0=$(date +%s.%N); sh_ input swipe $ic $ic 3300
+    for _ in $(seq 1 20); do [ "$(wakes)" -gt 0 ] && break; sleep 0.25; done
+    t1=$(date +%s.%N); w=$(wakes)
+    [ "$w" -gt 0 ]; check $? "A 3 s hold sends the wake signal" "$w packets, first $(awk "BEGIN{printf \"%.1f\", $t1-$t0-3.3}") s after the hold" "no wake signal for this PC's network card reached the PC"
+    sleep 4; w2=$(wakes); [ "$w2" -gt "$w" ]; check $? "The wake signal is sent again while waiting" "$w2 packets after 4 s"
+  fi
   m=$(mark); start_host
   connected_since "$m" 30; check $? "When the PC is back the app connects by itself" "${SECS:-?} s"
   sleep 2; card "End Session (hold)" -h; sleep 2
@@ -619,7 +700,7 @@ if [ -n "$ic" ]; then
 else bad "Hold to wake" "no wake icon on the card"; fi
 
 if [ "${REAL_PC:-}" = 1 ]; then
-  if [ "$TARGET" = s8 ]; then real_pc; else bad "Real PC check" "only with TARGET=s8"; fi
+  case "$TARGET" in s8|emu) real_pc ;; *) bad "Real PC check" "only with TARGET=s8 or TARGET=emu" ;; esac
 fi
 note "Break test 9 of 9: finishing"
 finish "break test done"
