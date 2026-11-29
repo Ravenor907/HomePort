@@ -627,6 +627,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val keep = moved && portrait && h > w && !typing && !fillDue && picW > 0 && zoom > 1.01f
         val wasFilled = keep && isFilled()
         if (keep && !following) { cursorX = shownX(); cursorY = shownY() }
+        // A new picture size while typing: the place saved for after typing belongs to the old one.
+        if (typing && (vw != picW || vh != picH)) savedCam = null
         picL = left; picT = top; picW = vw; picH = vh
         fillZoom = h / vh.toFloat()
         // Placed with margins, not centred by the box: the box gets shorter while typing upright
@@ -707,7 +709,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             // Pinched all the way out: the whole PC screen, in either mode.
             if (newZoom <= 1.01f && (!touchMode || factor < 1f)) {
                 if (zoom > 1.01f) logView("whole", 1f)
-                resetZoom(); return
+                resetZoom()
+                // While typing the picture goes in the middle of the room above the keys, not of the screen.
+                if (typing) {
+                    video.translationX = clampTx(0f, 1f); video.translationY = clampTy(0f, 1f)
+                    placePointer()
+                }
+                return
             }
         }
         if (!touchMode && picW > 0) {
@@ -773,13 +781,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun pcCursor(c: Event.Cursor) {
         // Only when it changes: a pointer the PC stops reporting is one the phone stops drawing.
         if (c.visible != pcVisible || !pcCursorKnown) DevLog.i("pointer", "PC says its pointer is ${if (c.visible) "visible" else "not visible"} at ${"%.3f".format(c.x)}, ${"%.3f".format(c.y)}")
+        val first = !pcCursorKnown
         pcCursorKnown = true
         pcX = c.x.coerceIn(0f, 1f); pcY = c.y.coerceIn(0f, 1f); pcVisible = c.visible
         // The PC's word only counts once the finger has rested, so it never fights the finger
         // (its reports run a little behind). Then a mouse moved at the PC moves the view too.
         if (following && android.os.SystemClock.uptimeMillis() - lastLocalMove > 300) {
             cursorX = pcX; cursorY = pcY
-            applyCamera()
+            // The first word can be far from where the view went filled (the middle): slide there.
+            if (first && camAnim?.isRunning != true) animateCamera(zoom, camTx(zoom, cursorX), camTy(zoom, cursorY)) { applyCamera() }
+            else applyCamera()
         } else placePointer()
     }
 
@@ -909,7 +920,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             animateCamera(z, camTx(z, cursorX), camTy(z, cursorY))
             return
         }
-        animateCamera(s.zoom, s.tx, s.ty) {
+        // Never further than the picture now reaches.
+        animateCamera(s.zoom, clampTx(s.tx, s.zoom), clampTy(s.ty, s.zoom)) {
             following = s.following; cursorX = s.cx; cursorY = s.cy
             if (s.zoom <= 1.01f) {
                 if (portrait) logView("whole", 1f)
