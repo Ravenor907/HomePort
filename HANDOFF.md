@@ -1,5 +1,12 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-24 19:13: 0.14 built and put on the owner's S25 on their word, NOT released; all testing stopped until the owner says how it feels.
+**Last updated:** 2026-11-28 19:59: spare PC paired both ways (see "Spare PC" below); pairing this PC with the TV wake helper FAILED. 0.14 still waits for the owner's verdict.
+
+## Spare PC (2026-11-28, owner's request: a headless SteamOS PC for AI development)
+- **Machine:** i9-12900K, 32 GB, RX 6800-class, SteamOS, hostname also "steamdeck", user deck. On Wi-Fi at 192.168.1.230 now; the owner will move it to Ethernet (address will change: find it with a port-22 scan of 192.168.1.0/24). SSH works by key: `ssh -i ~/.ssh/sparepc_ed25519 deck@<ip>` (key made 17:44 by another session, comment "algizos-worker"; no `~/.ssh/config` entry yet). sudo there needs the owner's password.
+- **Homeport 0.13 on it**, service on, autostart on, screen permission remembered (owner clicked Allow with its monitor attached). Paired both ways at 19:51-19:53: this PC lists it as "Spare PC" (Remote PCs, `viewer/pcs.txt`, with its 3 network cards) and in `homeport devices`; it lists this PC as "Main PC". Paired with the `view` example (`cargo build --release -p homeport-viewer --example view`, target `/tmp/homeport-build`) using each side's Flatpak viewer dir as `VIEWER_DIR`; a copy is at `/tmp/hp-view` on the spare.
+- **Evidence (19:54):** each way, `view watch` got video (285 / 313 frames, 1280x720) and `SHORTCUT=3` (Task manager) opened System Monitor on the other PC (checked with pgrep, then closed). Not tested: mouse moves, typing, the spare with no monitor, the owner's own Homeport window.
+- **TV wake helper: pairing FAILED** (19:57-19:58, 3 tries, code JF6-8K5-M0W, helper "Living room TV" id 55b4e0f5…). Discovery finds it, but `endpoint.connect(.., ALPN_PAIR)` times out after 30 s (client.rs:222). Unknown why; the S25 paired with it before. Next: find out why (the discovery reply's address is not given to iroh; try `add_pc_address` with the TV's LAN address), then pair this PC with it. Wake also needs the spare on Ethernet.
+- **Planned feature** (not built): the spare asks from its command line, the main PC approves. Brief: `docs/designs/briefs/spare-pc-join.md` (not reviewed yet); goes after 0.14.
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-21-history.md.
 
