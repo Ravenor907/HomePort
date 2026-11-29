@@ -387,3 +387,69 @@ impl Drop for Capture {
         self.shared.ready.notify_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    /// The other side's decoder keeps the newest pictures back until later ones
+    /// arrive, so a change on a still screen has to be followed by repeats at once.
+    #[test]
+    fn a_change_on_a_still_screen_is_repeated_at_once() {
+        const N: u32 = 6;
+        let interval = Duration::from_secs_f64(1.0 / 60.0);
+        let (cursor, _) = watch::channel(CursorState::default());
+        let shared = Arc::new(Shared {
+            slot: Mutex::new(Slot::default()),
+            ready: Condvar::new(),
+            interval,
+            size: AtomicU64::new(0),
+            negotiated: Mutex::new(None),
+            cursor,
+            failed: Mutex::new(None),
+        });
+        let callbacks = Box::new(Callbacks {
+            ud: Arc::as_ptr(&shared) as *const c_void,
+            frame: on_frame,
+            cursor: on_cursor,
+            shape: on_shape,
+            size: on_size,
+            failed: on_failed,
+        });
+        let capture = Capture { handle: std::ptr::null_mut(), shared: shared.clone(), _callbacks: callbacks };
+        let put = |v: u8| {
+            let data = [v; 64];
+            on_frame(Arc::as_ptr(&shared) as *const c_void, data.as_ptr(), 4, 4, 16, 0);
+        };
+
+        let (mut read, write) = std::io::pipe().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut picture = [0u8; 64];
+            while read.read_exact(&mut picture).is_ok() {
+                let _ = tx.send((picture[0], Instant::now()));
+            }
+        });
+        put(1);
+        let layout = Layout { width: 4, height: 4, format: PixelFormat::Bgrx };
+        let writer = capture.spawn_writer(std::fs::File::from(OwnedFd::from(write)), layout).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        while rx.try_recv().is_ok() {}
+
+        let changed = Instant::now();
+        put(2);
+        let until = changed + interval * N + Duration::from_millis(30);
+        let mut copies = 0;
+        while let Ok((v, at)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if v == 2 && at <= until {
+                copies += 1;
+            }
+        }
+        capture.mark_stopped();
+        writer.join().unwrap();
+        reader.join().unwrap();
+        // The picture itself and N repeats of it.
+        assert!(copies > N, "the changed picture was written {copies} times in {:?}, wanted {}", until - changed, N + 1);
+    }
+}
