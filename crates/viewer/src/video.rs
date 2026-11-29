@@ -99,6 +99,9 @@ struct Context {
     ptr: NonNull<HpCtx>,
     width: u32,
     height: u32,
+    /// For the tests: whether it was opened on a graphics card.
+    #[cfg(test)]
+    on_card: bool,
 }
 
 // SAFETY: one owner at a time uses it; ffmpeg doesn't tie it to a thread.
@@ -114,7 +117,13 @@ impl Context {
             hp_open(matches!(codec, Codec::Hevc) as c_int, node.map_or(std::ptr::null(), CStr::as_ptr), width as c_int, height as c_int)
         };
         let ptr = NonNull::new(ptr).context("couldn't start the video decoder")?;
-        Ok(Self { ptr, width, height })
+        Ok(Self {
+            ptr,
+            width,
+            height,
+            #[cfg(test)]
+            on_card: node.is_some(),
+        })
     }
 
     /// One compressed picture in; the decoded one, if there is one.
@@ -311,6 +320,8 @@ mod picture_tests {
             while shown.take().is_some() {}
             let t = Instant::now();
             d.feed(au).unwrap();
+            let fed = t.elapsed();
+            assert!(fed <= Duration::from_millis(200), "{codec:?}: feeding picture {n} took {} ms", fed.as_millis());
             wait_for(&shown, n as i32, Duration::from_millis(200).saturating_sub(t.elapsed()))
                 .unwrap_or_else(|e| panic!("{codec:?}, one fed, nothing after: {e}"));
             println!("{codec:?}: picture {n} after {} ms", t.elapsed().as_millis());
@@ -351,6 +362,80 @@ mod picture_tests {
     #[test]
     fn colours_stay_as_they_were() {
         blue_stays(None);
+    }
+
+    const SCREEN_H264: &[u8] = include_bytes!("../tests/data/screen.h264");
+    const SCREEN_HEVC: &[u8] = include_bytes!("../tests/data/screen.hevc");
+
+    /// A real screen's size, which is not a whole number of the compressor's
+    /// blocks: the picture out is that size, with no padding in it or squeezed
+    /// into it.
+    fn screen_size_comes_out_whole(card: Option<&str>) {
+        let (w, h) = (1920usize, 1080usize);
+        for (codec, data) in [(Codec::H264, SCREEN_H264), (Codec::Hevc, SCREEN_HEVC)] {
+            let shown = Arc::new(LatestFrame::default());
+            let mut d = Decoder::start_on(card, codec, w as u32, h as u32, shown.clone(), Arc::new(|| {})).unwrap();
+            let aus = pictures(codec, data);
+            assert_eq!(aus.len(), 3, "the test stream's pictures");
+            for au in aus {
+                d.feed(au).unwrap();
+                let f = shown.take().expect("a picture for each one fed");
+                assert_eq!((f.width, f.height, f.pixels.len()), (w as u32, h as u32, w * h));
+                let places = [(w / 2, h / 2), (0, 0), (0, h - 1), (w / 2, h - 1), (w - 1, 0), (w - 1, h / 2), (w - 1, h - 1)];
+                for (x, y) in places {
+                    let [r, g, b, a] = f.pixels[y * w + x].to_ne_bytes();
+                    assert_eq!(a, 255);
+                    assert!(
+                        [r, g, b].iter().zip(OLD_BLUE).all(|(&a, b)| a.abs_diff(b) <= 3),
+                        "{codec:?} on {}: pixel {x},{y} is {:?}, not {OLD_BLUE:?}",
+                        card.unwrap_or("the processor"),
+                        [r, g, b]
+                    );
+                }
+            }
+            assert_eq!(d.context.on_card, card.is_some(), "{codec:?}: not decoded where asked");
+            println!("{codec:?} on {}: 1920x1080 whole", card.unwrap_or("the processor"));
+        }
+    }
+
+    #[test]
+    fn screen_size_on_the_processor() {
+        screen_size_comes_out_whole(None);
+    }
+
+    #[test]
+    fn screen_size_on_the_card() {
+        let Some(card) = hardware_card() else {
+            println!("no card, skipped");
+            return;
+        };
+        println!("graphics card: {card}");
+        screen_size_comes_out_whole(Some(card));
+    }
+
+    /// A picture that cannot be decoded (here: one that needs earlier ones) is
+    /// an error and no more: the card goes on decoding.
+    #[test]
+    fn a_bad_packet_does_not_give_up_the_card() {
+        let Some(card) = hardware_card() else {
+            println!("no card, skipped");
+            return;
+        };
+        println!("graphics card: {card}");
+        for (codec, data) in [(Codec::H264, STEPS_H264), (Codec::Hevc, STEPS_HEVC)] {
+            let shown = Arc::new(LatestFrame::default());
+            let mut d = Decoder::start_on(Some(card), codec, W, H, shown.clone(), Arc::new(|| {})).unwrap();
+            let aus = pictures(codec, data);
+            let bad = d.feed(aus[1]);
+            println!("{codec:?}: a later picture fed first gave {bad:?}");
+            assert!(d.context.on_card, "{codec:?}: a bad packet moved the decoding to the processor");
+            while shown.take().is_some() {}
+            for (n, au) in aus.iter().enumerate() {
+                d.feed(au).unwrap();
+                assert_eq!(shown.take().map(|f| step(&f)), Some(n as i32), "{codec:?}");
+            }
+            assert!(d.context.on_card, "{codec:?}: not on the card any more");
+        }
     }
 
     /// On this PC the card must work; machines without one skip.
