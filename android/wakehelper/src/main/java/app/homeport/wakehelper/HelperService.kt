@@ -241,6 +241,15 @@ class HelperService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start asks for the foreground again, not only the first (onCreate). Some TVs (TCL)
+        // quietly refuse it to a start from the background, and Android can take it away later. The
+        // next start, such as opening the app, then finds the service already made: without this
+        // call Android waits 30 s for it and then ends the whole app.
+        try {
+            goForeground()
+        } catch (e: Exception) {
+            Log.w(TAG, "couldn't run in the foreground (start)", e)
+        }
         // Android may have to start it again itself after stopping it (no intent then).
         val why = intent?.getStringExtra("why") ?: "restarted by Android"
         if (why == Intent.ACTION_BOOT_COMPLETED) note("The TV started.")
