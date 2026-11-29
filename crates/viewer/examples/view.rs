@@ -2,6 +2,7 @@
 //!   view find                       list Homeport PCs on the network
 //!   view pair <pc-id> <short-code>  pair with one
 //!   view watch <pc-id> [secs]       connect, decode the video, play the sound, print what arrived
+//!   view delay <pc-id> [moves]    how late the picture is after a pointer move (VIEW_MAX=1920x1080)
 //!   view find-all                   also list wake helpers that show a pairing code
 //!   view pair-helper <id> <code>    pair with a wake helper
 //!   view wake <pc-id>               wake a paired PC (this network and wake helpers)
@@ -111,6 +112,80 @@ fn main() -> anyhow::Result<()> {
                 v.status(),
                 v.rtt_ms()
             );
+        }
+        Some("delay") => {
+            // How late the picture is: moves the PC's pointer between places whose look changes under it
+            // (POINTER, default two desktop icons at the top left) and times how long it takes until a
+            // changed picture has arrived and is decoded. Takes over the connection; no clicks.
+            let r = Remote::open(dir.as_ref())?;
+            let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(20);
+            let max = std::env::var("VIEW_MAX")
+                .ok()
+                .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+                .unwrap_or((1920, 1080));
+            let spots: Vec<(f32, f32)> = std::env::var("POINTER")
+                .unwrap_or_else(|_| "0.03,0.05;0.0875,0.05".into())
+                .split(';')
+                .filter_map(|s| s.split_once(',').and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?))))
+                .collect();
+            anyhow::ensure!(!spots.is_empty(), "POINTER has no places");
+            let v = r.connect(&args[1], &me, max, Arc::new(|| {}))?;
+            v.set_controllers(false);
+            let mut last: Option<Vec<u8>> = None;
+            let mut size = (0, 0);
+            let settle = |v: &homeport_viewer::Viewer, last: &mut Option<Vec<u8>>, size: &mut (u32, u32), ms: u64| {
+                let t = Instant::now();
+                let mut seen = 0u32;
+                while t.elapsed() < Duration::from_millis(ms) {
+                    if let Some(f) = v.take_frame() {
+                        *size = (f.width, f.height);
+                        *last = Some(f.rgba);
+                        seen += 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                seen
+            };
+            settle(&v, &mut last, &mut size, 3000);
+            anyhow::ensure!(last.is_some(), "no picture arrived in 3 s (status {:?})", v.status());
+            let quiet = settle(&v, &mut last, &mut size, 1000);
+            println!("picture {}x{}; with nothing moving, {quiet} new pictures arrived in 1 s", size.0, size.1);
+            let mut times = Vec::new();
+            for i in 0..n {
+                let (x, y) = spots[i % spots.len()];
+                let t0 = Instant::now();
+                v.input(homeport_proto::InputEvent::PointerTo { x, y });
+                let mut got = None;
+                while t0.elapsed() < Duration::from_secs(2) && got.is_none() {
+                    if let Some(f) = v.take_frame() {
+                        if last.as_deref() != Some(&f.rgba[..]) {
+                            got = Some(t0.elapsed().as_millis() as u64);
+                        }
+                        last = Some(f.rgba);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                match got {
+                    Some(ms) => {
+                        println!("move {} to {x},{y}: the picture changed after {ms} ms (network delay {:?} ms)", i + 1, v.rtt_ms());
+                        times.push(ms);
+                    }
+                    None => println!("move {} to {x},{y}: no change in the picture within 2 s", i + 1),
+                }
+                settle(&v, &mut last, &mut size, 700);
+            }
+            times.sort_unstable();
+            if times.is_empty() {
+                println!("delay: nothing measured (the picture never changed; are the places on something that lights up?)");
+            } else {
+                println!(
+                    "delay from a pointer move to the changed picture: middle {} ms, best {} ms, worst {} ms ({} of {n} moves seen)",
+                    times[times.len() / 2],
+                    times[0],
+                    times[times.len() - 1],
+                    times.len()
+                );
+            }
         }
         Some("find-all") => {
             for (id, name, helper) in Remote::discover_all() {
