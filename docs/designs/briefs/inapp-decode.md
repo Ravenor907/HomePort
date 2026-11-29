@@ -53,3 +53,9 @@ Before stopping write `.agent-results.md` at the top of the worktree: `commit: <
 - Piece 2: hand NV12 planes to the window and convert colours in a shader (egui paint callback with glow): about 3 MB per picture instead of 8, no `sws_scale`.
 - Piece 3: keep the picture on the graphics card (VAAPI surface exported as DRM PRIME, imported as an EGL image), as mpv does.
 - Which one is worth it is decided from the stage times of item 5.
+
+## 9. Answer to the builder's question, and one more fix (coordinator, 2026-11-29 00:15)
+- **Yes:** add `homeport-viewer.workspace = true` under `[dev-dependencies]` in `crates/host/Cargo.toml`. Make the `unused dependency homeport-viewer` warning go away properly (for example the checker's ignore list for that crate, with a one-line reason), not by hiding all warnings.
+- **New, in scope now: the PC side's processor compressor holds 3 pictures.** `crates/host/src/video.rs:73` uses `sliced-threads=0:threads=4` (frame threads). Change it to sliced threads (`sliced-threads=1:threads=4:bframes=0`), which hold no picture. Update `crates/viewer/tests/data/README.md` to match only if its test files must be made again (they need not be). You may now also edit `crates/host/src/video.rs` and `crates/host/Cargo.toml`.
+- **Done:** check 4 in full on the new tip: `tools/pc-still-delay.sh` worst <= 150 ms AND `FIX=0 tools/pc-still-delay.sh` worst <= 150 ms (the processor compressor; this failed at about 3000 ms before), plus `ENC=HEVC FIX=0` for the record; check 5 (`HOMEPORT_BUILD_DIR=/tmp/homeport-decode-build tools/check.sh`, exit 0); check 6 (the Flatpak bundle) again on the new tip. Update regression row 39 to what is now true. Same rules as section 4 (8 threads, own build folder, no devices, no push, Ravenor907).
+- Overwrite `.agent-results.md` and put the new report at the top of `REPORT.md` (remove the QUESTION block, keep the old report below a line).
