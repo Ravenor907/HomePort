@@ -497,6 +497,125 @@ stop_host() { [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null; host_pid=""
 # Tells the test PC a text box got ($1 = true) or lost (false) keyboard focus, as KDE's helper would.
 tf() { python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1]); s.sendall(('{\"op\":\"text_focus\",\"active\":%s}\n'%sys.argv[2]).encode()); s.recv(200)" "$T/ctl.sock" "$1" 2>/dev/null; }
 
+# The upright checks (U1 to U8, 0.15). The app's debug build answers app.homeport.DEBUG_VIEW with one log line
+# saying where the view is; the pictures are looked at on this PC (ffmpeg gives the pixels, python counts them).
+view()    { local l; l=$(logn); sh_ am broadcast -a app.homeport.DEBUG_VIEW -p $PKG >/dev/null 2>&1; sleep 0.5; applog | tail -n +$((l+1)) | grep -m1 -o 'view zoom=.*'; }
+vf()      { echo "$1" | grep -oE " $2=[^ ]+" | head -1 | cut -d= -f2; }       # one value of a view line
+near()    { awk -v a="$1" -v b="$2" -v t="$3" 'BEGIN { exit !(a != "" && b != "" && a-b <= t && b-a <= t) }'; }
+pixels()  { ffmpeg -v error -i "$W/$1.png" -vf "format=rgb24,crop=$2" -f rawvideo - 2>/dev/null; }   # pixels <shot> w:h:x:y
+# "brightness R G B" (means) of a 40 x 40 patch around x y: the empty background is black (0), the test picture is not.
+patch()   { pixels "$1" "40:40:$(($2-20)):$(($3-20))" | python3 -c 'import sys; d=sys.stdin.buffer.read(); n=len(d)//3 or 1; print(sum(max(d[i:i+3]) for i in range(0,len(d),3))//n, *(sum(d[c::3])//n for c in range(3)))'; }
+inpicture() { local b; read -r b _ <<<"$(patch "$@")"; [ "${b:-0}" -gt 60 ]; }
+spots9()  { local x y n=0; for x in 15 50 85; do for y in 15 50 85; do inpicture "$1" $((SW*x/100)) $((SH*y/100)) && n=$((n+1)); done; done; echo $n; }
+# First and last pixel of a one-pixel line that is not the empty background.
+span()    { pixels "$1" "$2" | python3 -c 'import sys; d=sys.stdin.buffer.read(); on=[i//3 for i in range(0,len(d),3) if max(d[i:i+3])>40]; print(on[0] if on else -1, on[-1] if on else -1)'; }
+# Where the keys bar starts: the first row, near the right edge, in the blue of the "Typed" strip.
+keystop() { pixels "$1" "1:$SH:$((SW-8)):0" | python3 -c 'import sys; d=sys.stdin.buffer.read(); print(next((i//3 for i in range(0,len(d),3) if abs(d[i]-13)<14 and abs(d[i+1]-71)<14 and abs(d[i+2]-161)<14), ""))'; }
+imetop()  { sh_ dumpsys window 2>/dev/null | grep -E 'type=ime' | grep 'visible=true' | grep -oE 'frame=\[[0-9]+,[0-9]+\]' | head -1 | grep -oE '[0-9]+\]$' | tr -d ']'; }
+closecard() { seen "End Session (hold)" && { tapon "Close"; sleep 0.8; }; return 0; }
+slide()   { mine; sh_ input swipe "$1" "$2" "$3" "$4" "${5:-300}"; }
+pinput()  { since $(($1+1)) | grep -cE "test input: $2"; }                    # pinput <mark> <regex>
+isfilled() { [ "$(vf "$1" following)" = true ] && near "$(vf "$1" zoom)" "$(vf "$1" fill)" 0.02; }
+frames()  { sh_ dumpsys gfxinfo $PKG framestats 2>/dev/null | tr -d '\r' | grep -E '^(Total frames rendered|Janky frames:)' | head -2 | tr '\n' ' '; }
+
+upright_checks() {
+  local v w n z f m b i t prev lim rt top bot x0 x1 y esc it kt lc t0 t1 l
+  closecard; sleep 1
+  # U1: right after connecting upright the picture is everywhere.
+  shot upright-filled; n=$(spots9 upright-filled); v=$(view)
+  [ "$n" = 9 ]; check $? "U1 upright: the picture fills the screen" "$n of 9 spots" "$n of 9 spots show the picture"
+  isfilled "$v"; check $? "U1 upright: the view is filled and follows the pointer" "$v" "${v:-no view line}"
+  # U2: a finger anywhere moves the pointer and clicks.
+  for y in 20 85; do
+    m=$(mark); slide $((SW/2-100)) $((SH*y/100)) $((SW/2+100)) $((SH*y/100)); sleep 1
+    n=$(pinput "$m" 'Pointer(Move|To)'); [ "$n" -gt 0 ] && [ "$(pinput "$m" '(Text|Key|Button)')" = 0 ]
+    check $? "U2 upright: a slide at $y% height moves the pointer" "$n moves" "$n moves, $(pinput "$m" '(Text|Key|Button)') keys or clicks"
+  done
+  sleep 0.5; m=$(mark); mine; sh_ input tap $((SW*80/100)) $((SH*85/100)); sleep 1.2
+  t0=$(pinput "$m" 'Button \{ code: 272, pressed: true'); t1=$(pinput "$m" 'Button \{ code: 272, pressed: false')
+  [ "$t0" = 1 ] && [ "$t1" = 1 ] && [ "$(pinput "$m" '(Text|Key)')" = 0 ]
+  check $? "U2 upright: a tap low on the screen is one click" "" "$t0 presses, $t1 releases"
+  # U3: the view goes with the pointer, to both ends of the PC screen.
+  rt=$(awk "BEGIN { printf \"%.1f\", $SW - $SW*$SH/int($SW*9/16) }")
+  for lim in left right; do
+    prev=none
+    for i in $(seq 1 14); do
+      if [ $lim = left ]; then slide $((SW*80/100)) $((SH*30/100)) $((SW*15/100)) $((SH*30/100)); else slide $((SW*15/100)) $((SH*30/100)) $((SW*80/100)) $((SH*30/100)); fi
+      sleep 0.7; v=$(view); t=$(vf "$v" tx); [ "$t" = "$prev" ] && break; prev=$t
+    done
+    shot u3-$lim
+    if [ $lim = left ]; then near "$t" 0 2; check $? "U3 upright: the view follows to the left end" "tx $t" "tx ${t:-unknown}, expected 0"
+    else near "$t" "$rt" 2; check $? "U3 upright: the view follows to the right end" "tx $t, expected $rt" "tx ${t:-unknown}, expected $rt"; fi
+  done
+  # The middle of the screen shows the red bar at the left end of the test picture, the cyan one at the right end.
+  read -r _ x0 _ b <<<"$(patch u3-left $((SW/2)) $((SH*35/100)))"; read -r _ x1 _ n <<<"$(patch u3-right $((SW/2)) $((SH*35/100)))"
+  [ "$x0" -gt 180 ] && [ "$b" -lt 90 ] && [ "$x1" -lt 90 ] && [ "$n" -gt 180 ]
+  check $? "U3 upright: the two ends show different parts of the picture" "middle red/blue $x0/$b at the left, $x1/$n at the right" "middle red/blue $x0/$b at the left (needs red), $x1/$n at the right (needs cyan)"
+  # U4: pinched out, the whole PC screen is a band across the middle; Fit goes back.
+  closecard; l=$(logn)
+  sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 1
+  shot upright-whole
+  read -r top bot <<<"$(span upright-whole "1:$SH:300:0")"; read -r x0 x1 <<<"$(span upright-whole "$SW:1:0:$((SH/2-150))")"
+  near "$top" $(( (SH - SW*9/16) / 2 )) 3 && near $((bot - top + 1)) $((SW*9/16)) 3 && [ "$x0" -le 1 ] && [ "$x1" -ge $((SW-2)) ]
+  check $? "U4 upright: pinched out, the whole PC screen is a band in the middle" "rows $top to $bot, columns $x0 to $x1" "rows $top to $bot, columns $x0 to $x1"
+  applog | tail -n +$((l+1)) | grep -q 'upright view whole zoom='; check $? "U4 upright: the log says the view is whole"
+  panel_open; tapon "Fit"; sleep 0.8; closecard
+  shot u4-fit; n=$(spots9 u4-fit); v=$(view)
+  [ "$n" = 9 ] && isfilled "$v"; check $? "U4 upright: Fit brings back the filled view" "$n of 9 spots, $v" "$n of 9 spots, ${v:-no view line}"
+  # U5: the controls are behind the handle.
+  closecard; sleep 0.5
+  seen "Controls" && ! screen_xml | grep -oE '<node [^>]*>' | grep 'content-desc="Controls"' | grep -qE "bounds=\"\[0,[0-9]+\]\[$SW,"
+  check $? "U5 upright: a Controls handle, no bar across the screen"
+  tapon "Controls"; sleep 0.9; shot u5-card; w=""
+  for i in "End Session (hold)" "Automatic keyboard" Keyboard Copy Paste "Send File" Shortcuts Screen Fit Quality Help Close; do seen "$i" || w="$w $i,"; done
+  seen "Trackpad" || seen "Touch" || w="$w Trackpad,"
+  [ -z "$w" ]; check $? "U5 upright: the card shows End Session, every option and Close" "" "missing:$w"
+  tapon "Close"; gonein "End Session (hold)" 6; check $? "U5 upright: Close hides the controls"
+  # U6: typing upright.
+  card "Keyboard"; sleep 2; shot u6-keys
+  kt=$(keystop u6-keys); it=$(imetop); esc=$(pos "Esc")
+  [ -n "$kt" ] && [ -n "$it" ] && [ -n "$esc" ] && seen "Tab" && [ "${esc#* }" -lt "$it" ] && [ "$kt" -lt "$it" ]
+  check $? "U6 upright: the keys bar sits above the keyboard" "keys bar from $kt, keyboard from $it" "keys bar from ${kt:-?}, keyboard from ${it:-?}, Esc at ${esc:-nowhere}"
+  n=0; for i in 15 50 85; do inpicture u6-keys $((SW*i/100)) $((SH*15/100)) && n=$((n+1)); done
+  inpicture u6-keys $((SW/2)) $(( ${kt:-40} - 25 )) && n=$((n+1))
+  [ "$n" = 4 ]; check $? "U6 upright: the picture shows above the keys bar" "$n of 4 spots" "$n of 4 spots"
+  m=$(mark); slide $((SW/2-75)) $((SH*15/100)) $((SW/2+75)) $((SH*15/100)); sleep 1
+  [ "$(pinput "$m" 'Pointer(Move|To)')" -gt 0 ] && [ "$(pinput "$m" '(Text|Key)')" = 0 ] && seen "Typed: "
+  check $? "U6 upright: a slide above the keys moves the pointer and types nothing"
+  tapon "Hide"; sleep 1.5; v=$(view); isfilled "$v"; check $? "U6 upright: closing the keyboard brings back the filled view" "$v" "${v:-no view line}"
+  for i in 1 2 3 4 5; do slide $((SW/2)) $((SH*25/100)) $((SW/2)) $((SH*80/100)); done; sleep 0.5
+  card "Keyboard"; sleep 2; shot u6-low; kt=$(keystop u6-low); v=$(view)
+  t=$(vf "$v" area); t=${t#*x}; b=$(vf "$v" bottom)
+  near "$t" "$kt" 2 && near "$b" "$kt" 2 && inpicture u6-low $((SW/2)) $(( kt - 25 ))
+  check $? "U6 upright: pointer at the lower edge, the picture ends on the keys bar" "keys bar from $kt, $v" "keys bar from ${kt:-?}, ${v:-no view line}"
+  tapon "Hide"; sleep 1.5
+  # U7: rotation.
+  closecard; l=$(logn); m=$(mark)
+  rot0="$(sh_ settings get system accelerometer_rotation | tr -d '\r') $(sh_ settings get system user_rotation | tr -d '\r')"
+  turn; sleep 2.5; v=$(view); shot u7-sideways
+  [ "$(vf "$v" zoom)" = 1.00 ] && near "$(vf "$v" tx)" 0 1 && near "$(vf "$v" ty)" 0 1 && [ "$(vf "$v" following)" = false ]
+  check $? "U7 rotation: sideways shows the whole picture" "$v" "${v:-no view line}"
+  sh_ settings put system user_rotation 0; sleep 2.5; shot u7-upright; n=$(spots9 u7-upright); v=$(view)
+  [ "$n" = 9 ] && isfilled "$v"; check $? "U7 rotation: back upright it is filled" "$n of 9 spots, $v" "$n of 9 spots, ${v:-no view line}"
+  card "Keyboard"; sleep 1.5; turn; sleep 2.5; sh_ settings put system user_rotation 0; sleep 2.5
+  seen "Hide" && { tapon "Hide"; sleep 1.5; }
+  closecard; v=$(view); isfilled "$v"; check $? "U7 rotation with the keyboard open: after closing it the view is filled" "$v" "${v:-no view line}"
+  n=$(since $((m+1)) | grep -c ' connected\.'); w=$(crash)
+  [ "$n" = 0 ] && [ -z "$w" ]; check $? "U7 rotation: the session stays connected, no crash" "" "$n new connections ${w:-}"
+  # U8: switching modes keeps the view on the pointer.
+  panel_open; tapon "Trackpad"; sleep 0.5; tapon "Touch"; sleep 0.5; closecard
+  v=$(view); t0=$(vf "$v" tx); slide $((SW/2)) $((SH/2)) $((SW/2+400)) $((SH/2)) 600; sleep 1; v=$(view); t1=$(vf "$v" tx)
+  [ "$(vf "$v" following)" = true ] && awk -v a="$t0" -v b="$t1" 'BEGIN { exit !(a != "" && b != "" && a - b > 200) }'
+  check $? "U8 upright: after switching modes the view still follows the pointer" "tx $t0 to $t1" "tx ${t0:-?} to ${t1:-?}, ${v:-no view line}"
+  # Measured, not judged: what a 300 px slide moves at the filled zoom, and the frames of a slow slide and of Fit.
+  t0=$(vf "$(view)" tx); slide $((SW/2+150)) $((SH/2)) $((SW/2-150)) $((SH/2)) 600; sleep 1; v=$(view); t1=$(vf "$v" tx)
+  awk -v a="$t0" -v b="$t1" -v z="$(vf "$v" zoom)" -v w="$SW" 'BEGIN { if (a != "" && z > 0) printf "a 300 px slide at zoom %s moved the pointer %.0f PC pixels (of 1920)\n", z, (b - a) / (z * w) * 1920 }' | tee "$W/measure.txt"
+  sh_ dumpsys gfxinfo $PKG reset >/dev/null 2>&1; slide $((SW*75/100)) $((SH/2)) $((SW*25/100)) $((SH*40/100)) 2000; sleep 0.5
+  say "2 s slide, filled: $(frames)" | tee -a "$W/measure.txt"
+  panel_open; sh_ dumpsys gfxinfo $PKG reset >/dev/null 2>&1; tapon "Fit"; sleep 1; say "Fit slide: $(frames)" | tee -a "$W/measure.txt"
+  tapon "Fit"; sleep 0.8; closecard
+}
+
 # ------------------------------------------------------------ before touching the device --
 if [ -n "$TOOL" ]; then
   $TOOL who | grep -q '^free' || { echo "The $DEVNAME is in use by another session"; exit 3; }
@@ -593,7 +712,7 @@ if [ "${SIDEWAYS:-}" = 1 ] && [ "$TARGET" != s25 ]; then
   rot0="$(sh_ settings get system accelerometer_rotation | tr -d '\r') $(sh_ settings get system user_rotation | tr -d '\r')"
   [ "$TARGET" = emu ] || turn
 fi
-note "Break test 1 of 9: opening the test copy and pairing"
+note "Break test 1 of 10: opening the test copy and pairing"
 for try in 1 2 3; do
   sh_ am start -W -n $PKG/app.homeport.MainActivity >/dev/null 2>&1
   for _ in 1 2 3 4 5 6; do focus | grep -q "$PKG" && break 2; sleep 0.5; done
@@ -624,7 +743,7 @@ if [ "${ONLY:-}" = real ]; then
   finish "real-PC check done (not a full run)"
 fi
 
-note "Break test 2 of 9: the controls"
+note "Break test 2 of 10: the controls"
 if [ -n "$UP" ]; then
   # Upright: the card starts folded, folds 10 s after the last touch on it, and the lock keeps it open.
   # Times come from the app's own log, so a slow look at the screen can't blur them.
@@ -652,14 +771,14 @@ else
 fi
 shot session
 
-note "Break test 3 of 9: taps"
+note "Break test 3 of 10: taps"
 clicks $px $py 20; [ "$N" -ge 20 ]; check $? "20 fast taps on the picture" "$N clicks" "only $N clicks"
 if [ -n "$UP" ]; then clicks $px $((SH*85/100)) 3; [ "$N" -ge 3 ]; check $? "Upright touchpad taps" "$N" "$N of 3"; fi
 panel_open; for _ in 1 2 3 4 5 6; do tapon "Trackpad" || tapon "Touch" || { panel_open; tapon "Trackpad" || tapon "Touch"; }; sleep 0.3; done
 [ -n "$UP" ] || { tapon "Close"; sleep 0.6; }
 clicks $px $py 2; [ "$N" -ge 2 ]; check $? "Taps after switching modes 6 times" "" "$N of 2"
 
-note "Break test 4 of 9: typing"
+note "Break test 4 of 10: typing"
 card "Keyboard"; sleep 1
 m=$(mark); mine; sh_ input text "break%stest"; sleep 1.5
 seen "Typed: break test"; check $? "Typed strip shows the text"
@@ -667,7 +786,7 @@ k=$(since "$m" | grep -cE 'test input: (Text|Key)'); [ "$k" -gt 0 ]; check $? "T
 shot typing
 tapon "Hide"; sleep 1
 
-note "Break test 5 of 9: the keyboard opens by itself"
+note "Break test 5 of 10: the keyboard opens by itself"
 panel_open; seen "Automatic keyboard" || { panel_open; seen "Automatic keyboard"; }; check $? "Automatic keyboard button is in the controls"
 tf true;  waitfor "Hide" 4; check $? "A text box getting focus opens the keyboard"
 tf false; gonein "Hide" 8; check $? "Losing focus closes a keyboard that opened by itself"
@@ -679,7 +798,7 @@ seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "With the button off nothing opens"
 tf false; sleep 0.5; tapon "Hide"; sleep 0.5
 card "Automatic keyboard"; sleep 0.5
 
-note "Break test 6 of 9: the PC disappears and comes back"
+note "Break test 6 of 10: the PC disappears and comes back"
 stop_host
 r=1; for i in $(seq 1 40); do seen "Try again" && { r=0; break; }; mine; sleep 1; done
 shot disconnected; check $r "PC gone: the app says so" "within $i s" "no Try again after 40 s"
@@ -687,7 +806,12 @@ start_host; m=$(mark); tapon "Try again"
 connected_since "$m" 25; check $? "Try again reconnects" "${SECS:-?} s"
 sleep 2; clicks $px $py 2; [ "$N" -ge 2 ]; check $? "Taps after reconnecting" "" "$N of 2"
 
-note "Break test 7 of 9: End Session, and a text box that already had focus"
+if [ -n "$UP" ]; then
+  note "Break test 7 of 10: upright, the picture fills the screen"
+  upright_checks
+fi
+
+note "Break test 8 of 10: End Session, and a text box that already had focus"
 card "End Session (hold)" -h; sleep 1.5
 tf true; sleep 0.5
 m=$(mark); need "Break Test PC"
@@ -697,7 +821,7 @@ mine; sh_ input tap $px $py; waitfor "Hide" 4; check $? "The first tap then open
 tf false; gonein "Hide" 8; check $? "and it closes when the box loses focus"
 card "End Session (hold)" -h; sleep 1.5
 
-note "Break test 8 of 9: hold the icon to wake (test PC switched off)"
+note "Break test 9 of 10: hold the icon to wake (test PC switched off)"
 stop_host
 waitfor "Asleep or off" 30; check $? "Card shows the PC as asleep"
 shot card-asleep
@@ -728,5 +852,5 @@ else bad "Hold to wake" "no wake icon on the card"; fi
 if [ "${REAL_PC:-}" = 1 ]; then
   case "$TARGET" in s8|emu) real_pc ;; *) bad "Real PC check" "only with TARGET=s8 or TARGET=emu" ;; esac
 fi
-note "Break test 9 of 9: finishing"
+note "Break test 10 of 10: finishing"
 finish "break test done"
