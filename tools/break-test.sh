@@ -286,13 +286,13 @@ real_pc() {
     px1=$((SW*25/100)); px2=$((SW*75/100)); py1=$((SH*50/100)); py2=$((SH*75/100))
     whole; mine; sh_ input tap $((SW/2)) $((SH/2)); sleep 1; seen "Hide" && { tapon "Hide"; sleep 1; }
     panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
-    gonein "End Session (hold)" 30 || bad "Real PC, zoomed in" "the controls stayed open over the picture"
+    closecard; gonein "End Session (hold)" 5 || bad "Real PC, zoomed in" "the controls stayed open over the picture"
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 3 >/dev/null 2>&1; sleep 1
     # Takes a picture of the phone during "$2..." (a slow slide, or any command) and prints how big the
     # pointer looks in it: "size dots".
     look() {
-      local name=$1 job; shift; mine; "$@" & job=$!; sleep "${LOOK_AFTER:-1.2}"; shot "zoom-$name"; wait $job
-      local v ty b top bot; v=$(view); ty=$(vf "$v" ty); b=$(vf "$v" bottom)
+      local name=$1 job v ty b top bot; shift; mine; "$@" & job=$!; sleep "${LOOK_AFTER:-1.2}"; v=$(view); shot "zoom-$name"; wait $job
+      ty=$(vf "$v" ty); b=$(vf "$v" bottom)
       top=$(( bt + ${ty:-0} )); [ "$top" -lt 0 ] && top=0; bot=${b:-$SH}; [ "$bot" -gt "$SH" ] && bot=$SH
       ffmpeg -v error -i "$W/zoom-$name.png" -vf "crop=$SW:$((bot-top)):0:$top" -f rawvideo -pix_fmt gray - 2>/dev/null | python3 tools/pointer-look.py "$SW" 120
     }
@@ -329,7 +329,7 @@ real_pc() {
   if [ -n "$UP" ] && front_is_terminal; then
     local gx=$((SW/2)) gy=$((SH*76/100)) pc0 pc1 nl0 nl1 lg0 g
     mine; panel_open; seen "Touch" && { tapon "Touch"; sleep 0.4; }
-    gonein "End Session (hold)" 30 || bad "Real PC, touchpad" "the controls stayed open over the picture"
+    closecard; gonein "End Session (hold)" 5 || bad "Real PC, touchpad" "the controls stayed open over the picture"
     seen "Hide" && { tapon "Hide"; sleep 1; }
     # The filled view: from the whole picture (the zoom checks above end there), "Fit" fills it.
     whole; panel_open; tapon "Fit"; sleep 0.8; tapon "Close"; sleep 0.8
@@ -607,6 +607,10 @@ upright_checks() {
   t=$(vf "$v" area); t=${t#*x}; b=$(vf "$v" bottom)
   near "$t" "$kt" 2 && near "$b" "$kt" 2 && inpicture u6-low $((SW/2)) $(( kt - 25 ))
   check $? "U6 upright: pointer at the lower edge, the picture ends on the keys bar" "keys bar from $kt, $v" "keys bar from ${kt:-?}, ${v:-no view line}"
+  sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 1
+  v=$(view); b=$(vf "$v" bottom)
+  [ "$(vf "$v" zoom)" = 1.00 ] && [ -n "$kt" ] && [ -n "$b" ] && [ "$b" -le $((kt + 2)) ]
+  check $? "U6 upright: pinched out while typing, the whole picture stays above the keys bar" "keys bar from $kt, $v" "keys bar from ${kt:-?}, ${v:-no view line}"
   tapon "Hide"; sleep 1.5
   # U7: rotation.
   closecard; l=$(logn); m=$(mark)
