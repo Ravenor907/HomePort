@@ -6,6 +6,7 @@
 //!   view pair-helper <id> <code>    pair with a wake helper
 //!   view wake <pc-id>               wake a paired PC (this network and wake helpers)
 //! VIEWER_DIR sets where the viewer keeps its key (default ./viewer-data).
+//! VIEWER_NAME sets the name the other side lists this viewer under (default "Test viewer").
 //! With watch: SHORTCUT=<number> presses that shortcut after 2 s, SCREEN=<n>
 //! shows screen n; this device's controllers go to the PC (NO_PADS=1: not).
 use homeport_viewer::{Remote, Status};
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = std::env::var("VIEWER_DIR").unwrap_or_else(|_| "viewer-data".into());
+    let me = std::env::var("VIEWER_NAME").unwrap_or_else(|_| "Test viewer".into());
     match args.first().map(String::as_str) {
         Some("find") => {
             for (id, name) in Remote::discover() {
@@ -24,7 +26,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some("pair") => {
             let r = Remote::open(dir.as_ref())?;
-            println!("paired with {}", r.pair(&args[1], &args[2], "Test viewer")?);
+            println!("paired with {}", r.pair(&args[1], &args[2], &me)?);
         }
         Some("watch") => {
             let r = Remote::open(dir.as_ref())?;
@@ -32,7 +34,7 @@ fn main() -> anyhow::Result<()> {
             let wakes = Arc::new(AtomicU32::new(0));
             let w = wakes.clone();
             let t = Instant::now();
-            let v = r.connect(&args[1], "Test viewer", (1280, 720), Arc::new(move || {
+            let v = r.connect(&args[1], &me, (1280, 720), Arc::new(move || {
                 w.fetch_add(1, Ordering::Relaxed);
             }))?;
             println!("connected after {} ms", t.elapsed().as_millis());
@@ -103,7 +105,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some("pair-helper") => {
             let r = Remote::open(dir.as_ref())?;
-            println!("paired with {}", r.pair_helper(&args[1], &args[2], "Test viewer")?);
+            println!("paired with {}", r.pair_helper(&args[1], &args[2], &me)?);
         }
         Some("wake") => {
             let r = Remote::open(dir.as_ref())?;
