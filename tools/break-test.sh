@@ -289,37 +289,67 @@ real_pc() {
     closecard; gonein "End Session (hold)" 5 || bad "Real PC, zoomed in" "the controls stayed open over the picture"
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 3 >/dev/null 2>&1; sleep 1
     # Takes a picture of the phone during "$2..." (a slow slide, or any command) and prints how big the
-    # pointer looks in it: "size dots".
+    # pointer looks in it: "size dots". Only the spot where the PC's pointer is gets measured (desktop items
+    # and KDE notices show through the test terminal). The view and the pointer are read right before and
+    # right after the picture, because the slide goes on meanwhile. When the spot can't be worked out it
+    # prints "0 0" and says why in look-why.txt, so the check fails.
+    pc_pointer() { kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);'; }
     look() {
-      local name=$1 job v ty b top bot; shift; mine; "$@" & job=$!; sleep "${LOOK_AFTER:-1.2}"; v=$(view); shot "zoom-$name"; wait $job
-      ty=$(vf "$v" ty); b=$(vf "$v" bottom)
-      top=$(( bt + ${ty:-0} )); [ "$top" -lt 0 ] && top=0; bot=${b:-$SH}; [ "$bot" -gt "$SH" ] && bot=$SH
-      ffmpeg -v error -i "$W/zoom-$name.png" -vf "crop=$SW:$((bot-top)):0:$top" -f rawvideo -pix_fmt gray - 2>/dev/null | python3 tools/pointer-look.py "$SW" 120
+      local name=$1 job v1 v2 c1 c2 j1 j2 known=${MIDDLE:-0}; shift
+      rm -f "$W/look-why.txt" "$W/zoom-$name.png"; mine; "$@" & job=$!; sleep "${LOOK_AFTER:-1.2}"
+      view > "$W/v1" & j1=$!; pc_pointer > "$W/c1" & j2=$!; sleep 0.3
+      sh_ screencap -p /sdcard/hp.png >/dev/null 2>&1; wait $j1 $j2
+      view > "$W/v2" & j1=$!; pc_pointer > "$W/c2" & j2=$!; wait $j1 $j2
+      $A -s "$S" pull /sdcard/hp.png "$W/zoom-$name.png" >/dev/null 2>&1; sh_ rm -f /sdcard/hp.png; wait $job
+      v1=$(cat "$W/v1"); v2=$(cat "$W/v2"); c1=$(cat "$W/c1"); c2=$(cat "$W/c2"); rm -f "$W"/v[12] "$W"/c[12]
+      # The crop is the picture's part of the screen; the spots are given from its top left corner. Without a
+      # middle size yet, the pointer is taken to be 8 px per step of zoom (25 px measured at 3x).
+      local top bot x1 y1 x2 y2 mid why
+      read -r top bot x1 y1 x2 y2 mid why <<<"$(awk -v v1="$v1" -v v2="$v2" -v c1="$c1" -v c2="$c2" -v sw="$SW" -v sh="$SH" -v bt="$bt" -v mid="$known" '
+        function val(v, k,  n, i, p) { n = split(v, p, " "); for (i = 1; i <= n; i++) if (index(p[i], k "=") == 1) return substr(p[i], length(k) + 2); return "" }
+        function spot(v, c,  p, z, tx, ty) { z = val(v, "zoom"); tx = val(v, "tx"); ty = val(v, "ty")
+          if (split(c, p, " ") != 4 || z + 0 <= 0 || tx == "" || ty == "" || p[3] + 0 <= 0 || p[4] + 0 <= 0) return 0
+          X = tx + z * sw * p[1] / p[3]; Y = bt + ty + z * (sw * 9 / 16) * p[2] / p[4]; return 1 }
+        BEGIN {
+          if (!spot(v1, c1)) { print "0 0 0 0 0 0 0 no view line or pointer position before the picture"; exit }
+          ax = X; ay = Y
+          if (!spot(v2, c2)) { print "0 0 0 0 0 0 0 no view line or pointer position after the picture"; exit }
+          if (mid + 0 < 6) mid = int(8 * val(v1, "zoom") + 0.5)
+          top = bt + val(v1, "ty"); if (top < 0) top = 0; bot = val(v1, "bottom") + 0; if (bot <= 0 || bot > sh) bot = sh
+          dx = X - ax; if (dx < 0) dx = -dx; dy = Y - ay; if (dy < 0) dy = -dy
+          if (dx > 8 * mid || dy > 8 * mid) { printf "0 0 0 0 0 0 0 the pointer moved too far while the picture was taken (%d,%d to %d,%d)\n", ax, ay, X, Y; exit }
+          if (ax < 0 || ax >= sw || ay < top || ay >= bot) { printf "0 0 0 0 0 0 0 the pointer spot %d,%d is off the picture\n", ax, ay; exit }
+          printf "%d %d %d %d %d %d %d\n", top, bot, ax, ay - top, X, Y - top, mid }')"
+      if [ -n "$why" ] || [ -z "$mid" ]; then echo "${why:-the spot could not be worked out}" > "$W/look-why.txt"; echo "0 0"; return; fi
+      say "look $name: pointer expected at $x1,$((y1+top)) then $x2,$((y2+top)), size box for $mid px" >&2
+      ffmpeg -v error -i "$W/zoom-$name.png" -vf "crop=$SW:$((bot-top)):0:$top" -f rawvideo -pix_fmt gray - 2>/dev/null |
+        python3 tools/pointer-look.py "$SW" 120 "$x1" "$y1" "$x2" "$y2" "$mid"
     }
+    lookwhy() { [ -f "$W/look-why.txt" ] && echo " ($(cat "$W/look-why.txt"))"; }
     base=$(look middle sh_ input swipe $px1 $py1 $((px1+60)) $((py1+60)) 3000); base=${base%% *}
-    [ "${base:-0}" -ge 6 ]; check $? "Real PC, zoomed in: the pointer shows in the picture" "$base px tall" "nothing pointer-like in the picture (${base:-0} px); see zoom-middle.png"
+    [ "${base:-0}" -ge 6 ]; check $? "Real PC, zoomed in: the pointer shows in the picture" "$base px tall" "nothing pointer-like in the picture (${base:-0} px)$(lookwhy); see zoom-middle.png"
     # The check must be able to tell a bigger pointer from a normal one: zoomed in further (5x instead of
     # 3x) the phone draws it 5/3 as big, and the picture has to show that.
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 1.667 >/dev/null 2>&1; sleep 1
-    n=$(look bigger sh_ input swipe $px1 $py1 $((px1+60)) $((py1+60)) 3000); n=${n%% *}
-    [ "${n:-0}" -ge $((base*14/10)) ]
-    check $? "Real PC, zoomed in: this check can tell a bigger pointer from a normal one" "$n px tall at 5x, $base at 3x" "at 5x the pointer measured ${n:-0} px, $base at 3x: the check cannot see size; see zoom-bigger.png"
+    n=$(MIDDLE=$base look bigger sh_ input swipe $px1 $py1 $((px1+60)) $((py1+60)) 3000); n=${n%% *}
+    [ "${base:-0}" -ge 6 ] && [ "${n:-0}" -ge $((base*14/10)) ]
+    check $? "Real PC, zoomed in: this check can tell a bigger pointer from a normal one" "$n px tall at 5x, $base at 3x" "at 5x the pointer measured ${n:-0} px, $base at 3x: the check cannot see size$(lookwhy); see zoom-bigger.png"
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.6 >/dev/null 2>&1; sleep 1
     #          name         slides to get there: how many, from, to      then slowly, while looking    where the PC's pointer must be (x from-to, y from-to, in %)
     # (Into the corner, a little way back out so the whole pointer is in the picture, then slowly along the edge.)
     for edge in "lower-left   7 $px2 $py1 $px1 $py2   $px1 $py2 $((px1+200)) $py2   0 30 80 100" \
                 "lower-right  7 $px1 $py1 $px2 $py2   $px2 $py2 $((px2-200)) $py2   70 100 80 100" \
-                "right        1 $px2 $py2 $px2 $py1   $px1 $py2 $px1 $((py2-100))   85 100 10 75"; do
+                "right        1 $px2 $py2 $px2 $((py2-320))   $px1 $py2 $px1 $((py2-100))   85 100 10 75"; do
       set -- $edge
       for i in $(seq 1 $2); do mine; sh_ input swipe $3 $4 $5 $6 250; done
       case $1 in lower-left) mine; sh_ input swipe $px1 $py2 $((px1+90)) $((py2-90)) 250 ;; lower-right) mine; sh_ input swipe $px2 $py2 $((px2-90)) $((py2-90)) 250 ;; right) mine; sh_ input swipe $px2 $py2 $((px2-45)) $((py2-45)) 250 ;; esac
       sleep 0.5
-      n=$(look "$1" sh_ input swipe $7 $8 $9 ${10} 3000); n=${n%% *}
+      n=$(MIDDLE=$base look "$1" sh_ input swipe $7 $8 $9 ${10} 3000); n=${n%% *}
       c=$(kwin_js 'print("hpcheck:" + workspace.cursorPos.x + " " + workspace.cursorPos.y + " " + workspace.virtualScreenSize.width + " " + workspace.virtualScreenSize.height);')
       echo "$c" | awk -v a=${11} -v b=${12} -v e=${13} -v f=${14} '{ x=$1*100/$3; y=$2*100/$4; exit !(NF==4 && x>=a && x<=b && y>=e && y<=f) }'
       check $? "Real PC, zoomed in: the touchpad takes the pointer to the $1 edge" "pointer x y, screen w h: $c" "pointer x y, screen w h: ${c:-unknown}"
       [ -n "$n" ] && [ "$n" -ge $((base/2)) ] && [ "$n" -lt $((base*2)) ]
-      check $? "Real PC, zoomed in: the pointer shows at its usual size at the $1 edge" "$n px tall, $base in the middle" "${n:-?} px tall there, $base in the middle; see zoom-$1.png"
+      check $? "Real PC, zoomed in: the pointer shows at its usual size at the $1 edge" "$n px tall, $base in the middle" "${n:-?} px tall there, $base in the middle$(lookwhy); see zoom-$1.png"
     done
     sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 2
   elif [ -n "$UP" ]; then bad "Real PC, zoomed in" "the test terminal lost focus to: $(front_now); nothing was looked at"
@@ -450,13 +480,15 @@ mine() {
 # The screen's layout as XML. It is searched on this PC: the grep on older phones (Android 9) silently
 # drops the last elements of the one long line, which made buttons "disappear" at random.
 screen_xml() { $A -s "$S" exec-out "rm -f /sdcard/hp.xml; uiautomator dump /sdcard/hp.xml >/dev/null 2>&1; cat /sdcard/hp.xml 2>/dev/null"; }
-# Centre "x y" of the first element whose text or description is exactly $1 (or whose class is $1 with -c).
-pos() {
+# Corners "left top right bottom" of the first element whose text or description is exactly $1 (or whose class is $1 with -c).
+bounds() {
   local t attr; t=$(printf '%s' "$1" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
   attr='(text|content-desc)="'"$t"'"'; [ "${2:-}" = -c ] && attr='class="'"$t"'"'
   screen_xml | grep -oE '<node [^>]*>' | grep -E "$attr" | head -1 |
-    grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' ' | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'
+    grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | grep -oE '[0-9]+' | tr '\n' ' '
 }
+# Centre "x y" of the same element.
+pos()     { bounds "$@" | awk '{if (NF==4) print int(($1+$3)/2), int(($2+$4)/2)}'; }
 seen()    { [ -n "$(pos "$@")" ]; }
 tapon()   { local p; mine; p=$(pos "$@"); [ -n "$p" ] || return 1; sh_ input tap $p; }
 # Taps $1, scrolling down once if it isn't on the screen (short sideways screens).
@@ -637,6 +669,35 @@ upright_checks() {
   say "2 s slide, filled: $(frames)" | tee -a "$W/measure.txt"
   panel_open; sh_ dumpsys gfxinfo $PKG reset >/dev/null 2>&1; tapon "Fit"; sleep 1; say "Fit slide: $(frames)" | tee -a "$W/measure.txt"
   tapon "Fit"; sleep 0.8; closecard
+  handle_checks
+}
+# U9: only the handle's own box opens the controls; a tap right beside it goes to the PC (Touch mode, whole picture).
+handle_checks() {
+  local hl ht hr hb d x y m n l t1
+  panel_open; tapon "Trackpad"; sleep 0.5; closecard
+  sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 1
+  read -r hl ht hr hb <<<"$(bounds Controls)"
+  d=$(sh_ wm density | tr -d '\r' | awk 'END {print $NF}')
+  if [ -z "${hb:-}" ] || [ -z "$d" ]; then bad "U9 upright: beside the handle" "no Controls handle or screen density found"
+  else
+    x=$(( hl - (2*d + 80) / 160 )); y=$(( (ht + hb) / 2 ))                    # 2 dp left of the handle's box
+    m=$(mark); mine; sh_ input tap $x $y; sleep 1.5
+    n=$(pinput "$m" 'Button \{ code: 272, pressed: true')
+    ! seen "End Session (hold)" && [ "$n" -ge 1 ]
+    check $? "U9 upright: a tap 2 dp left of the handle goes to the PC" "tap at $x $y, handle $hl $ht $hr $hb, $n clicks" "tap at $x $y, handle $hl $ht $hr $hb: $n clicks, controls $(seen "End Session (hold)" && echo opened || echo closed)"
+    closecard
+    mine; sh_ input tap $(( (hl + hr) / 2 )) $y; waitfor "End Session (hold)" 4
+    check $? "U9 upright: a tap on the handle opens the controls"
+    closecard
+    # Dragging the handle still moves it, and does not open the controls.
+    l=$(logn); mine; sh_ input swipe $(( hr - 10 )) $y $(( hr - 10 )) $(( y + 300 )) 600; sleep 1
+    read -r _ t1 _ _ <<<"$(bounds Controls)"
+    [ -n "$t1" ] && [ $(( t1 - ht )) -ge 200 ] && ! seen "End Session (hold)" && applog | tail -n +$((l+1)) | grep -q 'handle drag end'
+    check $? "U9 upright: dragging the handle moves it" "top $ht to $t1" "top $ht to ${t1:-gone}"
+    closecard; mine; sh_ input swipe $(( hr - 10 )) $(( y + 300 )) $(( hr - 10 )) $y 600; sleep 1
+  fi
+  # Back to Trackpad and the filled view for what follows.
+  panel_open; tapon "Touch"; sleep 0.5; tapon "Fit"; sleep 0.8; closecard
 }
 
 # ------------------------------------------------------------ before touching the device --

@@ -81,6 +81,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration as ComposeViewConfiguration
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -1156,52 +1159,62 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 )
             }
             if (!panelOpen && containerHeightPx > 0f) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset { IntOffset(0, handleYPx.roundToInt()) }
-                        .width(36.dp).height(44.dp)
-                        .semantics { contentDescription = "Controls"; role = Role.Button }
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                var dragging = false
-                                var totalDy = 0f
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
-                                    if (!change.pressed) {
-                                        if (!dragging) panelOpen = true
-                                        else {
-                                            val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(1f)
-                                            handleYFraction = (handleYPx / maxY).coerceIn(0f, 1f)
-                                            store.handleYFraction = handleYFraction
-                                            DevLog.i("panel", "handle drag end y=${"%.2f".format(handleYFraction)}")
+                // Compose widens a touch area under 48 dp on every side. The handle takes only its own box,
+                // so a tap on the picture beside it goes to the PC.
+                val usual = LocalViewConfiguration.current
+                val ownBoxOnly = remember(usual) {
+                    object : ComposeViewConfiguration by usual {
+                        override val minimumTouchTargetSize: DpSize get() = DpSize.Zero
+                    }
+                }
+                CompositionLocalProvider(LocalViewConfiguration provides ownBoxOnly) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset { IntOffset(0, handleYPx.roundToInt()) }
+                            .width(36.dp).height(44.dp)
+                            .semantics { contentDescription = "Controls"; role = Role.Button }
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    down.consume()
+                                    var dragging = false
+                                    var totalDy = 0f
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull() ?: break
+                                        if (!change.pressed) {
+                                            if (!dragging) panelOpen = true
+                                            else {
+                                                val maxY = (containerHeightPx - handleHeightPx).coerceAtLeast(1f)
+                                                handleYFraction = (handleYPx / maxY).coerceIn(0f, 1f)
+                                                store.handleYFraction = handleYFraction
+                                                DevLog.i("panel", "handle drag end y=${"%.2f".format(handleYFraction)}")
+                                            }
+                                            break
                                         }
-                                        break
-                                    }
-                                    val dy = change.position.y - change.previousPosition.y
-                                    totalDy += dy
-                                    if (!dragging && abs(totalDy) > viewConfiguration.touchSlop) dragging = true
-                                    if (dragging) {
-                                        change.consume()
-                                        if (containerHeightPx > handleHeightPx)
-                                            handleYPx = (handleYPx + dy).coerceIn(0f, containerHeightPx - handleHeightPx)
+                                        val dy = change.position.y - change.previousPosition.y
+                                        totalDy += dy
+                                        if (!dragging && abs(totalDy) > viewConfiguration.touchSlop) dragging = true
+                                        if (dragging) {
+                                            change.consume()
+                                            if (containerHeightPx > handleHeightPx)
+                                                handleYPx = (handleYPx + dy).coerceIn(0f, containerHeightPx - handleHeightPx)
+                                        }
                                     }
                                 }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Box(
-                        Modifier.width(10.dp).fillMaxHeight()
-                            .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                            .background(Color(0x38FFFFFF)),
-                        contentAlignment = Alignment.Center,
+                            },
+                        contentAlignment = Alignment.CenterEnd,
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                        Box(
+                            Modifier.width(10.dp).fillMaxHeight()
+                                .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                                .background(Color(0x38FFFFFF)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                repeat(3) { Box(Modifier.size(width = 2.dp, height = 7.dp).background(Color(0x99FFFFFF), RoundedCornerShape(1.dp))) }
+                            }
                         }
                     }
                 }
