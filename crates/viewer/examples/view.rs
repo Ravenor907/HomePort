@@ -8,7 +8,8 @@
 //! VIEWER_DIR sets where the viewer keeps its key (default ./viewer-data).
 //! VIEWER_NAME sets the name the other side lists this viewer under (default "Test viewer").
 //! With watch: SHORTCUT=<number> presses that shortcut after 2 s, SCREEN=<n>
-//! shows screen n; this device's controllers go to the PC (NO_PADS=1: not).
+//! shows screen n; POINTER="x,y;x,y" puts the pointer at each place (0 to 1), POINTER_MS apart;
+//! this device's controllers go to the PC (NO_PADS=1: not).
 use homeport_viewer::{Remote, Status};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -75,6 +76,19 @@ fn main() -> anyhow::Result<()> {
                     if let Some(n) = std::env::var("SCREEN").ok().and_then(|n| n.parse().ok()) {
                         println!("showing screen {n}");
                         v.choose_screen(n);
+                    }
+                    // POINTER="0.25,0.5;0.9,0.9": puts the PC's pointer at each place (0 to 1 across and down),
+                    // POINTER_MS apart (default 1500), so a check can read where it really went.
+                    if let Ok(list) = std::env::var("POINTER") {
+                        let gap = std::env::var("POINTER_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(1500);
+                        for spot in list.split(';') {
+                            let mut xy = spot.split(',').filter_map(|n| n.trim().parse::<f32>().ok());
+                            if let (Some(x), Some(y)) = (xy.next(), xy.next()) {
+                                v.input(homeport_proto::InputEvent::PointerTo { x, y });
+                                println!("pointer to {x} {y} after {} ms", t.elapsed().as_millis());
+                                std::thread::sleep(Duration::from_millis(gap));
+                            }
+                        }
                     }
                 }
                 if let Some(f) = v.take_frame() {
