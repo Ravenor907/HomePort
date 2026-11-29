@@ -156,11 +156,6 @@ class Store(context: Context) {
         set(v) = prefs.edit().putBoolean("showLatency", v).apply()
 
     /** Vertical position of the edge handle as a fraction of screen height (0 = top, 1 = bottom). */
-    /** The lock on the upright controls card: keep it open instead of hiding after 10 s. */
-    var keepControlsOpen: Boolean
-        get() = prefs.getBoolean("keepControlsOpen", false)
-        set(v) = prefs.edit().putBoolean("keepControlsOpen", v).apply()
-
     /** Open the phone keyboard by itself when a text box on the PC has focus. */
     var autoKeyboard: Boolean
         get() = prefs.getBoolean("autoKeyboard", true)
