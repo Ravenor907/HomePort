@@ -390,6 +390,8 @@ finish() {
   trap - TERM INT HUP
   local c code=0
   case "$1" in FAIL*) bad "Run" "${1#FAIL: }" ;; esac
+  # Whatever the run was doing, losing the emulator it started is a failure, not just a stop.
+  [ -n "$emu_pid" ] && ! kill -0 "$emu_pid" 2>/dev/null && bad "Run" "the emulator this run started ended during it"
   if [ -n "$on_device" ]; then
     c=$(crash) && bad "The app crashed during the run" "$(echo "$c" | cut -c1-200)"
     grep -q FAIL "$OUT" && focus | grep -q "$PKG" && { shot failure; $A -s "$S" pull /sdcard/hp.xml "$W/failure-screen.xml" >/dev/null 2>&1; sh_ cat /sdcard/Android/data/$PKG/files/devlog/app.log > "$W/app-devlog.txt" 2>/dev/null; }
