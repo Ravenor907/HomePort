@@ -94,6 +94,21 @@ unsafe extern "C" {
     fn hp_close(ctx: *mut HpCtx);
 }
 
+/// `hp_decode`'s answer when the graphics card did not take the stream.
+const NOT_ON_CARD: c_int = 2;
+
+/// The largest picture taken: no side longer than this, and no more pixels than
+/// 8192 x 4320 (the PC side names the size, and each picture is reserved whole).
+const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 8192 * 4320;
+
+/// What the C decoder made of one compressed picture.
+enum Decoded {
+    Picture(Vec<u32>),
+    NoneYet,
+    NotOnCard,
+}
+
 /// The C decoder.
 struct Context {
     ptr: NonNull<HpCtx>,
@@ -109,7 +124,11 @@ unsafe impl Send for Context {}
 
 impl Context {
     fn open(codec: Codec, card: Option<&str>, width: u32, height: u32) -> Result<Self> {
-        anyhow::ensure!((1..=16384).contains(&width) && (1..=16384).contains(&height), "an impossible picture size");
+        let sides = 1..=MAX_SIDE;
+        anyhow::ensure!(
+            sides.contains(&width) && sides.contains(&height) && u64::from(width) * u64::from(height) <= MAX_PIXELS,
+            "an impossible picture size"
+        );
         let card = card.map(CString::new).transpose()?;
         let node: Option<&CStr> = card.as_deref();
         // SAFETY: the name is NUL-terminated and lives through the call.
@@ -127,7 +146,7 @@ impl Context {
     }
 
     /// One compressed picture in; the decoded one, if there is one.
-    fn decode(&mut self, data: &[u8]) -> Result<Option<Vec<u32>>> {
+    fn decode(&mut self, data: &[u8]) -> Result<Decoded> {
         let size = self.width as usize * self.height as usize;
         // (A little more than needed: the converter may write a few bytes past
         // the last line.)
@@ -139,7 +158,11 @@ impl Context {
         };
         anyhow::ensure!(got >= 0, "the video decoder failed ({got})");
         pixels.truncate(size);
-        Ok((got > 0).then_some(pixels))
+        Ok(match got {
+            0 => Decoded::NoneYet,
+            NOT_ON_CARD => Decoded::NotOnCard,
+            _ => Decoded::Picture(pixels),
+        })
     }
 }
 
@@ -188,16 +211,17 @@ impl Decoder {
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
         let arrived = Instant::now();
         let (width, height) = (self.context.width, self.context.height);
-        let mut got = self.context.decode(data);
-        if self.untried_card
-            && let Err(e) = &got
-        {
-            tracing::warn!("{e:#} on the graphics card; decoding on the processor");
+        let mut got = self.context.decode(data)?;
+        // Only a card that does not take the stream is given up; a picture that
+        // cannot be decoded is the caller's error and no more.
+        if self.untried_card && matches!(got, Decoded::NotOnCard) {
+            tracing::warn!("the graphics card did not take the video; decoding on the processor");
             self.untried_card = false;
             self.context = Context::open(self.codec, None, width, height)?;
-            got = self.context.decode(data);
+            got = self.context.decode(data)?;
         }
-        if let Some(pixels) = got? {
+        anyhow::ensure!(!matches!(got, Decoded::NotOnCard), "the graphics card stopped taking the video");
+        if let Decoded::Picture(pixels) = got {
             self.untried_card = false;
             self.out.put(Frame { width, height, pixels, arrived, decoded: Instant::now() });
             (self.woke)();
@@ -449,7 +473,7 @@ mod picture_tests {
         // (Asked of the card itself: no silent step down to the processor.)
         for (codec, data) in [(Codec::H264, STEPS_H264), (Codec::Hevc, STEPS_HEVC)] {
             let mut c = Context::open(codec, Some(card), W, H).unwrap();
-            assert!(c.decode(pictures(codec, data)[0]).unwrap().is_some(), "{codec:?}: no picture from the card");
+            assert!(matches!(c.decode(pictures(codec, data)[0]).unwrap(), Decoded::Picture(_)), "{codec:?}: no picture from the card");
             each_comes_out_at_once(Some(card), codec, data);
         }
         blue_stays(Some(card));
@@ -471,6 +495,14 @@ mod picture_tests {
                 each_comes_out_at_once(Some(card), codec, data);
             }
         }
+    }
+
+    #[test]
+    fn a_picture_too_large_is_refused() {
+        for (w, h) in [(0, 1080), (8193, 16), (16, 8193), (8192, 8192), (16384, 16384)] {
+            assert!(Context::open(Codec::H264, None, w, h).is_err(), "{w}x{h} taken");
+        }
+        assert!(Context::open(Codec::H264, None, 7680, 4320).is_ok());
     }
 
     #[test]
