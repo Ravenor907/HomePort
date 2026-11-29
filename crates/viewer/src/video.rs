@@ -245,3 +245,99 @@ mod tests {
         assert!(strip_leading_delimiter(Codec::H264, &[0, 0, 0, 1, 0x09, 0xf0]).is_empty());
     }
 }
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const W: u32 = 640;
+    const H: u32 = 384;
+    const STEPS_H264: &[u8] = include_bytes!("../tests/data/steps.h264");
+    const STEPS_HEVC: &[u8] = include_bytes!("../tests/data/steps.hevc");
+
+    /// A test stream cut into its pictures (each begins with its delimiter).
+    fn pictures(codec: Codec, data: &[u8]) -> Vec<&[u8]> {
+        let delimiter = |b: u8| match codec {
+            Codec::H264 => b & 0x1f == 9,
+            Codec::Hevc => (b >> 1) & 0x3f == 35,
+        };
+        let mut starts: Vec<usize> = (0..data.len().saturating_sub(4))
+            .filter(|&i| data[i..i + 4] == [0, 0, 0, 1] && data.get(i + 4).is_some_and(|&b| delimiter(b)))
+            .collect();
+        starts.push(data.len());
+        starts.windows(2).map(|w| &data[w[0]..w[1]]).collect()
+    }
+
+    /// The middle pixel.
+    fn middle(f: &Frame) -> [u8; 3] {
+        let i = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+    }
+
+    /// Which of the grey steps a picture is: picture N has luma 40 + 25 N.
+    fn step(f: &Frame) -> i32 {
+        let luma = middle(f)[0] as f32 * 219.0 / 255.0 + 16.0;
+        ((luma - 40.0) / 25.0).round() as i32
+    }
+
+    /// Waits until picture `n` is there; says what came instead.
+    fn wait_for(shown: &LatestFrame, n: i32, limit: Duration) -> Result<Duration, String> {
+        let t = Instant::now();
+        let mut other = vec![];
+        loop {
+            if let Some(f) = shown.take() {
+                if step(&f) == n {
+                    return Ok(t.elapsed());
+                }
+                other.push(step(&f));
+            }
+            if t.elapsed() > limit {
+                return Err(format!("picture {n} not there after {} ms (came instead: {other:?})", limit.as_millis()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// One picture fed, nothing after it: it must come out all the same.
+    fn each_comes_out_at_once(card: Option<&str>, codec: Codec, data: &[u8]) {
+        let aus = pictures(codec, data);
+        assert_eq!(aus.len(), 8, "the test stream's pictures");
+        let shown = Arc::new(LatestFrame::default());
+        let mut d = Decoder::start_on(card, codec, W, H, shown.clone(), Arc::new(|| {})).unwrap();
+        // Warm up (start-up time is not the fault looked for). A decoder that
+        // holds the first picture needs a second one to push it out; noted, and
+        // failed below.
+        let t = Instant::now();
+        d.feed(aus[0]).unwrap();
+        let alone = wait_for(&shown, 0, Duration::from_secs(3)).is_ok();
+        if !alone {
+            println!("{codec:?}: the first picture did not come out alone; feeding a second");
+            d.feed(aus[1]).unwrap();
+            wait_for(&shown, 0, Duration::from_secs(5)).unwrap_or_else(|e| panic!("{codec:?}: no start: {e}"));
+        }
+        println!("{codec:?}: warm-up picture after {} ms", t.elapsed().as_millis());
+        // The next one alone, then four more, 300 ms apart.
+        let next = if alone { 1 } else { 2 };
+        for n in next..next + 5 {
+            std::thread::sleep(Duration::from_millis(300));
+            while shown.take().is_some() {}
+            let t = Instant::now();
+            d.feed(aus[n]).unwrap();
+            wait_for(&shown, n as i32, Duration::from_millis(200).saturating_sub(t.elapsed()))
+                .unwrap_or_else(|e| panic!("{codec:?}, one fed, nothing after: {e}"));
+            println!("{codec:?}: picture {n} after {} ms", t.elapsed().as_millis());
+        }
+        assert!(alone, "{codec:?}: the first picture was held until a second was fed");
+    }
+
+    #[test]
+    fn h264_each_picture_comes_out_at_once() {
+        each_comes_out_at_once(None, Codec::H264, STEPS_H264);
+    }
+
+    #[test]
+    fn hevc_each_picture_comes_out_at_once() {
+        each_comes_out_at_once(None, Codec::Hevc, STEPS_HEVC);
+    }
+}
