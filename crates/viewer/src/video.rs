@@ -34,18 +34,66 @@ impl LatestFrame {
 pub struct Decoder {
     child: Child,
     stdin: Option<ChildStdin>,
+    codec: Codec,
+    end_markers: bool,
+}
+
+/// The codec's access unit delimiter: "a picture ends here, the next begins".
+fn end_marker(codec: Codec) -> &'static [u8] {
+    match codec {
+        Codec::H264 => &[0, 0, 0, 1, 0x09, 0xf0],
+        Codec::Hevc => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
+    }
+}
+
+/// `data` without the delimiter at its start, if it has one.
+fn strip_leading_delimiter(codec: Codec, data: &[u8]) -> &[u8] {
+    let header = if data.starts_with(&[0, 0, 0, 1]) {
+        4
+    } else if data.starts_with(&[0, 0, 1]) {
+        3
+    } else {
+        return data;
+    };
+    let delimiter = data.get(header).is_some_and(|&b| match codec {
+        Codec::H264 => b & 0x1f == 9,
+        Codec::Hevc => (b >> 1) & 0x3f == 35,
+    });
+    if !delimiter {
+        return data;
+    }
+    // On to the next start code (with its leading zero, if it has four bytes).
+    match data[header..].windows(3).position(|w| w == [0, 0, 1]) {
+        Some(p) => {
+            let at = header + p;
+            &data[if data[at - 1] == 0 { at - 1 } else { at }..]
+        }
+        None => &[],
+    }
+}
+
+/// One picture as the decoder gets it: its end marker after it, and none before
+/// it (the previous picture's end marker already stands there).
+fn with_end_marker(codec: Codec, data: &[u8]) -> Vec<u8> {
+    let body = strip_leading_delimiter(codec, data);
+    [body, end_marker(codec)].concat()
 }
 
 impl Decoder {
     /// `woke` is called after each new picture (to redraw the window).
     pub fn start(codec: Codec, width: u32, height: u32, out: Arc<LatestFrame>, woke: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
+        Self::start_on(hardware_card(), codec, width, height, out, woke)
+    }
+
+    /// As `start`, on the graphics card named (`None`: the processor).
+    pub fn start_on(card: Option<&str>, codec: Codec, width: u32, height: u32, out: Arc<LatestFrame>, woke: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
         let mut cmd = Command::new("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
         // Picture out as soon as it's decoded: no reordering, no probing.
         // (Not "-fflags nobuffer": with a pipe, ffmpeg then produces nothing.)
         cmd.args(["-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"]);
-        if hardware_decoding() {
-            cmd.args(["-hwaccel", "vaapi"]);
+        if let Some(card) = card {
+            cmd.args(["-hwaccel", "vaapi", "-hwaccel_device", card]);
         } else {
             cmd.args(["-threads", "4", "-thread_type", "slice"]);
         }
@@ -74,39 +122,76 @@ impl Decoder {
                 woke();
             }
         })?;
-        Ok(Self { child, stdin })
+        Ok(Self { child, stdin, codec, end_markers: true })
+    }
+
+    /// Only for `tools/pc-still-delay.sh`: feed pictures as they come, as before.
+    #[allow(dead_code)]
+    pub fn without_end_markers(&mut self) {
+        self.end_markers = false;
     }
 
     /// Hands one compressed picture to the decoder. Fails once ffmpeg has stopped.
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
         let w = self.stdin.as_mut().context("decoder closed")?;
-        w.write_all(data)?;
+        if self.end_markers {
+            w.write_all(&with_end_marker(self.codec, data))?;
+        } else {
+            w.write_all(data)?;
+        }
         w.flush()?;
         Ok(())
     }
 }
 
-/// Whether the graphics card decodes video here (checked once: ffmpeg no
-/// longer falls back to the CPU by itself when it can't).
+/// Whether a graphics card decodes video here.
 pub fn hardware_decoding() -> bool {
-    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WORKS.get_or_init(|| {
-        if !std::path::Path::new("/dev/dri/renderD128").exists() {
-            return false;
+    hardware_card().is_some()
+}
+
+/// The graphics card that decodes video here (found once: ffmpeg no longer falls
+/// back to the CPU by itself when it can't). A PC may have two, and the first
+/// one need not work with the video driver set up, so each is tried in turn.
+pub fn hardware_card() -> Option<&'static str> {
+    static CARD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| {
+        let card = render_cards().into_iter().find(|card| decodes_on(card));
+        match &card {
+            Some(card) => tracing::info!("video decoding on the graphics card ({card})"),
+            None => tracing::info!("video decoding on the processor"),
         }
-        let ok = Command::new("sh")
-            .args([
-                "-c",
-                "ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x128:rate=1 -frames:v 1 -c:v libx264 -f h264 - \
-                 | ffmpeg -hide_banner -loglevel error -hwaccel vaapi -f h264 -i - -f null -",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        tracing::info!("video decoding on the {}", if ok { "graphics card" } else { "processor" });
-        ok
+        card
     })
+    .as_deref()
+}
+
+fn render_cards() -> Vec<String> {
+    let mut cards: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.starts_with("renderD"))
+                .map(|n| format!("/dev/dri/{n}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    cards.sort();
+    cards
+}
+
+fn decodes_on(card: &str) -> bool {
+    Command::new("sh")
+        .args([
+            "-c",
+            "ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x128:rate=1 -frames:v 1 -c:v libx264 -f h264 - \
+             | ffmpeg -hide_banner -loglevel error -hwaccel vaapi -hwaccel_device \"$1\" -f h264 -i - -f null -",
+            "sh",
+            card,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 impl Drop for Decoder {
@@ -114,5 +199,49 @@ impl Drop for Decoder {
         drop(self.stdin.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SLICE_4: &[u8] = &[0, 0, 0, 1, 0x65, 9, 9, 9];
+    const SLICE_3: &[u8] = &[0, 0, 1, 0x41, 7, 7, 7];
+
+    #[test]
+    fn h264_delimiter_moves_from_the_start_to_the_end() {
+        let marker: &[u8] = &[0, 0, 0, 1, 0x09, 0xf0];
+        for body in [SLICE_4, SLICE_3] {
+            let want = [body, marker].concat();
+            // With a four byte or a three byte delimiter in front, or none.
+            for lead in [&[0u8, 0, 0, 1, 0x09, 0xf0][..], &[0, 0, 1, 0x09, 0x30], &[]] {
+                assert_eq!(with_end_marker(Codec::H264, &[lead, body].concat()), want);
+            }
+        }
+    }
+
+    #[test]
+    fn hevc_delimiter_moves_from_the_start_to_the_end() {
+        let marker: &[u8] = &[0, 0, 0, 1, 0x46, 0x01, 0x50];
+        let body: &[u8] = &[0, 0, 0, 1, 0x26, 0x01, 5, 5];
+        let want = [body, marker].concat();
+        for lead in [&[0u8, 0, 0, 1, 0x46, 0x01, 0x50][..], &[0, 0, 1, 0x46, 0x01, 0x10], &[]] {
+            assert_eq!(with_end_marker(Codec::Hevc, &[lead, body].concat()), want);
+        }
+    }
+
+    #[test]
+    fn only_a_leading_delimiter_is_removed() {
+        // Parameter sets first (H.264 0x67, HEVC 0x40), and bytes that are no stream.
+        for (codec, data) in [
+            (Codec::H264, &[0u8, 0, 0, 1, 0x67, 1, 2][..]),
+            (Codec::Hevc, &[0, 0, 0, 1, 0x40, 1, 2]),
+            (Codec::H264, &[1, 2, 3]),
+            (Codec::H264, &[0, 0, 1]),
+        ] {
+            assert_eq!(strip_leading_delimiter(codec, data), data);
+        }
+        assert!(strip_leading_delimiter(Codec::H264, &[0, 0, 0, 1, 0x09, 0xf0]).is_empty());
     }
 }

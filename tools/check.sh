@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One command for all of Homeport's checks. Run from the repo root: tools/check.sh
 # Exit 0 only if everything passes. Builds run in the homeport-build box; all build
-# output goes to /tmp/homeport-build (RAM), never into the repo. At most 12 threads.
+# output goes to /tmp/homeport-build (RAM; or HOMEPORT_BUILD_DIR), never into the repo. At most 12 threads.
 #
 # Runs (the same checks the Release workflow runs, minus packaging):
 #   1. cargo clippy --workspace --all-targets -D warnings
@@ -22,7 +22,7 @@ unset LISTEN_FDS LISTEN_PID LISTEN_FDNAMES LISTEN_PIDFDID
 start=$SECONDS
 J=12
 ROOT=$PWD
-OUT=/tmp/homeport-build
+OUT=${HOMEPORT_BUILD_DIR:-/tmp/homeport-build}
 TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
 rm -rf "$OUT"; mkdir -p "$OUT"

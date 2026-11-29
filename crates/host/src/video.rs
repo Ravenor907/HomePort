@@ -8,7 +8,7 @@
 
 use anyhow::{Context, Result};
 use homeport_proto::Codec;
-use crate::capture::{Capture, CursorState};
+use crate::capture::{Capture, CursorState, Layout};
 use std::os::fd::OwnedFd;
 use std::process::Stdio;
 use std::time::Duration;
@@ -231,21 +231,31 @@ pub fn fit(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 
 impl Pipeline {
     pub async fn start(cfg: &PipelineConfig<'_>, out: mpsc::Sender<Frame>) -> Result<Self> {
-        let mut encode = Command::new("ffmpeg");
-        encode.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-        encode.args(cfg.encoder.input_args());
-        let mut capture = None;
-        let filter = match &cfg.source {
+        let capture = match &cfg.source {
             Source::PipeWire { fd, node_id, target } => {
                 let c = Capture::start(*fd, *node_id, *target, cfg.fps)?;
                 let l = c.first_layout(Duration::from_secs(10)).await?;
+                Some((c, l))
+            }
+            Source::TestPattern => None,
+        };
+        Self::start_with(cfg, capture, out)
+    }
+
+    /// The compressor and the reader behind an already running capture (also the
+    /// way in for `tools/pc-still-delay.sh`). Without one: the test pattern.
+    pub fn start_with(cfg: &PipelineConfig<'_>, capture: Option<(Capture, Layout)>, out: mpsc::Sender<Frame>) -> Result<Self> {
+        let mut encode = Command::new("ffmpeg");
+        encode.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+        encode.args(cfg.encoder.input_args());
+        let filter = match &capture {
+            Some((_, l)) => {
                 encode.args(["-use_wallclock_as_timestamps", "1", "-f", "rawvideo", "-pix_fmt", l.format.ffmpeg()]);
                 encode.args(["-s".into(), format!("{}x{}", l.width, l.height)]);
                 encode.args(["-r".into(), cfg.fps.to_string(), "-i".into(), "pipe:0".into()]);
-                capture = Some((c, l));
                 cfg.encoder.filter(l.format.ffmpeg(), cfg.width, cfg.height)
             }
-            Source::TestPattern => {
+            None => {
                 encode.args(["-re", "-f", "lavfi", "-i"]);
                 encode.arg(format!("testsrc2=size={}x{}:rate={}", cfg.width, cfg.height, cfg.fps));
                 cfg.encoder.filter("bgr0", cfg.width, cfg.height)

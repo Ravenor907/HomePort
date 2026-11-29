@@ -96,6 +96,11 @@ unsafe extern "C" {
     fn hp_capture_stop(c: *mut c_void);
 }
 
+/// How often the last picture is sent again, at the normal picture spacing, once
+/// the screen goes still. Without this a still screen sends the newest picture
+/// once, and the other side's decoder keeps it back until later ones arrive.
+const STILL_REPEATS: u32 = 6;
+
 #[derive(Default)]
 struct Slot {
     /// The newest picture the writer hasn't taken yet.
@@ -105,6 +110,8 @@ struct Slot {
     /// The first layout seen; the writer is set up for it.
     first: Option<Layout>,
     stopped: bool,
+    /// Only for `tools/pc-still-delay.sh`: leave the extra repeats out.
+    no_still_repeats: bool,
 }
 
 struct Shared {
@@ -277,6 +284,42 @@ impl Capture {
         Ok(Self { handle, shared, _callbacks: callbacks })
     }
 
+    /// A capture with no screen behind it, fed through
+    /// `feeder` (for `tools/pc-still-delay.sh`).
+    #[allow(dead_code)]
+    pub fn without_screen(fps: u32, still_repeats: bool) -> Self {
+        let (cursor, _) = watch::channel(CursorState::default());
+        let shared = Arc::new(Shared {
+            slot: Mutex::new(Slot { no_still_repeats: !still_repeats, ..Slot::default() }),
+            ready: Condvar::new(),
+            interval: Duration::from_secs_f64(1.0 / fps.max(1) as f64),
+            size: AtomicU64::new(0),
+            negotiated: Mutex::new(None),
+            cursor,
+            failed: Mutex::new(None),
+        });
+        let callbacks = Box::new(Callbacks {
+            ud: Arc::as_ptr(&shared) as *const c_void,
+            frame: on_frame,
+            cursor: on_cursor,
+            shape: on_shape,
+            size: on_size,
+            failed: on_failed,
+        });
+        Self { handle: std::ptr::null_mut(), shared, _callbacks: callbacks }
+    }
+
+    /// A way to hand over pictures as the screen does (BGRx, rows with no gaps),
+    /// for as long as this capture lives.
+    #[allow(dead_code)]
+    pub fn feeder(&self) -> impl Fn(&[u8], u32, u32) + Send + use<> {
+        let shared = self.shared.clone();
+        move |data, width, height| {
+            assert_eq!(data.len(), width as usize * height as usize * 4);
+            on_frame(Arc::as_ptr(&shared) as *const c_void, data.as_ptr(), width, height, width * 4, 0);
+        }
+    }
+
     /// Tells the writer the end is deliberate (so a closed compressor isn't an error).
     pub fn mark_stopped(&self) {
         lock(&self.shared.slot).stopped = true;
@@ -324,7 +367,8 @@ impl Capture {
     }
 
     /// Writes each new picture to `out` (the compressor's input) on a thread of
-    /// its own, repeating the last one every second while the screen is still.
+    /// its own. When the screen goes still after a change, the last picture is
+    /// sent `STILL_REPEATS` more times at the picture spacing, then every second.
     /// Stops when the capture stops, the picture size changes, or `out` closes.
     pub fn spawn_writer(&self, mut out: std::fs::File, layout: Layout) -> Result<std::thread::JoinHandle<()>> {
         let sh = self.shared.clone();
@@ -335,6 +379,11 @@ impl Capture {
                 // When the next picture may go, to keep to the frame rate (2 ms early
                 // is fine, so a screen running at exactly the frame rate isn't halved).
                 let mut next_due = Instant::now();
+                // Extra repeats still owed for the newest picture, and when the
+                // next one goes. The first waits one and a half spacings, so a
+                // screen that is only a little late isn't taken for still.
+                let mut repeats = 0;
+                let mut repeat_at = Instant::now();
                 loop {
                     let mut slot = lock(&sh.slot);
                     let idle_since = Instant::now();
@@ -346,11 +395,13 @@ impl Capture {
                         if slot.frame.is_some() && now + Duration::from_millis(2) >= next_due {
                             break;
                         }
-                        // A still screen: send the last picture again every second.
-                        if slot.frame.is_none() && last.is_some() && now >= idle_since + Duration::from_secs(1) {
+                        // A still screen: send the last picture again, a few times
+                        // right after a change, then every second.
+                        let again = if repeats > 0 { repeat_at } else { idle_since + Duration::from_secs(1) };
+                        if slot.frame.is_none() && last.is_some() && now >= again {
                             break;
                         }
-                        let until = if slot.frame.is_some() { next_due } else { idle_since + Duration::from_secs(1) };
+                        let until = if slot.frame.is_some() { next_due } else { again };
                         let wait = until.saturating_duration_since(now).max(Duration::from_millis(1));
                         slot = sh.ready.wait_timeout(slot, wait).unwrap_or_else(|e| e.into_inner()).0;
                     }
@@ -365,6 +416,11 @@ impl Capture {
                         if let Some(old) = last.replace(f) {
                             slot.spare = old.data;
                         }
+                        repeats = if slot.no_still_repeats { 0 } else { STILL_REPEATS };
+                        repeat_at = now + sh.interval * 3 / 2;
+                    } else if repeats > 0 {
+                        repeats -= 1;
+                        repeat_at = now + sh.interval;
                     }
                     drop(slot);
                     let Some(f) = last.as_ref() else { continue };
