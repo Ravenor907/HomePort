@@ -12,9 +12,10 @@
 #       the desktop for about 20 s and types only into that; ask the owner first.
 #
 # emu: the virtual device homeport-s25 (Android 14, x86_64, 1080 x 2340, density 450), emulator-5586. The
-# script creates it when missing, in RAM under /tmp/homeport-build/emu/, starts it without a window or sound,
+# script creates it when missing, in RAM under /tmp/homeport-emu/, starts it without a window or sound,
 # and stops it at the end only if it started it. It uses the emulator program in the Homeport toolchain and
 # the Android 14 image under ~/ci/android-sdk (another SDK folder: HOMEPORT_EMU_SDK); it downloads nothing.
+# Only one emulator run at a time: a second one exits 3.
 # What an emulator cannot do is listed in the results as "not checked (emulator)".
 #
 # It installs the test copy (app.homeport.dev) beside any real Homeport, and removes it afterwards.
@@ -42,7 +43,7 @@ esac
 [ "$TARGET" = emu ] || { [ -n "${S:-}" ] && [ "$($A -s "$S" get-state 2>/dev/null)" = device ]; } || { echo "The $DEVNAME isn't reachable over adb"; exit 3; }
 TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 EMU_AVD=homeport-s25
-EMU_DIR=/tmp/homeport-build/emu      # the emulator's device and temporary files, all in RAM
+EMU_DIR=/tmp/homeport-emu            # the emulator's device and temporary files, all in RAM (check.sh leaves it alone)
 EMU_SDK=${HOMEPORT_EMU_SDK:-$HOME/ci/android-sdk}
 EMU_IMG=system-images/android-34/google_apis/x86_64
 ABI=arm64-v8a; [ "$TARGET" = emu ] && ABI=x86_64
@@ -51,6 +52,13 @@ T=$W/testpc
 OUT=$W/results.txt
 BUILD=/tmp/homeport-break-build      # shared compile cache; each device gets its own copy of the app sources
 SRC=$BUILD/src-$TARGET
+# One emulator run at a time, locked before anything of an earlier or running run is touched. Programs that may
+# outlive this script are started with 9>&- so they never hold the lock.
+if [ "$TARGET" = emu ]; then
+  mkdir -p "$HOME/.cache/homeport"; exec 9>> "$HOME/.cache/homeport/break-emu.lock"
+  flock -n 9 || { echo "Another emulator run is going; not starting"; exit 3; }
+  $A start-server >/dev/null 2>&1 9>&-
+fi
 mkdir -p "$W"; rm -f "$W"/*.png "$W"/crash.txt "$W"/stop "$W"/emulator.log; : > "$OUT"
 
 sh_()   { $A -s "$S" shell "$@"; }
@@ -111,27 +119,34 @@ emu_start() {
     [ -x "$bin" ] || finish "FAIL: no emulator program at $bin"
     [ -f "$EMU_SDK/$EMU_IMG/system.img" ] || finish "FAIL: no Android 14 image at $EMU_SDK/$EMU_IMG"
     mkdir -p "$avd/$EMU_AVD.avd" "$EMU_DIR/tmp" "$EMU_DIR/home"
-    if [ ! -f "$avd/$EMU_AVD.ini" ] || [ ! -f "$avd/$EMU_AVD.avd/config.ini" ]; then
-      note "Creating the virtual device $EMU_AVD"
-      printf '%s\n' "avd.ini.encoding=UTF-8" "path=$avd/$EMU_AVD.avd" "target=android-34" > "$avd/$EMU_AVD.ini"
-      printf '%s\n' "AvdId=$EMU_AVD" avd.ini.encoding=UTF-8 "image.sysdir.1=$EMU_IMG/" target=android-34 \
-        tag.id=google_apis abi.type=x86_64 hw.cpu.arch=x86_64 hw.cpu.ncore=4 hw.ramSize=4096M vm.heapSize=512M \
-        hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=450 hw.keyboard=no hw.mainKeys=no hw.accelerometer=yes \
-        hw.gpu.enabled=yes hw.gpu.mode=auto disk.dataPartition.size=6G PlayStore.enabled=false \
-        > "$avd/$EMU_AVD.avd/config.ini"
-    fi
+    # Written before every start, so an old or changed virtual device can't give another phone shape.
+    [ -f "$avd/$EMU_AVD.avd/config.ini" ] || note "Creating the virtual device $EMU_AVD"
+    printf '%s\n' "avd.ini.encoding=UTF-8" "path=$avd/$EMU_AVD.avd" "target=android-34" > "$avd/$EMU_AVD.ini"
+    printf '%s\n' "AvdId=$EMU_AVD" avd.ini.encoding=UTF-8 "image.sysdir.1=$EMU_IMG/" target=android-34 \
+      tag.id=google_apis abi.type=x86_64 hw.cpu.arch=x86_64 hw.cpu.ncore=4 hw.ramSize=4096M vm.heapSize=512M \
+      hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=450 hw.keyboard=no hw.mainKeys=no hw.accelerometer=yes \
+      hw.gpu.enabled=yes hw.gpu.mode=auto disk.dataPartition.size=6G PlayStore.enabled=false \
+      > "$avd/$EMU_AVD.avd/config.ini"
     note "Starting the emulator"
     ANDROID_SDK_ROOT=$EMU_SDK ANDROID_HOME=$EMU_SDK ANDROID_AVD_HOME=$avd ANDROID_EMULATOR_HOME=$EMU_DIR/home ANDROID_TMPDIR=$EMU_DIR/tmp TMPDIR=$EMU_DIR/tmp \
       setsid "$bin" -avd "$EMU_AVD" -port 5586 -cores 4 -memory 4096 -no-window -no-audio -no-boot-anim -no-snapshot -read-only \
-      > "$EMU_DIR/emulator.log" 2>&1 < /dev/null &
+      > "$EMU_DIR/emulator.log" 2>&1 < /dev/null 9>&- &
     emu_pid=$!
   fi
   for i in $(seq 1 120); do
-    [ "$(timeout 5 $A -s "$S" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
     [ -n "$emu_pid" ] && ! kill -0 "$emu_pid" 2>/dev/null && finish "FAIL: the emulator ended while starting"
+    [ "$(timeout 5 $A -s "$S" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
     [ "$i" = 120 ] && finish "FAIL: the emulator didn't finish starting"
     sleep 2
   done
+  # An emulator that was already running is used only if it has the S25's shape.
+  if [ -z "$emu_pid" ]; then
+    local size dens
+    size=$(sh_ wm size 2>/dev/null | tr -d '\r' | awk 'END {print $NF}')
+    dens=$(sh_ wm density 2>/dev/null | tr -d '\r' | awk 'END {print $NF}')
+    [ "$size" = 1080x2340 ] && [ "$dens" = 450 ] ||
+      finish "stopped: the emulator already running has another screen (size ${size:-unknown}, density ${dens:-unknown}; needed 1080x2340 and 450)"
+  fi
   # A brand-new Android covers the first full-screen app with its own one-time notice; a used phone has seen it.
   sh_ settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1
   # Keep the screen on, and wait for the home screen before anything is opened.
@@ -139,14 +154,16 @@ emu_start() {
   for i in $(seq 1 60); do sh_ wm dismiss-keyguard >/dev/null 2>&1; focus | grep -qi launcher && break; sleep 1; done
   sleep 5
 }
-# Stops the emulator, only if this run started it.
+# Stops the emulator, only if this run started it and it still runs (otherwise the port may be someone else's).
 emu_stop() {
   [ -n "$emu_pid" ] || return 0
   local i
-  timeout 10 $A -s "$S" emu kill >/dev/null 2>&1
-  for i in $(seq 1 60); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 0.5; done
-  kill -9 -- "-$emu_pid" 2>/dev/null     # anything it left behind in its own process group
-  for i in $(seq 1 20); do $A devices | grep -q "^$S[[:space:]]" || break; sleep 0.5; done
+  if kill -0 "$emu_pid" 2>/dev/null; then
+    timeout 10 $A -s "$S" emu kill >/dev/null 2>&1
+    for i in $(seq 1 60); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 0.5; done
+    kill -9 -- "-$emu_pid" 2>/dev/null     # anything it left behind in its own process group
+    for i in $(seq 1 20); do $A devices | grep -q "^$S[[:space:]]" || break; sleep 0.5; done
+  else say "The emulator already ended; nothing to stop"; fi
   emu_pid=""
   cp "$EMU_DIR/emulator.log" "$W/emulator.log" 2>/dev/null
   rm -rf "$EMU_DIR/tmp" "$EMU_DIR/home"
@@ -199,7 +216,7 @@ real_pc() {
   waitfor "You can now connect to it from anywhere." 25; r=$?; check $r "Real PC: pairing"; [ "$r" = 0 ] || return
   typed=$W/typed.txt; rm -f "$typed"
   WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} \
-    konsole --fullscreen -e sh -c "stty -icanon min 1; cat > '$typed'" >/dev/null 2>&1 &
+    konsole --fullscreen -e sh -c "stty -icanon min 1; cat > '$typed'" >/dev/null 2>&1 9>&- &
   kpid=$!; sleep 3
   kwin_js "var f=null; workspace.windowList().forEach(function(w){ if (w.pid == $kpid) f = w; }); if (f) workspace.activeWindow = f; print('hpcheck:' + (f ? 1 : 0));" >/dev/null
   front_is_terminal || { bad "Real PC: the test terminal is the active window" "it isn't; nothing was typed or clicked"; return; }
@@ -469,7 +486,7 @@ card() { local i p; for i in 1 2 3 4; do
          finish "FAIL: couldn't find '$1' in the controls"; }
 start_host() {
   HOME="$T/home" PATH="$T/bin:$PATH" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" HOMEPORT_TEST_PATTERN=1 HOMEPORT_NO_TRAY=1 RUST_LOG=info \
-    setsid "$HOST_BIN" run >> "$T/host.log" 2>&1 < /dev/null &
+    setsid "$HOST_BIN" run >> "$T/host.log" 2>&1 < /dev/null 9>&- &
   host_pid=$!
   local n; n=$(grep -c 'waiting for phones' "$T/host.log")
   for _ in $(seq 1 40); do [ "$(grep -c 'waiting for phones' "$T/host.log")" -gt "$n" ] && return 0; sleep 0.5; done; return 1
@@ -491,14 +508,14 @@ fi
 say "Building the test PC program and the test copy from $(git rev-parse --short HEAD)"
 NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
 mkdir -p "$BUILD"; rm -rf "$SRC"; mkdir -p "$SRC"
-box() { distrobox enter homeport-build -- sh -c "export CARGO_TARGET_DIR='$BUILD/target' CARGO_BUILD_JOBS=12 ANDROID_NDK_HOME='$NDK'; cd '$PWD' && export PATH=\$HOME/.cargo/bin:\$PATH; $1" 2>&1 | sed -E '/^(Starting container|Installing basic|Setting up|Container Setup|Integrating|[[:space:]]*$)/d'; return "${PIPESTATUS[0]}"; }
+box() { distrobox enter homeport-build -- sh -c "export CARGO_TARGET_DIR='$BUILD/target' CARGO_BUILD_JOBS=12 ANDROID_NDK_HOME='$NDK'; cd '$PWD' && export PATH=\$HOME/.cargo/bin:\$PATH; $1" 2>&1 9>&- | sed -E '/^(Starting container|Installing basic|Setting up|Container Setup|Integrating|[[:space:]]*$)/d'; return "${PIPESTATUS[0]}"; }
 box "cargo build --release -q -j12 -p homeport-host" || { echo "The test PC program didn't build"; exit 1; }
 HOST_BIN=$BUILD/target/release/homeport
 tar -C "$PWD" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$SRC" -xf -
 box "cargo ndk -t $ABI -P 26 -o '$SRC/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
 find "$SRC/android/app/src/main/jniLibs" -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
 ( cd "$SRC/android" && echo "sdk.dir=$TC/android-sdk" > local.properties &&
-  JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -q --console=plain --max-workers=12 ) || { echo "The test copy didn't build"; exit 1; }
+  JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -q --console=plain --max-workers=12 9>&- ) || { echo "The test copy didn't build"; exit 1; }
 APK=$SRC/android/app/build/outputs/apk/debug/app-debug.apk
 [ -f "$APK" ] || { echo "No test copy was built"; exit 1; }
 
