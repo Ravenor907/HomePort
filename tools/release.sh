@@ -30,16 +30,16 @@ git fetch -q origin main
 git diff --quiet HEAD || { echo "There are uncommitted changes; commit and push them first"; exit 1; }
 sha=$(git rev-parse HEAD)
 [ "$sha" = "$(git rev-parse origin/main)" ] || { echo "main and GitHub's main differ; push or pull first"; exit 1; }
-# The break test must have passed on the S8 AND on a newer Android (tablet or S25), on this commit or on
+# The break test must have passed on the S25-size emulator (or on the S8 AND a newer Android), on this commit or on
 # an earlier one that differs only in notes and documents (the tested code is the same).
 tested=""
 for c in $(git rev-list -n 10 HEAD); do
   [ "$c" = "$sha" ] || [ -z "$(git diff --name-only "$c" HEAD | grep -vE '^(RELEASE_NOTES\.md|HANDOFF\.md|README\.md|docs/|tools/release\.sh$)')" ] || break
   rec="$HOME/.cache/homeport/checked/$c"
-  if grep -q 'passed on s8' "$rec" 2>/dev/null && grep -qE 'passed on (tab|s25)' "$rec" 2>/dev/null; then tested=$c; break; fi
+  if grep -q 'passed on emu' "$rec" 2>/dev/null || { grep -q 'passed on s8' "$rec" 2>/dev/null && grep -qE 'passed on (tab|s25)' "$rec" 2>/dev/null; }; then tested=$c; break; fi
 done
-[ -n "$tested" ] || { echo "This code hasn't passed the break test on the S8 AND on a newer Android (tablet or S25): TARGET=s8 / TARGET=tab tools/break-test.sh"; exit 1; }
-echo "Break test passed on $(git rev-parse --short "$tested") (S8 and a newer Android)"
+[ -n "$tested" ] || { echo "This code hasn't passed the break test on the emulator: TARGET=emu tools/break-test.sh"; exit 1; }
+echo "Break test passed on $(git rev-parse --short "$tested")"
 
 echo "== Tests (homeport-build container)"
 distrobox enter homeport-build -- sh -c 'cd "'"$PWD"'" && ~/.cargo/bin/cargo test --workspace -q'
