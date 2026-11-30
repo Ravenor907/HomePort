@@ -64,6 +64,13 @@ object Core {
     /** Show another of the PC's screens (an index into Event.Screens). PCs from 0.6 on. */
     @JvmStatic external fun chooseScreen(session: Long, index: Int)
 
+    /** Pass the phone's microphone to the PC (Opus packets sent via sendMic). PCs from 0.16 on. */
+    @JvmStatic external fun micStart(session: Long, sampleRate: Int, channels: Int)
+    @JvmStatic external fun micStop(session: Long)
+    @JvmStatic external fun sendMic(session: Long, packet: ByteArray)
+
+    const val FEATURE_MIC = 8
+
     const val BTN_LEFT = 0x110
     const val BTN_RIGHT = 0x111
     const val BTN_MIDDLE = 0x112

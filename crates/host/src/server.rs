@@ -156,6 +156,7 @@ impl Server {
         let enc = self.refresh_encoders().await;
         self.live.lock().unwrap().encoder_labels = enc.iter().map(|e| e.label.clone()).collect();
         crate::mute::recover(&self.paths.state);
+        crate::mic::recover(&self.paths.state);
         // Answer "is there a Homeport PC here?" from devices on the home network.
         {
             let me = self.clone();
@@ -377,6 +378,7 @@ impl Server {
             if text_focus {
                 bits |= proto::features::TEXT_FOCUS;
             }
+            bits |= proto::features::MIC;
             let desktop = crate::shortcuts::Desktop::current();
             let shortcuts = if test_pattern { proto::Shortcut::ALL.to_vec() } else { desktop.shortcuts() };
             let shortcuts = shortcuts.into_iter().map(proto::Shortcut::number).collect();
@@ -480,6 +482,29 @@ impl Server {
         let mut monitor_changed = 0u32;
         // Controllers from the other side (removed when the session ends).
         let pads = Arc::new(Mutex::new(crate::gamepad::Pads::default()));
+        // Phone microphone pass-through (created only when the phone asks with MicStart).
+        let mic: Arc<std::sync::Mutex<Option<crate::mic::Mic>>> = Arc::new(std::sync::Mutex::new(None));
+        let test_mic_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let test_mic_packets = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let incoming_mic = {
+            let (mconn, mic_slot, tm_on, tm_pkts) = (conn.clone(), mic.clone(), test_mic_on.clone(), test_mic_packets.clone());
+            tokio::spawn(async move {
+                while let Ok(d) = mconn.read_datagram().await {
+                    if let Some((_, opus)) = proto::parse_mic_datagram(&d) {
+                        if test_pattern {
+                            if tm_on.load(std::sync::atomic::Ordering::Relaxed) {
+                                let n = tm_pkts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if n == 0 {
+                                    tracing::info!("test mic: packet ({} bytes)", opus.len());
+                                }
+                            }
+                        } else if let Some(m) = mic_slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                            m.feed(opus);
+                        }
+                    }
+                }
+            })
+        };
         let mut video: Option<Video> = None;
         // The pointer, when the phone draws it: the current video's updates, and what the phone has.
         let mut cursor_rx: Option<watch::Receiver<CursorState>> = None;
@@ -719,6 +744,29 @@ impl Server {
                                     proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
                                 }
                             }
+                            ClientMsg::MicStart { channels, .. } => {
+                                if test_pattern {
+                                    test_mic_packets.store(0, std::sync::atomic::Ordering::Relaxed);
+                                    test_mic_on.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    tracing::info!("test mic: start (channels={channels})");
+                                } else {
+                                    match crate::mic::Mic::start(channels, Some(&self.paths.state)) {
+                                        Ok(m) => {
+                                            *mic.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+                                            tracing::info!("phone microphone on ({})", device.name);
+                                        }
+                                        Err(e) => tracing::warn!("couldn't start phone microphone: {e:#}"),
+                                    }
+                                }
+                            }
+                            ClientMsg::MicStop => {
+                                if test_pattern {
+                                    test_mic_on.store(false, std::sync::atomic::Ordering::Relaxed);
+                                    tracing::info!("test mic: stop");
+                                } else if mic.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
+                                    tracing::info!("phone microphone off ({})", device.name);
+                                }
+                            }
                         }
                     }
                 }
@@ -728,6 +776,8 @@ impl Server {
 
         reader.abort();
         incoming_files.abort();
+        incoming_mic.abort();
+        drop(mic);
         drop(audio);
         drop(pads);
         drop(clipboard);

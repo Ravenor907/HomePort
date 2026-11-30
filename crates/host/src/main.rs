@@ -17,6 +17,7 @@ mod shortcuts;
 mod textfocus;
 mod tray;
 mod update;
+mod mic;
 mod mute;
 mod video;
 mod wake;

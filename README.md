@@ -41,10 +41,11 @@ like Google Remote Desktop.
 | Double tap, hold and drag | Drag or select |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
-| Two-finger slide | Scroll (moves the picture when zoomed in) |
+| Two-finger slide | Scroll (moves the picture only in Touch mode while zoomed in) |
 | Pinch | Zoom the picture |
 | Touch mode: long press | Right click |
-| ⌨ Keyboard | Phone keyboard, plus Esc, Tab, Ctrl, Alt, Super, arrows, F-keys |
+| ⌨ Keyboard | Phone keyboard (including voice typing), plus Esc, Tab, Ctrl, Alt, Super, arrows, F-keys |
+| Microphone (controls top bar) | Pass the phone's microphone to the PC as a live input |
 | Phone Back button | Show or hide the toolbar |
 
 ## Automatic keyboard (PC side)

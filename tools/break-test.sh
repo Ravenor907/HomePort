@@ -698,6 +698,31 @@ handle_checks() {
   fi
   # Back to Trackpad and the filled view for what follows.
   panel_open; tapon "Touch"; sleep 0.5; tapon "Fit"; sleep 0.8; closecard
+  checks_016
+}
+# U10 to U12 (0.16): two-finger scrolling while zoomed, voice-typing keyboard inputType, and microphone pass-through.
+checks_016() {
+  local v0 v1 m n it var
+  v0=$(view); m=$(mark)
+  sh_ am broadcast -a app.homeport.DEBUG_TWO_SLIDE -p $PKG --ef dy -240 >/dev/null 2>&1; sleep 1
+  v1=$(view); n=$(pinput "$m" 'Scroll \{')
+  isfilled "$v0" && [ "$n" -gt 0 ] && near "$(vf "$v0" ty)" "$(vf "$v1" ty)" 2
+  check $? "U10 upright: two-finger slide while zoomed scrolls the PC" "$n scroll events, ty $(vf "$v0" ty)->$(vf "$v1" ty)" "$n scroll events, $v0 -> $v1"
+
+  card "Keyboard"; sleep 1.5
+  it=$(sh_ dumpsys input_method 2>/dev/null | tr -d '\r' | grep -m1 -oE 'inputType=0x[0-9a-fA-F]+' | cut -d= -f2)
+  var=$(python3 -c "v=int('${it:-0x90}',16); print(hex(v & 0xff0))" 2>/dev/null)
+  [ -n "$it" ] && [ "$var" = "0x0" ]
+  check $? "U11 keyboard: plain text inputType allows voice typing" "inputType=$it variation=$var" "inputType=${it:-none} variation=${var:-?}"
+  tapon "Hide"; sleep 1
+
+  sh_ pm grant $PKG android.permission.RECORD_AUDIO >/dev/null 2>&1
+  m=$(mark); card "Microphone"; sleep 0.6; closecard; sleep 2
+  seen "Mic on · tap to mute" && since $((m+1)) | grep -q 'test mic: start' && since $((m+1)) | grep -q 'test mic: packet'
+  check $? "U12 microphone: turning Mic on starts Opus audio to the PC" "pill shown, start+packet logged" "pill=$(seen 'Mic on · tap to mute' && echo yes || echo no), log=$(since $((m+1)) | grep 'test mic:' | tr '\n' ';')"
+  m=$(mark); tapon "Mic on · tap to mute"; sleep 1
+  ! seen "Mic on · tap to mute" && since $((m+1)) | grep -q 'test mic: stop'
+  check $? "U12 microphone: tapping the top bar mutes and stops Mic"
 }
 
 # ------------------------------------------------------------ before touching the device --

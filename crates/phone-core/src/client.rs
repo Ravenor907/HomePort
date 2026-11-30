@@ -510,6 +510,7 @@ impl Client {
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             tasks: vec![writer, reader, video, files, sound],
             host_can,
+            started,
         })
     }
 
@@ -536,6 +537,7 @@ impl Client {
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             tasks: vec![],
             host_can: Default::default(),
+            started: Instant::now(),
         })
     }
 }
@@ -633,6 +635,7 @@ pub struct Session {
     send_turn: Arc<tokio::sync::Mutex<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     host_can: Arc<Mutex<HostCan>>,
+    started: Instant,
 }
 
 impl Session {
@@ -702,6 +705,28 @@ impl Session {
     pub fn choose_screen(&self, index: u32) {
         if self.can(|c| c.bits & proto::features::SCREENS != 0 && (index as usize) < c.screens) {
             self.send(ClientMsg::ChooseScreen { index });
+        }
+    }
+
+    /// Starts passing the phone's microphone to the PC. Sent only to PCs with [`proto::features::MIC`].
+    pub fn mic_start(&self, sample_rate: u32, channels: u8) {
+        if self.can(|c| c.bits & proto::features::MIC != 0) {
+            self.send(ClientMsg::MicStart { sample_rate, channels });
+        }
+    }
+
+    /// Stops passing the phone's microphone to the PC.
+    pub fn mic_stop(&self) {
+        if self.can(|c| c.bits & proto::features::MIC != 0) {
+            self.send(ClientMsg::MicStop);
+        }
+    }
+
+    /// Sends one Opus packet from the phone's microphone as a datagram.
+    pub fn send_mic(&self, opus: &[u8]) {
+        if !opus.is_empty() && opus.len() <= 1500 && self.can(|c| c.bits & proto::features::MIC != 0) {
+            let d = proto::mic_datagram(self.started.elapsed().as_micros() as u64, opus);
+            let _ = self.conn.send_datagram(d.into());
         }
     }
 

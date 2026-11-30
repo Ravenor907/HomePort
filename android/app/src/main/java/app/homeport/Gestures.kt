@@ -18,7 +18,7 @@ import kotlin.math.sqrt
  * (while zoomed in, the picture follows the cursor to keep it in the middle).
  *
  * Touch mode: tap = click where you tap, drag = drag there, long press =
- * right click, two fingers = scroll or zoom as above.
+ * right click, two fingers = move the picture when zoomed in, or scroll at 1x.
  */
 class Gestures(context: Context, private val out: Output) {
     interface Output {
@@ -175,8 +175,9 @@ class Gestures(context: Context, private val out: Output) {
         when (twoMode) {
             TwoMode.ZOOM -> out.zoom(if (twoLastDist > 0) d / twoLastDist else 1f, x, y, panX, panY)
             TwoMode.SCROLL -> {
-                // When zoomed in, two fingers move the picture; otherwise they scroll the PC.
-                if (out.isZoomed()) out.zoom(1f, x, y, panX, panY)
+                // In Touch mode while zoomed in, one finger clicks on the PC, so two fingers move the picture;
+                // in Trackpad mode (where one finger moves the pointer and the picture follows) and at 1x, two fingers scroll the PC.
+                if (touchMode && out.isZoomed()) out.zoom(1f, x, y, panX, panY)
                 else out.scroll(-panX * speed, -panY * speed)
             }
             TwoMode.UNDECIDED -> {}

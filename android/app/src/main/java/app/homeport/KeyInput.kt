@@ -8,6 +8,7 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import kotlin.math.min
 
 /** Linux evdev key codes used by the keys bar and the phone keyboard. */
 object Keys {
@@ -47,11 +48,26 @@ object Keys {
         KeyEvent.KEYCODE_PAGE_DOWN -> PAGEDOWN
         else -> null
     }
+
+    /**
+     * Difference between two composing strings: (backspaces in Unicode code points, new suffix to type).
+     * Never splits a surrogate pair so multi-byte characters and spoken symbols stay intact.
+     */
+    fun composingDiff(old: String, new: String): Pair<Int, String> {
+        val lim = min(old.length, new.length)
+        var common = 0
+        while (common < lim && old[common] == new[common]) common++
+        if (common > 0 && old[common - 1].isHighSurrogate()) common--
+        val backspaces = Character.codePointCount(old, common, old.length)
+        return backspaces to new.substring(common)
+    }
 }
 
 /**
- * An invisible view that receives the phone keyboard's typing and sends it to
- * the PC. Suggestions are turned off so each key goes straight through.
+ * An invisible view that receives the phone keyboard's typing (including voice
+ * dictation and word composition) and sends it to the PC. Suggestions are off,
+ * without marking the box as a password field, so the keyboard keeps its voice
+ * microphone button.
  */
 class KeyInput(context: Context, private val sink: Sink) : View(context) {
     interface Sink {
@@ -67,20 +83,18 @@ class KeyInput(context: Context, private val sink: Sink) : View(context) {
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection {
-        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_ACTION_NONE
         return object : BaseInputConnection(this, false) {
-            // Some keyboards still "compose" words even with suggestions off.
-            // Composing text is typed on the PC as it changes; a later change
-            // or the final commit only sends the difference.
+            // Keyboards and voice dictation send in-progress words as composing text and may
+            // revise earlier words; only the difference in code points is sent to the PC.
             private var composing = ""
 
             private fun update(new: String) {
-                val common = composing.commonPrefixWith(new).length
-                repeat(composing.length - common) { sink.key(Keys.BACKSPACE) }
-                val add = new.substring(common)
+                val (backspaces, add) = Keys.composingDiff(composing, new)
+                repeat(backspaces) { sink.key(Keys.BACKSPACE) }
                 if (add.isNotEmpty()) sink.typed(add)
                 composing = new
             }
@@ -102,8 +116,16 @@ class KeyInput(context: Context, private val sink: Sink) : View(context) {
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                repeat(beforeLength.coerceAtMost(64)) { sink.key(Keys.BACKSPACE) }
-                repeat(afterLength.coerceAtMost(64)) { sink.key(Keys.DELETE) }
+                composing = ""
+                repeat(beforeLength.coerceIn(0, 64)) { sink.key(Keys.BACKSPACE) }
+                repeat(afterLength.coerceIn(0, 64)) { sink.key(Keys.DELETE) }
+                return true
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                composing = ""
+                repeat(beforeLength.coerceIn(0, 64)) { sink.key(Keys.BACKSPACE) }
+                repeat(afterLength.coerceIn(0, 64)) { sink.key(Keys.DELETE) }
                 return true
             }
 

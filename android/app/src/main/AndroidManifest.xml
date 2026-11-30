@@ -7,6 +7,8 @@
     <!-- Updating itself from Homeport's update channel. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Passing the phone's microphone to the PC when switched on in the session controls. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:label="${appLabel}"

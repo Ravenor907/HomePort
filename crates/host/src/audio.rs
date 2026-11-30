@@ -21,26 +21,26 @@ const BITRATE: i32 = 128_000;
 // ---------------------------------------------------------------- libpulse --
 
 #[repr(C)]
-struct PaSampleSpec {
-    format: c_int,
-    rate: u32,
-    channels: u8,
+pub(crate) struct PaSampleSpec {
+    pub(crate) format: c_int,
+    pub(crate) rate: u32,
+    pub(crate) channels: u8,
 }
 
 #[repr(C)]
-struct PaBufferAttr {
-    maxlength: u32,
-    tlength: u32,
-    prebuf: u32,
-    minreq: u32,
-    fragsize: u32,
+pub(crate) struct PaBufferAttr {
+    pub(crate) maxlength: u32,
+    pub(crate) tlength: u32,
+    pub(crate) prebuf: u32,
+    pub(crate) minreq: u32,
+    pub(crate) fragsize: u32,
 }
 
-const PA_STREAM_RECORD: c_int = 2;
-const PA_SAMPLE_S16LE: c_int = 3;
+pub(crate) const PA_STREAM_RECORD: c_int = 2;
+pub(crate) const PA_SAMPLE_S16LE: c_int = 3;
 
 unsafe extern "C" {
-    fn pa_simple_new(
+    pub(crate) fn pa_simple_new(
         server: *const c_char,
         name: *const c_char,
         dir: c_int,
@@ -51,8 +51,8 @@ unsafe extern "C" {
         attr: *const PaBufferAttr,
         error: *mut c_int,
     ) -> *mut c_void;
-    fn pa_simple_read(s: *mut c_void, data: *mut c_void, bytes: usize, error: *mut c_int) -> c_int;
-    fn pa_simple_free(s: *mut c_void);
+    pub(crate) fn pa_simple_read(s: *mut c_void, data: *mut c_void, bytes: usize, error: *mut c_int) -> c_int;
+    pub(crate) fn pa_simple_free(s: *mut c_void);
     fn pa_strerror(error: c_int) -> *const c_char;
 }
 
@@ -114,10 +114,10 @@ const OPUS_SET_BITRATE_REQUEST: c_int = 4002;
 const OPUS_SET_DTX_REQUEST: c_int = 4016;
 
 unsafe extern "C" {
-    fn opus_encoder_create(fs: i32, channels: c_int, application: c_int, error: *mut c_int) -> *mut c_void;
+    pub(crate) fn opus_encoder_create(fs: i32, channels: c_int, application: c_int, error: *mut c_int) -> *mut c_void;
     fn opus_encoder_ctl(st: *mut c_void, request: c_int, ...) -> c_int;
-    fn opus_encode(st: *mut c_void, pcm: *const i16, frame_size: c_int, data: *mut u8, max_data_bytes: i32) -> i32;
-    fn opus_encoder_destroy(st: *mut c_void);
+    pub(crate) fn opus_encode(st: *mut c_void, pcm: *const i16, frame_size: c_int, data: *mut u8, max_data_bytes: i32) -> i32;
+    pub(crate) fn opus_encoder_destroy(st: *mut c_void);
 }
 
 struct Encoder(*mut c_void);

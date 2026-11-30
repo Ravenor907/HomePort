@@ -240,6 +240,11 @@ pub enum ClientMsg {
     /// Show another of the PC's screens (an index into [`HostMsg::Screens`]).
     /// Only sent to PCs with [`features::SCREENS`]. Added in 0.6.
     ChooseScreen { index: u32 },
+    /// Start passing the phone's microphone to the PC (Opus packets follow as
+    /// [`DATAGRAM_MIC`] datagrams). Only sent to PCs with [`features::MIC`]. Added in 0.16.
+    MicStart { sample_rate: u32, channels: u8 },
+    /// Stop passing the phone's microphone to the PC. Added in 0.16.
+    MicStop,
 }
 
 /// Shortcuts the phone or another PC can ask for from a menu, for keys that are
@@ -346,6 +351,8 @@ pub mod features {
     pub const SCREENS: u32 = 2;
     /// The PC sends [`super::HostMsg::TextFocus`] (to phones with [`super::caps::TEXT_FOCUS`]). Added in 0.11.
     pub const TEXT_FOCUS: u32 = 4;
+    /// The PC takes [`super::ClientMsg::MicStart`], [`super::ClientMsg::MicStop`] and [`super::DATAGRAM_MIC`]. Added in 0.16.
+    pub const MIC: u32 = 8;
 }
 
 /// One of the PC's screens.
@@ -422,10 +429,12 @@ pub mod caps {
 
 /// Length of the sound in each audio datagram.
 pub const AUDIO_FRAME_MS: u32 = 10;
-/// First byte of an audio datagram (other kinds may follow later).
+/// First byte of an audio datagram (PC speakers -> phone).
 pub const DATAGRAM_AUDIO: u8 = 1;
+/// First byte of a microphone datagram (phone mic -> PC). Added in 0.16.
+pub const DATAGRAM_MIC: u8 = 2;
 
-/// One audio datagram: [`DATAGRAM_AUDIO`], the capture time in µs (u64, little
+/// One audio datagram: [`DATAGRAM_AUDIO`], the capture time in us (u64, little
 /// endian, the PC's clock like video frames), then one Opus packet.
 pub fn audio_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(9 + opus.len());
@@ -435,9 +444,27 @@ pub fn audio_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Reads an audio datagram: (capture time in µs, Opus packet).
+/// Reads an audio datagram: (capture time in us, Opus packet).
 pub fn parse_audio_datagram(d: &[u8]) -> Option<(u64, &[u8])> {
     if d.len() < 9 || d[0] != DATAGRAM_AUDIO {
+        return None;
+    }
+    Some((u64::from_le_bytes(d[1..9].try_into().ok()?), &d[9..]))
+}
+
+/// One microphone datagram: [`DATAGRAM_MIC`], the capture time in us (u64, little
+/// endian), then one Opus packet.
+pub fn mic_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(9 + opus.len());
+    v.push(DATAGRAM_MIC);
+    v.extend_from_slice(&pts_us.to_le_bytes());
+    v.extend_from_slice(opus);
+    v
+}
+
+/// Reads a microphone datagram: (capture time in us, Opus packet).
+pub fn parse_mic_datagram(d: &[u8]) -> Option<(u64, &[u8])> {
+    if d.len() < 10 || d[0] != DATAGRAM_MIC {
         return None;
     }
     Some((u64::from_le_bytes(d[1..9].try_into().ok()?), &d[9..]))
@@ -1080,6 +1107,8 @@ mod tests {
             ClientMsg::Gamepad { pad: 1, state: PadState { buttons: pad::A | pad::GUIDE, lx: -32768, ly: 32767, rx: 5, ry: -5, lt: 255, rt: 1 } },
             ClientMsg::GamepadGone { pad: 3 },
             ClientMsg::ChooseScreen { index: 2 },
+            ClientMsg::MicStart { sample_rate: 48_000, channels: 1 },
+            ClientMsg::MicStop,
         ] {
             assert_eq!(decode_client_msg(&postcard::to_stdvec(&m).unwrap()).unwrap(), m);
         }
@@ -1138,6 +1167,12 @@ mod tests {
         assert_eq!(parse_audio_datagram(&d), Some((123_456, &b"opus"[..])));
         assert_eq!(parse_audio_datagram(&d[..5]), None);
         assert_eq!(parse_audio_datagram(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 1]), None);
+        assert_eq!(parse_mic_datagram(&d), None);
+
+        let m = mic_datagram(654_321, b"voice");
+        assert_eq!(parse_mic_datagram(&m), Some((654_321, &b"voice"[..])));
+        assert_eq!(parse_mic_datagram(&m[..9]), None);
+        assert_eq!(parse_audio_datagram(&m), None);
     }
 
     #[tokio::test]

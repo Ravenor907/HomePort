@@ -323,6 +323,31 @@ pub extern "system" fn Java_app_homeport_Core_chooseScreen<'l>(_: JNIEnv<'l>, _:
     }
 }
 
+/// Starts passing the phone's microphone to the PC.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_micStart<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, sample_rate: jint, channels: jint) {
+    if let Some(s) = unsafe { session(s) } {
+        s.mic_start(sample_rate.max(8000) as u32, channels.clamp(1, 2) as u8);
+    }
+}
+
+/// Stops passing the phone's microphone to the PC.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_micStop<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
+    if let Some(s) = unsafe { session(s) } {
+        s.mic_stop();
+    }
+}
+
+/// Sends one Opus packet of the phone's microphone to the PC.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_sendMic<'l>(env: JNIEnv<'l>, _: JClass<'l>, s: jlong, packet: JByteArray<'l>) {
+    let Some(s) = (unsafe { session(s) }) else { return };
+    if let Ok(bytes) = env.convert_byte_array(&packet) {
+        s.send_mic(&bytes);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_disconnect<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
     if s != 0 {

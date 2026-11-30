@@ -16,6 +16,7 @@ import androidx.compose.animation.core.Animatable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -28,6 +29,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -166,6 +168,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var screenMenu by mutableStateOf(false)
     /** Plays the PC's sound (UI thread only). */
     private var audio: AudioPlayer? = null
+    /** Sends the phone's microphone to the PC when switched on (off by default). */
+    private var canMic by mutableStateOf(false)
+    private var micOn by mutableStateOf(false)
+    private var mic: MicRecorder? = null
+    private var askingMicPermission = false
     private var showHelp by mutableStateOf(false)
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
@@ -175,6 +182,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     /** The file picker is open: leaving for it must not end the session. */
     private var picking = false
     private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
+
+    private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        askingMicPermission = false
+        if (granted) startMic() else toast("Microphone permission was not given.")
+    }
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         picking = false
@@ -364,6 +376,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         pcCursorKnown = false
         textFocusSeen = false; pcTextFocus = false
         cancelKeyboardAsk(null)
+        stopMic(notifyPc = false)
+        canMic = false
         shortcuts = emptyList()
         screens = emptyList()
         phase = Phase.Connecting
@@ -421,7 +435,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                     is Event.WakeInfo -> store.setMacs(id, ev.macs)
                     is Event.Features -> runOnUiThread {
-                        if (attempt == my) shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
+                        if (attempt == my) {
+                            shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
+                            canMic = (ev.bits and Core.FEATURE_MIC) != 0
+                        }
                     }
                     is Event.Screens -> runOnUiThread {
                         if (attempt == my) { screens = ev.screens; currentScreen = ev.current }
@@ -442,8 +459,51 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         audio = null
     }
 
+    private fun startMic() {
+        val s = session
+        if (s == 0L || phase != Phase.Live || !canMic) return
+        stopMic(notifyPc = false)
+        micOn = true
+        mic = MicRecorder(s) { err ->
+            runOnUiThread {
+                micOn = false
+                mic = null
+                if (err != null) toast(err)
+            }
+        }.also { it.start() }
+    }
+
+    private fun stopMic(notifyPc: Boolean = true) {
+        val m = mic
+        mic = null
+        micOn = false
+        m?.stop(notifyPc)
+    }
+
+    private fun toggleMic() {
+        if (micOn) {
+            DevLog.i("panel", "microphone=false")
+            stopMic()
+            return
+        }
+        if (!canMic) {
+            toast("Update Homeport on the PC to use the phone's microphone.")
+            return
+        }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            DevLog.i("panel", "microphone=true")
+            startMic()
+        } else {
+            askingMicPermission = true
+            askMic.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     private fun end(reason: String) {
         DevLog.i("session", "phase=Ended reason=$reason")
+        stopMic(notifyPc = false)
         val s = session
         session = 0
         stopAudio()
@@ -481,8 +541,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     override fun onStop() {
         super.onStop()
         // Leaving the app ends the session, so the PC is never left open
-        // (except for the file picker, which comes straight back).
-        if (!isChangingConfigurations && !picking) finish()
+        // (except for the file picker or the microphone permission prompt, which come straight back).
+        if (!isChangingConfigurations && !picking && !askingMicPermission) finish()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -570,6 +630,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val r = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: android.content.Context, i: Intent) {
                 if (i.action == "app.homeport.DEBUG_VIEW") { logDebugView(); return }
+                if (i.action == "app.homeport.DEBUG_TWO_SLIDE") { debugTwoFingerSlide(i.getFloatExtra("dy", -240f)); return }
                 val f = i.getFloatExtra("f", 1f)
                 val x = i.getFloatExtra("x", root.width / 2f); val y = i.getFloatExtra("y", root.height / 2f)
                 zoom(f, x, y, i.getFloatExtra("px", 0f), i.getFloatExtra("py", 0f))
@@ -577,9 +638,38 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             }
         }
         debugReceiver = r
-        val filter = android.content.IntentFilter("app.homeport.DEBUG_ZOOM").apply { addAction("app.homeport.DEBUG_VIEW") }
+        val filter = android.content.IntentFilter("app.homeport.DEBUG_ZOOM").apply {
+            addAction("app.homeport.DEBUG_VIEW")
+            addAction("app.homeport.DEBUG_TWO_SLIDE")
+        }
         // Debug builds only; exported so adb can send it (Android 14+ requires saying so, or it crashes).
         androidx.core.content.ContextCompat.registerReceiver(this, r, filter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+    }
+
+    /** Debug builds only: feeds a real two-finger vertical slide into Gestures so break-test checks scrolling while zoomed. */
+    private fun debugTwoFingerSlide(totalDy: Float) {
+        val cx = (root.width.takeIf { it > 0 } ?: 1080) / 2f
+        val y0 = (root.height.takeIf { it > 0 } ?: 2340) * 0.6f
+        val t0 = SystemClock.uptimeMillis()
+        val p0 = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val p1 = MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val props = arrayOf(p0, p1)
+        fun coords(x: Float, y: Float) = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f }
+        fun send(dt: Long, action: Int, count: Int, y: Float) {
+            val cs = if (count == 1) arrayOf(coords(cx - 60f, y)) else arrayOf(coords(cx - 60f, y), coords(cx + 60f, y))
+            val ps = if (count == 1) arrayOf(p0) else props
+            val ev = MotionEvent.obtain(t0, t0 + dt, action, count, ps, cs, 0, 0, 1f, 1f, 0, 0, 0, 0)
+            gestures.onTouch(ev)
+            ev.recycle()
+        }
+        send(0L, MotionEvent.ACTION_DOWN, 1, y0)
+        send(10L, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, y0)
+        for (step in 1..8) {
+            send(10L + step * 12L, MotionEvent.ACTION_MOVE, 2, y0 + totalDy * (step / 8f))
+        }
+        val yEnd = y0 + totalDy
+        send(115L, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, yEnd)
+        send(125L, MotionEvent.ACTION_UP, 1, yEnd)
     }
 
     private fun logDebugView() {
@@ -595,6 +685,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         debugReceiver?.let { unregisterReceiver(it) }
         attempt++
         DevLog.i("session", "disconnect (screen closed)")
+        stopMic(notifyPc = true)
         val s = session
         session = 0
         stopAudio()
@@ -1219,8 +1310,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                 }
             }
-            transfers.values.minByOrNull { it.id }?.let {
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { TransferPill(it, transfers.size - 1) }
+            Column(
+                Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (micOn) MicPill()
+                transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
             }
         }
     }
@@ -1241,6 +1337,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 HoldToEnd()
                 Spacer(Modifier.width(8.dp)); AutoKeyboardButton()
+                Spacer(Modifier.width(8.dp)); MicButton()
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
                 IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
@@ -1358,6 +1455,53 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                 }
             }
+        }
+    }
+
+    /** Round microphone toggle beside Automatic keyboard: off by default, green while sending voice to the PC. */
+    @Composable
+    private fun MicButton() {
+        val alpha = if (canMic) 1f else 0.38f
+        Box(
+            Modifier.size(40.dp)
+                .semantics {
+                    contentDescription = "Microphone"
+                    stateDescription = if (micOn) "On" else "Off"
+                    role = Role.Switch
+                }
+                .clickable { toggleMic() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape)
+                    .then(
+                        if (micOn) Modifier.background(GoodGreen)
+                        else Modifier.border(2.dp, Color.White.copy(alpha = 0.6f * alpha), CircleShape),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (micOn) Icons.Default.Mic else Icons.Default.MicOff,
+                    null,
+                    tint = Color.White.copy(alpha = alpha),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+
+    /** Top-center pill shown whenever the phone's microphone is live: one tap mutes it at once. */
+    @Composable
+    private fun MicPill() {
+        Row(
+            Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xE61B5E20))
+                .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Mic, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Mic on · tap to mute", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
     }
 
