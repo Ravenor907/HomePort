@@ -173,6 +173,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var micOn by mutableStateOf(false)
     private var mic: MicRecorder? = null
     private var askingMicPermission = false
+    private var autoMicTried = false
     private var showHelp by mutableStateOf(false)
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
@@ -378,6 +379,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         cancelKeyboardAsk(null)
         stopMic(notifyPc = false)
         canMic = false
+        autoMicTried = false
         shortcuts = emptyList()
         screens = emptyList()
         phase = Phase.Connecting
@@ -438,6 +440,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         if (attempt == my) {
                             shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
                             canMic = (ev.bits and Core.FEATURE_MIC) != 0
+                            maybeAutoStartMic()
                         }
                     }
                     is Event.Screens -> runOnUiThread {
@@ -501,6 +504,21 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
+    /** Starts the phone microphone once per connection when "Turn microphone on automatically" is on. */
+    private fun maybeAutoStartMic() {
+        if (autoMicTried || !store.autoMic || !canMic || micOn || phase != Phase.Live || session == 0L || showHelp) return
+        autoMicTried = true
+        if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            DevLog.i("panel", "microphone=true (auto)")
+            startMic()
+        } else {
+            askingMicPermission = true
+            askMic.launch(android.Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     private fun end(reason: String) {
         DevLog.i("session", "phase=Ended reason=$reason")
         stopMic(notifyPc = false)
@@ -525,7 +543,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         fitVideo()
         synchronized(decLock) {
             val d = decoder ?: return
-            d.configure(f.hevc, f.width, f.height, f.fps)
+            try {
+                d.configure(f.hevc, f.width, f.height, f.fps)
+            } catch (e: Exception) {
+                DevLog.e("decoder", "all decoders failed for ${f.width}x${f.height} hevc=${f.hevc}", e)
+                end("Couldn't start video playback on this device.")
+                return
+            }
         }
         DevLog.i("session", "video format ${f.width}x${f.height} fps=${f.fps} hevc=${f.hevc}")
         if (phase != Phase.Live) {
@@ -535,6 +559,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             placePointer()
             clipboardToPc()
         }
+        maybeAutoStartMic()
         updateSpeed()
     }
 
@@ -1458,35 +1483,41 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
-    /** Round microphone toggle beside Automatic keyboard: off by default, green while sending voice to the PC. */
+    /** Labeled microphone toggle beside Automatic keyboard: on by default, green while sending voice to the PC. */
     @Composable
     private fun MicButton() {
         val alpha = if (canMic) 1f else 0.38f
-        Box(
-            Modifier.size(40.dp)
+        Row(
+            Modifier.height(34.dp)
+                .clip(RoundedCornerShape(17.dp))
+                .then(
+                    if (micOn) Modifier.background(GoodGreen)
+                    else Modifier.border(1.5.dp, Color.White.copy(alpha = 0.6f * alpha), RoundedCornerShape(17.dp)),
+                )
                 .semantics {
                     contentDescription = "Microphone"
                     stateDescription = if (micOn) "On" else "Off"
                     role = Role.Switch
                 }
-                .clickable { toggleMic() },
-            contentAlignment = Alignment.Center,
+                .clickable { toggleMic() }
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                Modifier.size(34.dp).clip(CircleShape)
-                    .then(
-                        if (micOn) Modifier.background(GoodGreen)
-                        else Modifier.border(2.dp, Color.White.copy(alpha = 0.6f * alpha), CircleShape),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (micOn) Icons.Default.Mic else Icons.Default.MicOff,
-                    null,
-                    tint = Color.White.copy(alpha = alpha),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            Icon(
+                if (micOn) Icons.Default.Mic else Icons.Default.MicOff,
+                null,
+                tint = Color.White.copy(alpha = alpha),
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                if (micOn) "Mic on" else "Mic off",
+                color = Color.White.copy(alpha = alpha),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 
@@ -1785,7 +1816,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     @Composable
     private fun GestureHelp() {
-        val close = { showHelp = false; store.gestureHelpSeen = true; updateLayers() }
+        val close = { showHelp = false; store.gestureHelpSeen = true; updateLayers(); maybeAutoStartMic() }
         Box(Modifier.fillMaxSize().clickable { close() }, contentAlignment = Alignment.Center) {
             Card(Modifier.widthIn(max = 640.dp).padding(24.dp).clickable(enabled = false) {}) {
                 Column(Modifier.padding(20.dp)) {

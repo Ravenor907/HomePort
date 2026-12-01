@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -878,6 +880,7 @@ class MainActivity : AppCompatActivity() {
         var autoKb by remember { mutableStateOf(store.autoKeyboard) }
         var latency by remember { mutableStateOf(store.showLatency) }
         var mutePc by remember { mutableStateOf(store.mutePc) }
+        var autoMic by remember { mutableStateOf(store.autoMic) }
         var autoUpdate by remember { mutableStateOf(store.autoUpdate) }
         val qualities = listOf(
             Triple("Best", 25000, 60), Triple("Balanced", 12000, 60), Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
@@ -930,6 +933,17 @@ class MainActivity : AppCompatActivity() {
                     supportingContent = { Text("The PC's sound plays only on this phone. Its speakers come back on when you disconnect.") },
                     leadingContent = { Icon(Icons.AutoMirrored.Filled.VolumeOff, null) },
                     trailingContent = { Switch(mutePc, { mutePc = it; store.mutePc = it }) },
+                )
+                ListItem(
+                    headlineContent = { Text("Turn microphone on automatically") },
+                    supportingContent = { Text("Send this phone's microphone to the PC as soon as you connect. Tap the green Mic bar to mute anytime.") },
+                    leadingContent = { Icon(Icons.Default.Mic, null) },
+                    trailingContent = { Switch(autoMic, null) },
+                    modifier = Modifier.toggleable(
+                        value = autoMic,
+                        role = Role.Switch,
+                        onValueChange = { autoMic = it; store.autoMic = it },
+                    ),
                 )
                 SectionTitle("Security")
                 ListItem(

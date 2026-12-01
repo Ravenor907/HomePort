@@ -791,9 +791,9 @@ wakes() { grep -c " ${DEVIP:-.*} [0-9]* ffffffffffff$mac" "$W/wake.log"; }   # w
 crash_since=$(sh_ date "'+%m-%d %H:%M:%S.000'" | tr -d '\r')
 sh_ pm uninstall $PKG >/dev/null 2>&1
 $A -s "$S" install -r "$APK" >/dev/null 2>&1 || finish "FAIL: the test copy didn't install"
-# The test copy starts with "Confirm before waking a PC" off: on a device with a screen lock the wake would
-# otherwise stop at the fingerprint or pattern question, which a test can't answer. (The real app is untouched.)
-printf '%s\n' '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>' '<map><boolean name="confirmWake" value="false" /></map>' > "$W/prefs.xml"
+# The test copy starts with "Confirm before waking a PC" and "Turn microphone on automatically" off:
+# tests U1-U11 keep the top edge uncluttered and test manual mic in U12 before U13 enables autoMic. (The real app is untouched.)
+printf '%s\n' '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>' '<map><boolean name="confirmWake" value="false" /><boolean name="autoMic" value="false" /></map>' > "$W/prefs.xml"
 $A -s "$S" push "$W/prefs.xml" /data/local/tmp/hp-prefs.xml >/dev/null 2>&1; rm -f "$W/prefs.xml"
 sh_ "chmod 644 /data/local/tmp/hp-prefs.xml; run-as $PKG sh -c 'mkdir -p shared_prefs && cp /data/local/tmp/hp-prefs.xml shared_prefs/homeport.xml'; rm -f /data/local/tmp/hp-prefs.xml"
 sh_ "run-as $PKG cat shared_prefs/homeport.xml" 2>/dev/null | grep -q confirmWake || finish "FAIL: couldn't prepare the test copy's settings"
@@ -907,6 +907,25 @@ sleep 3; seen "Hide"; r=$?; [ "$r" = 1 ]; check $? "Connecting to a PC with a fo
 mine; sh_ input tap $px $py; waitfor "Hide" 4; check $? "The first tap then opens the keyboard"
 tf false; gonein "Hide" 8; check $? "and it closes when the box loses focus"
 card "End Session (hold)" -h; sleep 1.5
+if [ -n "$UP" ]; then
+  sh_ pm grant $PKG android.permission.RECORD_AUDIO >/dev/null 2>&1
+  need "Settings"; sleep 0.6
+  for _ in 1 2 3; do
+    seen "Turn microphone on automatically" && break
+    mine; sh_ input swipe $((SW/2)) $((SH*4/5)) $((SW/2)) $((SH/3)) 250; sleep 0.6
+  done
+  need "Turn microphone on automatically"; sleep 0.3
+  need "Back"; sleep 0.6
+  m=$(mark); need "Break Test PC"
+  connected_since "$m" 25; check $? "U13 auto-mic: reconnecting with setting on works" "${SECS:-?} s"
+  sleep 2
+  seen "Mic on · tap to mute" && since $((m+1)) | grep -q 'test mic: start' && since $((m+1)) | grep -q 'test mic: packet'
+  check $? "U13 auto-mic: microphone turns on automatically at connect" "pill shown, start+packet logged" "pill=$(seen 'Mic on · tap to mute' && echo yes || echo no), log=$(since $((m+1)) | grep 'test mic:' | tr '\n' ';')"
+  m=$(mark); tapon "Mic on · tap to mute"; sleep 1
+  ! seen "Mic on · tap to mute" && since $((m+1)) | grep -q 'test mic: stop'
+  check $? "U13 auto-mic: tapping top bar mutes auto-started mic"
+  card "End Session (hold)" -h; sleep 1.5
+fi
 
 note "Break test 9 of 10: hold the icon to wake (test PC switched off)"
 stop_host

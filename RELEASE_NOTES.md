@@ -1,10 +1,14 @@
+## HomePort 0.17
+
 **New**
-- Microphone pass-through: tap the round microphone button at the top of the phone's controls to use your phone as the PC's live microphone for calls, voice chat and games. It stays off until switched on, uses the phone's echo cancellation so PC sound does not feed back, and shows a green "Mic on · tap to mute" bar at the top for one-tap muting.
-- Voice typing on the phone keyboard: Samsung Keyboard, Gboard and other Android keyboards now show their voice-dictation microphone key while typing to the PC.
+- Automatic microphone pass-through is ON by default, with a **Turn microphone on automatically** setting under **Sound** and a labeled **Mic on** / **Mic off** button in **Controls**.
 
 **Fixed**
-- Two-finger scrolling on the phone now scrolls the PC even while zoomed in (including upright full-screen mode and pinched-in sideways view), without having to pinch out first.
+- Hardware video decoder fallback on tablets and phones that reject low-latency or tuned decoder formats (such as the Galaxy Tab S9 FE).
+- Real PC hostname detection inside Flatpak via `/proc/sys/kernel/hostname` for new installs instead of defaulting to `SteamOS PC`.
+- Clean `SIGTERM` shutdown when running `homeport run` outside systemd.
 
 **Install**
-- Both the phone and the PC need 0.16 for microphone pass-through; voice typing and scrolling while zoomed only need the 0.16 phone update. Installed PCs, handhelds, phones and TV wake helpers update themselves from the update site.
-- New installs: `Homeport-0.16.flatpak` for a PC or handheld, `Homeport-0.16.apk` for a phone, `Homeport-Wake-Helper-0.16.apk` for a TV.
+- PC: `Homeport-0.17.flatpak`
+- Phone and tablet: `Homeport-0.17.apk`
+- Android TV Wake Helper: `Homeport-Wake-Helper-0.17.apk`

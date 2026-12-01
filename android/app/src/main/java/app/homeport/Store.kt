@@ -161,6 +161,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("autoKeyboard", true)
         set(v) = prefs.edit().putBoolean("autoKeyboard", v).apply()
 
+    /** Turn the phone's microphone on automatically when connecting to a PC that supports it. */
+    var autoMic: Boolean
+        get() = prefs.getBoolean("autoMic", true)
+        set(v) = prefs.edit().putBoolean("autoMic", v).apply()
+
     var handleYFraction: Float
         get() = prefs.getFloat("handleYFraction", 0.5f)
         set(v) = prefs.edit().putFloat("handleYFraction", v).apply()

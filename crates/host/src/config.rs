@@ -131,13 +131,23 @@ pub struct Settings {
     pub auto_update: bool,
 }
 
+/// Reads the system hostname from `/etc/hostname` or `/proc/sys/kernel/hostname`
+/// (inside a Flatpak `/etc/hostname` isn't mapped, while `/proc` still has it).
+fn host_name_from(paths: &[&Path]) -> String {
+    paths
+        .iter()
+        .find_map(|p| {
+            fs::read_to_string(p)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("localhost") && !s.eq_ignore_ascii_case("localhost.localdomain"))
+        })
+        .unwrap_or_else(|| "SteamOS PC".into())
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        let name = fs::read_to_string("/etc/hostname")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "SteamOS PC".into());
+        let name = host_name_from(&[Path::new("/etc/hostname"), Path::new("/proc/sys/kernel/hostname")]);
         Self { name, accept_connections: true, use_relays: true, notifications: true, max_kbps: 40_000, auto_update: true }
     }
 }
@@ -385,5 +395,21 @@ mod tests {
         assert!(l.remove("abc").is_empty(), "too-short id prefixes must not match");
         assert_eq!(l.remove("My Pixel").len(), 1);
         assert!(l.devices.is_empty());
+    }
+
+    #[test]
+    fn host_name_falls_back_through_proc_hostname() {
+        let p = temp_paths("hostname");
+        let dir = p.state;
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing");
+        let proc_like = dir.join("kernel-hostname");
+        fs::write(&proc_like, "steamdeck\n").unwrap();
+        let etc_like = dir.join("etc-hostname");
+        fs::write(&etc_like, "Main PC\n").unwrap();
+
+        assert_eq!(host_name_from(&[&missing, &proc_like]), "steamdeck");
+        assert_eq!(host_name_from(&[&etc_like, &proc_like]), "Main PC");
+        assert_eq!(host_name_from(&[&missing]), "SteamOS PC");
     }
 }

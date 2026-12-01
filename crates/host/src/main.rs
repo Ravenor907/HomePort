@@ -106,10 +106,14 @@ async fn real_main() -> Result<()> {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = term.recv() => {}
             }
-            server.disconnect("Homeport on the PC was stopped.").await;
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            server.endpoint.close().await;
-            Ok(())
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                server.disconnect("Homeport on the PC was stopped.").await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                server.endpoint.close().await;
+            })
+            .await;
+            let _ = std::fs::remove_file(homeport_control::socket_path());
+            std::process::exit(0);
         }
         Some("pair") => pair(&paths),
         Some("autostart") => match args.get(1).map(String::as_str) {
