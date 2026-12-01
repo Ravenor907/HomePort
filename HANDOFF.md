@@ -1,5 +1,5 @@
 # HomePort hand-off: read this to take over (kept current after every finished task)
-**Last updated:** 2026-11-30 16:57: **0.16 released and live** on GitHub (`v0.16`) and the update site (`2c2dd79` on `main`).
+**Last updated:** 2026-12-01 13:25: **0.17 released and live** on GitHub (`v0.17`) and the update site (`06ca01e` on `main`).
 **On the Desktop:** ~/Desktop/Handoffs/HomePort.md links here. Off-PC copy: Ravenor907/Random handoffs/HomePort.md.
 **Owner:** Ravenor907 (non-technical; follow ~/.claude/CLAUDE.md). Full detail: docs/handoffs/2026-11-30-history.md (and earlier dated files in docs/handoffs/).
 
@@ -8,22 +8,21 @@ Routine steps (checks, release, installs) on a lighter model at low effort. Desi
 
 ## 1. Where things stand
 - **HomePort:** control a SteamOS PC from an Android phone or another PC (`README.md`). Repo `github.com/Ravenor907/HomePort`, branch `main`.
-- **Released: 0.16 (2026-11-30 16:56, commit `2c2dd79`), on GitHub (`v0.16`) and on the update site (`Ravenor907/HomePort-updates` `v0.16`, `latest.json` verified showing `0.16`).**
-  - **Scrolling while zoomed (`Gestures.kt`):** two-finger slide in Trackpad mode now always scrolls the PC even while zoomed in (including upright full-screen mode and pinched-in sideways view), without having to pinch out first.
-  - **Voice typing (`KeyInput.kt`):** removed `TYPE_TEXT_VARIATION_VISIBLE_PASSWORD` so Samsung Keyboard and Gboard show their voice-dictation microphone button; composing revisions count Unicode code points cleanly.
-  - **Microphone pass-through (`MicRecorder.kt`, `crates/proto`, `crates/host/src/mic.rs`, `mic.c`):** off by default; tapping the round Microphone button in the phone controls streams Opus audio (`VOICE_COMMUNICATION` echo-cancelled) to a virtual PipeWire source (`"Phone Microphone (Homeport)"`) on the PC, with a `"Mic on · tap to mute"` top bar.
-- **Evidence on `2c2dd79`:**
-  - `~/.claude/hooks/run-checks.sh` passed in 71 s (`clippy`, all Rust workspace tests, PC debug build, Android debug build, `cargo audit`, `cargo deny`, `cargo shear`: 0 issues).
-  - `cargo test -p homeport-host mic::tests` passed end to end against PipeWire.
-  - `TARGET=emu tools/break-test.sh` passed upright (54 ok, 0 fail, including `U10` zoomed two-finger scroll, `U11` keyboard field, `U12` live Opus mic stream and mute) and `SIDEWAYS=1` passed (21 ok, 0 fail).
-  - **Installed:** signed `0.16` is installed on **Main PC** (16:33), **S25** (16:33), **Spare PC** (16:50), **Lenovo tablet** (16:50), and **TCL TV** Wake Helper (16:50).
-  - **Not yet installed:** **Galaxy Tab S9 FE** (unreachable on `adb` at 16:50; will update itself from the update site or can be installed once Wireless debugging / USB is enabled).
+- **Released: 0.17 (2026-12-01, commit `06ca01e`), on GitHub (`v0.17`) and on the update site (`Ravenor907/HomePort-updates` `v0.17`, `latest.json` verified showing `0.17`).**
+  - **Automatic microphone pass-through (`Store.kt`, `MainActivity.kt`, `SessionActivity.kt`):** ON by default, with a **Turn microphone on automatically** setting under **Sound** and a labeled `Mic on` / `Mic off` button in **Controls**.
+  - **Tab S9 FE video decoder fix (`Decoder.kt`, `SessionActivity.kt`):** progressive fallback when tuned or low-latency decoder formats fail `configure` (verified live on Tab S9 FE).
+  - **Flatpak hostname (`crates/host/src/config.rs`):** falls back to `/proc/sys/kernel/hostname` when `/etc/hostname` is missing so fresh installs announce the real PC name instead of `"SteamOS PC"`.
+  - **Clean `SIGTERM` shutdown (`crates/host/src/main.rs`):** `homeport run` exits cleanly within 2 s on `SIGTERM` outside systemd and cleans up its control socket.
+- **Evidence on `06ca01e`:**
+  - `~/.claude/hooks/run-checks.sh` passed (`clippy`, all Rust workspace tests, PC debug build, Android debug build, `cargo audit`, `cargo deny`, `cargo shear`: 0 issues).
+  - `TARGET=emu tools/break-test.sh` passed upright (`0` fail, including `U12` mic stream/mute and `U13` auto-mic).
+  - **Installed:** signed `0.17` is installed on **Main PC** (`Version: 0.17`, service restarted), **Tab S9 FE** (`versionCode=17`, plus `Homeport-0.17.apk` pushed to `/sdcard/Download/`), **Lenovo tablet** (`versionCode=17`), and **TCL TV** Wake Helper (`versionCode=17`).
+  - **Not yet installed:** **Spare PC** (`192.168.1.230` unreachable over SSH, likely asleep/off) and **S25 Ultra** (not visible over ADB or mDNS); both can update from `0.17` on the update site or from `~/.cache/homeport/builders/Homeport-0.17-06ca01e.*`.
 
 ## 2. Next steps, in order
-1. **Tab S9 FE 0.16 install (when reachable):** install `~/.cache/homeport/builders/Homeport-0.16-2c2dd79.apk` (or let it auto-update from `0.16` on the update site).
-2. **Real-hand S25 verification:** confirm Samsung Keyboard's voice-dictation mic key and live mic pass-through into a call/app on Main PC feel clean.
-3. **Small polish backlog:** inside Flatpak `/etc/hostname` is missing so PCs announce `"SteamOS PC"` instead of their real name (`Main PC`, `Spare PC`); `homeport run` ignores SIGTERM outside the service (row 10); one-time `cargo fmt` pass + check in `tools/check.sh`.
-4. **Weekly method review** (`~/Projects/Random/tasks/method-review-due.md`, due 2026-11-29): run when the owner asks.
+1. **Spare PC and S25 Ultra `0.17` install (when reachable):** install `~/.cache/homeport/builders/Homeport-0.17-06ca01e.flatpak` (or run `homeport update`) on **Spare PC**, and let **S25 Ultra** update in-app from the `0.17` update site or install `Homeport-0.17-06ca01e.apk` over ADB.
+2. **Small polish backlog:** one-time `cargo fmt` pass + check in `tools/check.sh`.
+3. **Weekly method review** (`~/Projects/Random/tasks/method-review-due.md`, due 2026-11-29): run when the owner asks.
 
 ## 3. One-command tools
 - `tools/check.sh`: clippy, workspace tests, PC debug build, Android debug build in `/tmp/homeport-build`.
@@ -41,7 +40,6 @@ Routine steps (checks, release, installs) on a lighter model at low effort. Desi
 ## 5. Other locations
 - Signing keys: `~/.config/homeport/android-signing.keystore` + `.pass`, Flatpak GPG `~/.config/homeport/flatpak-gpg` (names only; encrypted backups in `~/Projects/Random/vault/`).
 - Toolchain: `~/.local/share/homeport-toolchain`. Installed Flatpak data: `~/.var/app/io.github.ravenor907.Homeport/`.
-- Old merged 0.15 worktrees under `~/Projects/Homeport-wt/` (`touch-014`, `emu-target`, `upright-full`, `pc-pointer`, `inapp-decode`): all merged into `main`, safe to remove later.
 
 ## 6. How to rebuild on a new machine
 Clone `https://github.com/Ravenor907/HomePort.git` (`main`). Create the `homeport-build` Debian 13 distrobox (`README.md`, plus `libavcodec-dev libavutil-dev libswscale-dev ffmpeg mesa-va-drivers`), run `tools/setup-android-toolchain.sh`, restore the signing keys from the vault into `~/.config/homeport/`, and verify with `tools/check.sh` and `TARGET=emu tools/break-test.sh`.
