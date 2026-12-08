@@ -1,3 +1,12 @@
+## HomePort 0.18
+
+**New**
+- The microphone indicator is now a small green dot at the top centre of the session screen, while the phone's microphone is on. Tap it to mute. It replaces the wide green "Mic on" bar.
+
+**Install**
+- PC: `Homeport-0.18.flatpak`
+- Phone: `Homeport-0.18.apk`
+
 ## HomePort 0.17
 
 **New**

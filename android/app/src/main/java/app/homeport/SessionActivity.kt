@@ -1340,7 +1340,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (micOn) MicPill()
                 transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
             }
         }
@@ -1366,6 +1365,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
                 IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+            }
+            if (micOn) {
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 8.dp)
+                        .size(20.dp).clip(CircleShape).background(GoodGreen)
+                        .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
+                )
             }
             Column(
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
@@ -1521,19 +1527,15 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
-    /** Top-center pill shown whenever the phone's microphone is live: one tap mutes it at once. */
+    /** Top-center green dot shown whenever the phone's microphone is live: one tap mutes it at once. */
     @Composable
     private fun MicPill() {
-        Row(
-            Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xE61B5E20))
+        Box(
+            Modifier.size(20.dp)
+                .clip(CircleShape)
+                .background(GoodGreen)
                 .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Mic, null, tint = Color.White, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Mic on · tap to mute", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        }
+        )
     }
 
     /** A small round End Session button: hold it for 3 s (a ring fills) so it can't end the session by accident. */
