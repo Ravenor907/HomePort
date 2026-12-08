@@ -1,3 +1,12 @@
+## HomePort 0.19
+
+**New**
+- Scroll settings in the session controls: a speed slider (0.25x to 3x) and an invert-direction toggle for natural scrolling.
+
+**Install**
+- PC: `Homeport-0.19.flatpak`
+- Phone: `Homeport-0.19.apk`
+
 ## HomePort 0.18
 
 **New**
