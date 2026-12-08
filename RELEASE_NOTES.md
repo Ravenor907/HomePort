@@ -1,7 +1,7 @@
 ## HomePort 0.19
 
 **New**
-- Scroll settings in the session controls: a speed slider (0.25x to 3x) and an invert-direction toggle for natural scrolling.
+- Scroll settings in the session controls: a speed slider (0.5x to 2.5x) and an invert-direction toggle for natural scrolling.
 
 **Install**
 - PC: `Homeport-0.19.flatpak`
