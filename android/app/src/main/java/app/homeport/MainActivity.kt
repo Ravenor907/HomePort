@@ -874,6 +874,8 @@ class MainActivity : AppCompatActivity() {
     private fun SettingsScreen(onBack: () -> Unit, onAddHelper: () -> Unit) {
         var touch by remember { mutableStateOf(store.touchMode) }
         var speed by remember { mutableFloatStateOf(store.pointerSpeed) }
+        var scrollSpeed by remember { mutableFloatStateOf(store.scrollSpeed) }
+        var scrollInv by remember { mutableStateOf(store.scrollInverted) }
         var quality by remember { mutableIntStateOf(store.kbps) }
         var lock by remember { mutableStateOf(store.appLock) }
         var confirmWake by remember { mutableStateOf(store.confirmWake) }
@@ -906,6 +908,19 @@ class MainActivity : AppCompatActivity() {
                         Slider(speed, { speed = it }, valueRange = 0.5f..2.5f, onValueChangeFinished = { store.pointerSpeed = speed })
                     },
                     leadingContent = { Icon(Icons.Default.Mouse, null) },
+                )
+                ListItem(
+                    headlineContent = { Text("Scroll speed") },
+                    supportingContent = {
+                        Slider(scrollSpeed, { scrollSpeed = it }, valueRange = 0.5f..2.5f, onValueChangeFinished = { store.scrollSpeed = scrollSpeed })
+                    },
+                    leadingContent = { Icon(Icons.Default.SwapVert, null) },
+                )
+                ListItem(
+                    headlineContent = { Text("Invert scroll direction") },
+                    supportingContent = { Text("Slide fingers up to scroll up (natural scrolling).") },
+                    leadingContent = { Icon(Icons.Default.ArrowUpward, null) },
+                    trailingContent = { Switch(scrollInv, { scrollInv = it; store.scrollInverted = it }) },
                 )
                 ListItem(
                     headlineContent = { Text("Open the keyboard automatically") },

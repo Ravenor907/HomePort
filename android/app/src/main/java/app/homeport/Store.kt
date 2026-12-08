@@ -1,6 +1,7 @@
 package app.homeport
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,7 +17,7 @@ data class Helper(val id: String, val name: String)
  * Excluded from cloud backup and device transfer (see res/xml/no_backup.xml).
  */
 class Store(context: Context) {
-    private val prefs = context.getSharedPreferences("homeport", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = context.getSharedPreferences("homeport", Context.MODE_PRIVATE)
 
     @Synchronized
     fun secretKey(): ByteArray {
@@ -117,6 +118,16 @@ class Store(context: Context) {
     var pointerSpeed: Float
         get() = prefs.getFloat("pointerSpeed", 1f)
         set(v) = prefs.edit().putFloat("pointerSpeed", v).apply()
+
+    /** Scroll speed multiplier for two-finger scrolling. */
+    var scrollSpeed: Float
+        get() = prefs.getFloat("scrollSpeed", 1f)
+        set(v) = prefs.edit().putFloat("scrollSpeed", v).apply()
+
+    /** Invert the vertical scroll direction (natural scrolling). */
+    var scrollInverted: Boolean
+        get() = prefs.getBoolean("scrollInverted", false)
+        set(v) = prefs.edit().putBoolean("scrollInverted", v).apply()
 
     /** Ask for the phone's fingerprint/face/screen lock before waking a PC. */
     var confirmWake: Boolean

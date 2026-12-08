@@ -776,7 +776,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     /** Sliding across the picture moves the cursor across the PC screen, times the speed setting. */
     private fun updateSpeed() {
-        if (picW > 0) gestures.speed = videoW / picW.toFloat() * store.pointerSpeed
+        if (picW > 0) {
+            val s = videoW / picW.toFloat()
+            gestures.speed = s * store.pointerSpeed
+            gestures.scrollSpeed = store.scrollSpeed
+            gestures.scrollInverted = store.scrollInverted
+        }
     }
 
     private fun maxZoom() = if (portrait) max(5f, 2f * fillZoom) else 5f

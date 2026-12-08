@@ -40,6 +40,10 @@ class Gestures(context: Context, private val out: Output) {
     var touchMode = false
     /** View pixels → PC pixels for trackpad movement. */
     var speed = 1f
+    /** Scroll speed multiplier for two-finger scrolling. */
+    var scrollSpeed = 1f
+    /** Invert the vertical scroll direction. */
+    var scrollInverted = false
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val dp = context.resources.displayMetrics.density
@@ -178,7 +182,11 @@ class Gestures(context: Context, private val out: Output) {
                 // In Touch mode while zoomed in, one finger clicks on the PC, so two fingers move the picture;
                 // in Trackpad mode (where one finger moves the pointer and the picture follows) and at 1x, two fingers scroll the PC.
                 if (touchMode && out.isZoomed()) out.zoom(1f, x, y, panX, panY)
-                else out.scroll(-panX * speed, -panY * speed)
+                else {
+                    val sx = -panX
+                    val sy = if (scrollInverted) panY else -panY
+                    out.scroll(sx * speed * scrollSpeed, sy * speed * scrollSpeed)
+                }
             }
             TwoMode.UNDECIDED -> {}
         }
