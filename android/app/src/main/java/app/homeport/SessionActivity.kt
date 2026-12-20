@@ -55,6 +55,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -101,6 +103,9 @@ private const val END_HOLD_MS = 1000
 private const val LEFT_BUTTON = 272
 /** The automatic keyboard opens only after no finger has touched the screen for this long. */
 private const val KB_REST_MS = 700L
+
+/** The PC-actions row, set apart from the phone-side buttons. */
+private val PcBlue = Color(0xFF9CB8FF)
 
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private enum class Phase { Connecting, Live, Ended }
@@ -159,6 +164,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var imeSeen = false
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
+    /** The PC's own actions (id to label), asked for when the controls open; empty for older PCs. */
+    private var pcActions by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    private var actionRunning by mutableStateOf<String?>(null)
+    private var actionsAsked = false
     /** Shortcuts the PC offers (by number, see Core.SHORTCUTS); PCs before 0.6 offer none. */
     private var shortcuts by mutableStateOf<List<Int>>(emptyList())
     private var shortcutMenu by mutableStateOf(false)
@@ -1374,13 +1383,22 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // While the microphone is live: a small green dot at the top; one tap mutes it.
+                if (micOn && !panelOpen) {
+                    Box(
+                        Modifier.size(20.dp).clip(CircleShape).background(GoodGreen)
+                            .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
+                            .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
+                    )
+                }
                 transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
             }
         }
     }
 
     /**
-     * The controls: End Session, latency and close on top, then ten options in two rows of five.
+     * The controls: End Session, latency and close on top, then two rows of five options (typing
+     * and clipboard; the view and settings) and a third row with the PC's own actions, if it has any.
      * A card beside the handle, both ways up; it scrolls if the screen is too short.
      */
     @Composable
@@ -1400,18 +1418,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 if (store.showLatency) LatencyChip()
                 IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
             }
-            if (micOn) {
-                Box(
-                    Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 8.dp)
-                        .size(20.dp).clip(CircleShape).background(GoodGreen)
-                        .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
-                        .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
-                )
-            }
             Column(
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                LaunchedEffect(Unit) { askPcActions() }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OptionButton(Icons.Default.Keyboard, "Keyboard", Modifier.weight(1f), active = keysVisible) {
                         setKeyboard(!keysVisible)
@@ -1478,9 +1489,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         }
                     }
                     OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); fit() }
-                    OptionButton(Icons.Default.HighQuality, "Quality", Modifier.weight(1f)) { DevLog.i("panel", "Quality opened"); panelOpen = false; showQuality = true; updateLayers() }
+                    OptionButton(Icons.Default.Settings, "Settings", Modifier.weight(1f)) { DevLog.i("panel", "Settings opened"); panelOpen = false; showQuality = true; updateLayers() }
                     OptionButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
                 }
+                if (pcActions.isNotEmpty()) PcActionsRow()
             }
         }
     }
@@ -1604,6 +1616,83 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round))
                 }
             }
+        }
+    }
+
+    /** Asks the PC for its actions once per session (on a worker thread; older PCs just have none). */
+    private fun askPcActions() {
+        if (actionsAsked) return
+        val id = intent.getStringExtra("id") ?: return
+        actionsAsked = true
+        thread {
+            val list = try {
+                Core.pcActions(Core.client(store), id).lines().filter { it.isNotBlank() }.mapNotNull {
+                    val parts = it.split("\t", limit = 2)
+                    if (parts.size == 2) parts[0] to parts[1] else null
+                }
+            } catch (e: Exception) {
+                DevLog.i("actions", "none: ${e.message}")
+                emptyList()
+            }
+            runOnUiThread { pcActions = list }
+        }
+    }
+
+    private fun runPcAction(actionId: String, label: String) {
+        val id = intent.getStringExtra("id") ?: return
+        if (actionRunning != null) return
+        DevLog.i("panel", "PC action $actionId")
+        actionRunning = actionId
+        toast("$label\u2026")
+        thread {
+            val msg = try {
+                Core.runPcAction(Core.client(store), id, actionId).ifBlank { "$label: done" }
+            } catch (e: Exception) {
+                DevLog.w("actions", "$actionId failed: ${e.message}")
+                "$label didn't work: ${e.message ?: "something went wrong."}"
+            }
+            runOnUiThread { actionRunning = null; toast(msg) }
+        }
+    }
+
+    private fun actionIcon(id: String, label: String): ImageVector {
+        val t = "$id $label".lowercase()
+        return when {
+            "game" in t -> Icons.Default.SportsEsports
+            Regex("\\bai\\b").containsMatchIn(t) -> Icons.Default.Psychology
+            "sleep" in t || "power" in t || "shut" in t -> Icons.Default.PowerSettingsNew
+            else -> Icons.Default.PlayArrow
+        }
+    }
+
+    /** Third row: the PC's actions as buttons (up to five; more go under "More"). */
+    @Composable
+    private fun PcActionsRow() {
+        var more by remember { mutableStateOf(false) }
+        val shown = if (pcActions.size <= 5) pcActions else pcActions.take(4)
+        val rest = pcActions.drop(shown.size)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            shown.forEach { (id, label) ->
+                OptionButton(
+                    actionIcon(id, label), label, Modifier.weight(1f),
+                    active = actionRunning == id, enabled = actionRunning == null, tint = PcBlue,
+                ) { runPcAction(id, label) }
+            }
+            if (rest.isNotEmpty()) {
+                Box(Modifier.weight(1f)) {
+                    OptionButton(Icons.Default.MoreHoriz, "More", Modifier.fillMaxWidth(), enabled = actionRunning == null, tint = PcBlue) { more = true }
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        rest.forEach { (id, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                leadingIcon = { Icon(actionIcon(id, label), null) },
+                                onClick = { more = false; runPcAction(id, label) },
+                            )
+                        }
+                    }
+                }
+            }
+            repeat(5 - shown.size - (if (rest.isNotEmpty()) 1 else 0)) { Spacer(Modifier.weight(1f)) }
         }
     }
 
@@ -1789,36 +1878,92 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         OutlinedButton(onClick = { finish() }, Modifier.fillMaxWidth()) { Text("Back", color = Color.White) }
                     }
                 }
-                showQuality -> QualityPicker()
+                showQuality -> SessionSettings()
                 showHelp -> GestureHelp()
             }
         }
     }
 
+    /**
+     * Settings while connected: picture quality and the settings that matter mid-session, all saved
+     * like the home screen's Settings (which has the rest: helpers, security, updates).
+     */
     @Composable
-    private fun QualityPicker() {
-        Box(Modifier.fillMaxSize().clickable { showQuality = false; updateLayers() }, contentAlignment = Alignment.Center) {
-            Card(Modifier.widthIn(max = 420.dp).padding(24.dp).clickable(enabled = false) {}) {
-                Column(Modifier.padding(20.dp)) {
-                    Text("Picture quality", style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(8.dp))
-                    QUALITIES.forEach { (label, kbps, fps) ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
-                                store.kbps = kbps; store.fps = fps
-                                DevLog.i("panel", "Quality choice $label kbps=$kbps fps=$fps")
-                                if (session != 0L) Core.setQuality(session, kbps, fps)
-                                showQuality = false; updateLayers()
-                            }.padding(vertical = 10.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(store.kbps == kbps, null)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(label, style = MaterialTheme.typography.titleMedium)
-                                Text(qualityLabel(kbps, fps), style = MaterialTheme.typography.bodySmall)
+    private fun SessionSettings() {
+        val close = { showQuality = false; updateLayers() }
+        var quality by remember { mutableIntStateOf(store.kbps) }
+        var fixedCur by remember { mutableStateOf(store.fixedCursor) }
+        var speed by remember { mutableFloatStateOf(store.pointerSpeed) }
+        var scrollSpeed by remember { mutableFloatStateOf(store.scrollSpeed) }
+        var scrollInv by remember { mutableStateOf(store.scrollInverted) }
+        var autoMic by remember { mutableStateOf(store.autoMic) }
+        var mutePc by remember { mutableStateOf(store.mutePc) }
+        var latency by remember { mutableStateOf(store.showLatency) }
+        @Composable
+        fun Toggle(icon: ImageVector, title: String, note: String?, on: Boolean, set: (Boolean) -> Unit) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .toggleable(value = on, role = Role.Switch, onValueChange = set)
+                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, null, Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    if (note != null) Text(note, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(on, null)
+            }
+        }
+        @Composable
+        fun Heading(t: String) = Text(
+            t, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 2.dp),
+        )
+        Box(Modifier.fillMaxSize().clickable { close() }, contentAlignment = Alignment.Center) {
+            Card(Modifier.widthIn(max = 460.dp).padding(16.dp).clickable(enabled = false) {}) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        IconButton(onClick = close) { Icon(Icons.Default.Close, "Close") }
+                    }
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        Heading("Picture quality")
+                        QUALITIES.forEach { (label, kbps, fps) ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                                    quality = kbps; store.kbps = kbps; store.fps = fps
+                                    DevLog.i("panel", "Quality choice $label kbps=$kbps fps=$fps")
+                                    if (session != 0L) Core.setQuality(session, kbps, fps)
+                                }.padding(vertical = 6.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(quality == kbps, null)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                    Text(qualityLabel(kbps, fps), style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
+                        Heading("Pointer and scrolling")
+                        Text("Pointer speed", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+                        Slider(speed, { speed = it }, valueRange = 0.25f..1.5f, onValueChangeFinished = { store.pointerSpeed = speed }, modifier = Modifier.padding(horizontal = 8.dp))
+                        Text("Scroll speed: ${"%.2f".format(scrollSpeed)}x", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp))
+                        Slider(scrollSpeed, { scrollSpeed = it }, valueRange = 0.05f..0.75f, onValueChangeFinished = { store.scrollSpeed = scrollSpeed }, modifier = Modifier.padding(horizontal = 8.dp))
+                        Toggle(Icons.Default.ArrowUpward, "Standard scroll direction", "Off: the page follows your fingers", scrollInv) { scrollInv = it; store.scrollInverted = it }
+                        Toggle(Icons.Default.Mouse, "Fixed cursor", "The cursor stays in the middle and the picture slides", fixedCur) { fixedCur = it; store.fixedCursor = it }
+                        Toggle(Icons.Default.Keyboard, "Open the keyboard automatically", null, autoKb) { autoKb = it; store.autoKeyboard = it }
+                        Heading("Sound and info")
+                        Toggle(Icons.Default.Mic, "Turn microphone on automatically", "From the next connection", autoMic) { autoMic = it; store.autoMic = it }
+                        Toggle(Icons.AutoMirrored.Filled.VolumeOff, "Mute the PC's speakers", "From the next connection", mutePc) { mutePc = it; store.mutePc = it }
+                        Toggle(Icons.Default.Speed, "Show connection speed", null, latency) { latency = it; store.showLatency = it }
+                        Text(
+                            "Wake helpers, lock, and updates are in Settings on the home screen.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(start = 8.dp, top = 12.dp),
+                        )
                     }
                 }
             }

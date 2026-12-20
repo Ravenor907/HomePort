@@ -46,7 +46,7 @@ TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 EMU_AVD=homeport-s25
 EMU_DIR=/tmp/homeport-emu            # the emulator's device and temporary files, all in RAM (check.sh leaves it alone)
 EMU_SDK=${HOMEPORT_EMU_SDK:-$HOME/ci/android-sdk}
-EMU_IMG=system-images/android-34/google_apis/x86_64
+EMU_IMG=${HOMEPORT_EMU_IMG:-system-images/android-34/google_apis/x86_64}
 ABI=arm64-v8a; [ "$TARGET" = emu ] && ABI=x86_64
 W=$HOME/.cache/homeport/break-$TARGET
 T=$W/testpc
@@ -469,6 +469,10 @@ mine() {
     f=$(focus)
     case "$f" in
       *"$PKG"*) return 0 ;;
+      # A drop-down menu or dialog of the app's own: its window has no package in the name.
+      *"Pop-Up Window"*|*PopupWindow*)
+         sh_ dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity' | grep -q "$PKG" && return 0
+         away=$((away + 1)); [ "$away" -ge 2 ] && finish "stopped: something else came to the front (a pop-up)" ;;
       *NotificationShade*|*StatusBar*|*HeadsUp*|*systemui*|*InputMethod*|*inputmethod*|*honeyboard*|*"=null"*|"") away=0 ;;
       *) away=$((away + 1))
          if [ "$away" -ge 2 ]; then
@@ -624,7 +628,7 @@ upright_checks() {
   seen "Controls" && ! screen_xml | grep -oE '<node [^>]*>' | grep 'content-desc="Controls"' | grep -qE "bounds=\"\[0,[0-9]+\]\[$SW,"
   check $? "U5 upright: a Controls handle, no bar across the screen"
   tapon "Controls"; sleep 0.9; shot u5-card; w=""
-  for i in "End Session (hold)" "Automatic keyboard" Keyboard Copy Paste "Send File" Shortcuts Screen Fit Quality Help Close; do seen "$i" || w="$w $i,"; done
+  for i in "End Session (hold)" "Automatic keyboard" Keyboard Copy Paste "Send File" Shortcuts Screen Fit Settings Help Close; do seen "$i" || w="$w $i,"; done
   seen "Trackpad" || seen "Touch" || w="$w Trackpad,"
   [ -z "$w" ]; check $? "U5 upright: the card shows End Session, every option and Close" "" "missing:$w"
   tapon "Close"; gonein "End Session (hold)" 6; check $? "U5 upright: Close hides the controls"
@@ -986,6 +990,19 @@ if seen "PC actions"; then
   shot action-failed
   need "OK"; sleep 0.6
   gonein "OK" 4; check $? "The result closes with OK"
+
+  note "Break test 9c: PC actions and Settings in the controls"
+  rm -f "$T/action-ran"
+  m=$(mark); need "Break Test PC"
+  connected_since "$m" 25; check $? "Connects for the controls check" "${SECS:-?} s"
+  sleep 1.5; panel_open; sleep 0.8; shot controls
+  seen "Mark test" && seen "Fail test" && seen "Settings" && seen "Copy"; check $? "The controls show the PC's actions, Settings and Copy"
+  card "Mark test"; for _ in $(seq 1 40); do [ -e "$T/action-ran" ] && break; sleep 0.5; done
+  [ -e "$T/action-ran" ]; check $? "An action runs from the controls"
+  sleep 1; card "Settings"; waitfor "Picture quality" 5 && seen "Pointer speed"; check $? "Settings opens inside the session"
+  shot session-settings
+  tapon "Close"; sleep 0.8; gonein "Picture quality" 4; check $? "Settings closes back to the PC"
+  card "End Session (hold)" -h; sleep 2
 fi
 
 if [ "${REAL_PC:-}" = 1 ]; then

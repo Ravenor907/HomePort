@@ -1378,7 +1378,7 @@ private val WAKE = listOf(
 private val TROUBLE = listOf(
     "\"Screen sharing isn't allowed\"" to "On the PC, open Homeport and click \"Allow screen sharing\" once, then answer KDE's window.",
     "Can't reach the PC" to "The PC must be on and logged in to Desktop Mode, with Homeport showing \"Ready\".",
-    "Choppy picture" to "Pick a lower quality under \"Quality\" in the controls while connected, or in Settings.",
+    "Choppy picture" to "Pick a lower quality under \"Settings\" in the controls while connected, or in Settings on the home screen.",
     "Lost a phone" to "On the PC, open Homeport → Phones and remove it. It's blocked right away.",
 )
 
