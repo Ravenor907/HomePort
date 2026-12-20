@@ -1386,7 +1386,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 val px = hole?.let { it.width() + 12 }
                 val size = with(d) { px?.toDp() ?: 16.dp }
                 val x = with(d) { hole?.let { (it.centerX() - window.decorView.width / 2f).toDp() } ?: 0.dp }
-                val y = with(d) { hole?.let { (it.centerY() - px!! / 2f).toDp() + 1.dp } ?: 4.dp }
+                val y = with(d) { hole?.let { (it.centerY() - px!! / 2f + 3f).toDp() } ?: 4.dp }
                 Box(
                     Modifier.align(Alignment.TopCenter).offset(x, y).size(size).clip(CircleShape)
                         .then(if (hole != null) Modifier.border(3.dp, GoodGreen, CircleShape) else Modifier.background(GoodGreen))
