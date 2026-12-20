@@ -81,6 +81,7 @@ pub fn load(paths: &Paths) -> Result<Vec<Action>> {
 /// Runs one action and waits for it. Returns the text to show on the phone.
 pub async fn run(a: &Action) -> Result<String, String> {
     let unit = format!("homeport-action-{}.service", a.id);
+    let started = std::time::Instant::now();
     match crate::hostjob::run(
         &unit,
         &format!("Homeport PC action: {}", a.label),
@@ -94,6 +95,11 @@ pub async fn run(a: &Action) -> Result<String, String> {
             .done
             .clone()
             .unwrap_or_else(|| format!("{}: done", a.label))),
+        // Past the limit the command is still going on the PC; only the wait ended.
+        Err(_) if started.elapsed() >= LIMIT => {
+            tracing::warn!(id = %a.id, "PC action still running after {} s", LIMIT.as_secs());
+            Err(format!("{} is taking a long time. It's still going on the PC.", a.label))
+        }
         Err(e) => {
             tracing::warn!(id = %a.id, "PC action failed: {e:#}");
             Err(a

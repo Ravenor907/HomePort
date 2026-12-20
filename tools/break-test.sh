@@ -23,6 +23,7 @@
 # person took the device back. A pass is recorded for the commit (the release gate reads it).
 # The wake check (not on the emulator) needs UDP 7 and 9 open on this PC for the run:
 #   sudo sysctl net.ipv4.ip_unprivileged_port_start=7; sudo firewall-cmd --add-port=7/udp --add-port=9/udp
+#   (ufw: sudo ufw allow from <LAN>/24 to any port 7,9 proto udp, removed again afterwards)
 set -u
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/bin:$PATH"
@@ -103,6 +104,8 @@ cleanup() {
   [ -n "$host_pid" ] && kill -9 "$host_pid" 2>/dev/null
   [ -n "$listen_pid" ] && kill -9 "$listen_pid" 2>/dev/null
   [ -f "$T/host.log" ] && cp "$T/host.log" "$W/host.log"
+  rm -f "$HOME"/.config/systemd/user/homeport-action-bt-*.service
+  systemctl --user reset-failed 'homeport-action-bt-*' >/dev/null 2>&1; systemctl --user daemon-reload >/dev/null 2>&1
   rm -rf "$T" "$SRC"
 }
 trap cleanup EXIT
@@ -753,8 +756,13 @@ rm -rf "$T"; mkdir -p "$T/home/.config/homeport" "$T/bin"; : > "$T/host.log"
 # The test PC must think KDE's virtual keyboard is Homeport's helper (so it tells phones about text focus)
 # without touching the real KDE settings: a stand-in for kreadconfig6 that only the test PC sees.
 printf '#!/bin/sh\necho /usr/share/applications/app.homeport.TextFocus.desktop\n' > "$T/bin/kreadconfig6"; chmod +x "$T/bin/kreadconfig6"
+# PC actions (0.20): one that works (leaves a file behind) and one that fails. They run as systemd user
+# units, which systemd only reads from the real ~/.config/systemd/user; the units are removed at the end.
+printf '[{"id":"bt-mark","label":"Mark test","command":"/usr/bin/touch %s/action-ran","done":"Marked"},{"id":"bt-fail","label":"Fail test","command":"/usr/bin/false"}]\n' "$T" > "$T/home/.config/homeport/actions.json"
+mkdir -p "$HOME/.config/systemd/user" "$T/home/.config/systemd"; ln -s "$HOME/.config/systemd/user" "$T/home/.config/systemd/user"
 printf '{"name":"Break Test PC","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
-mac=$(tr -d ':' < /sys/class/net/enp8s0/address)
+nic=$(ip route show default | awk '{print $5; exit}')   # the wired card the PC wakes by (enp7s0 since CachyOS)
+mac=$(tr -d ':' < "/sys/class/net/$nic/address")
 : > "$W/wake.log"
 if [ "$TARGET" != emu ]; then      # the emulator's wake signals never reach this PC, so nothing to listen for
 python3 -c '
@@ -773,7 +781,13 @@ if ! kill -0 "$listen_pid" 2>/dev/null; then
   [ "${ONLY:-}" = real ] || exit 1
   echo "(ONLY=real: going on without the wake step)"
 fi
-{ firewall-cmd --query-port=7/udp && firewall-cmd --query-port=9/udp; } >/dev/null 2>&1 || { echo "The PC's firewall blocks UDP 7/9, so the wake check can't hear the phone (see the top of this script)"; [ "${ONLY:-}" = real ] || exit 1; }
+wake_ports_open() {   # firewalld or ufw (CachyOS, 2026-12-20); no firewall running counts as open
+  if systemctl is-active -q firewalld 2>/dev/null; then firewall-cmd --query-port=7/udp && firewall-cmd --query-port=9/udp
+  elif sudo -n ufw status 2>/dev/null | grep -q '^Status: active'; then
+    local u; u=$(sudo -n ufw status); echo "$u" | grep -qE '^(7,9|9,7)/udp .*ALLOW' ||
+      { echo "$u" | grep -qE '^7/udp .*ALLOW' && echo "$u" | grep -qE '^9/udp .*ALLOW'; }
+  else true; fi; }
+wake_ports_open >/dev/null 2>&1 || { echo "The PC's firewall blocks UDP 7/9, so the wake check can't hear the phone (see the top of this script)"; [ "${ONLY:-}" = real ] || exit 1; }
 fi
 start_host || { echo "The test PC didn't start"; tail -5 "$T/host.log"; exit 1; }
 code=$(HOME="$T/home" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" timeout 10 "$HOST_BIN" pair 2>&1 | grep -oE 'homeport1:[^ ]+')
@@ -954,6 +968,19 @@ if [ -n "$ic" ]; then
   sleep 2; card "End Session (hold)" -h; sleep 2
   waitfor "Online" 25; check $? "Card shows Online"
 else bad "Hold to wake" "no wake icon on the card"; fi
+
+note "Break test 9b: PC actions on the card"
+waitfor "PC actions" 15; check $? "An online PC with actions shows the PC actions button"
+if seen "PC actions"; then
+  shot card-actions
+  need "PC actions"; waitfor "Mark test" 5 && seen "Fail test"; check $? "The button lists the PC's actions"
+  need "Mark test"; waitfor "Marked" 20 && [ -e "$T/action-ran" ]; check $? "Running one works and says so" "" "dialog=$(seen Marked && echo yes || echo no) ran=$([ -e "$T/action-ran" ] && echo yes || echo no)"
+  need "OK"; sleep 0.6
+  need "PC actions"; need "Fail test"; waitfor "Fail test didn't work" 20; check $? "A failing one says it didn't work"
+  shot action-failed
+  need "OK"; sleep 0.6
+  gonein "OK" 4; check $? "The result closes with OK"
+fi
 
 if [ "${REAL_PC:-}" = 1 ]; then
   case "$TARGET" in s8|emu) real_pc ;; *) bad "Real PC check" "only with TARGET=s8 or TARGET=emu" ;; esac
