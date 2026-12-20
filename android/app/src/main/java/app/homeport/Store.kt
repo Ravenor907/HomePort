@@ -136,6 +136,12 @@ class Store(context: Context) {
         get() = prefs.getBoolean("scrollInverted", true)
         set(v) = prefs.edit().putBoolean("scrollInverted", v).apply()
 
+    /** Fixed cursor: the cursor stays in the middle of the screen and the picture moves under it.
+     *  Off (dynamic): the cursor moves freely over the picture and the screen follows it. */
+    var fixedCursor: Boolean
+        get() = prefs.getBoolean("fixedCursor", false)
+        set(v) = prefs.edit().putBoolean("fixedCursor", v).apply()
+
     /** Ask for the phone's fingerprint/face/screen lock before waking a PC. */
     var confirmWake: Boolean
         get() = prefs.getBoolean("confirmWake", true)

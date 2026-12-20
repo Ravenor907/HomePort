@@ -213,6 +213,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         // Settings changed elsewhere (the home screen's Settings) apply to a live session at once.
         prefWatch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
             if (k == "scrollSpeed" || k == "scrollInverted" || k == "pointerSpeed") updateSpeed()
+            if (k == "fixedCursor") applyCamera()
         }.also { store.prefs.registerOnSharedPreferenceChangeListener(it) }
         handleYFraction = store.handleYFraction
         pcName = intent.getStringExtra("name") ?: "your PC"
@@ -981,8 +982,15 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun clampTx(t: Float, z: Float) = clampT(t, picL.toFloat(), picW.toFloat(), areaW(), z)
     private fun clampTy(t: Float, z: Float) = clampT(t, picT.toFloat(), picH.toFloat(), areaH(), z)
 
-    private fun camTx(z: Float, cx: Float) = areaW() / 2f - picL - z * cx * picW
-    private fun camTy(z: Float, cy: Float) = camCentreY() - picT - z * cy * picH
+    /** Fixed: centre the picture on the cursor with no edge limit. Dynamic: keep the picture covering. */
+    private fun camTx(z: Float, cx: Float): Float {
+        val t = areaW() / 2f - picL - z * cx * picW
+        return if (store.fixedCursor) t else clampTx(t, z)
+    }
+    private fun camTy(z: Float, cy: Float): Float {
+        val t = camCentreY() - picT - z * cy * picH
+        return if (store.fixedCursor) t else clampTy(t, z)
+    }
 
     /** Centres the picture on the cursor. */
     private fun applyCamera() {

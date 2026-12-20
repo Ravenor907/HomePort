@@ -873,6 +873,7 @@ class MainActivity : AppCompatActivity() {
     @Composable
     private fun SettingsScreen(onBack: () -> Unit, onAddHelper: () -> Unit) {
         var touch by remember { mutableStateOf(store.touchMode) }
+        var fixedCur by remember { mutableStateOf(store.fixedCursor) }
         var speed by remember { mutableFloatStateOf(store.pointerSpeed) }
         var scrollSpeed by remember { mutableFloatStateOf(store.scrollSpeed) }
         var scrollInv by remember { mutableStateOf(store.scrollInverted) }
@@ -901,6 +902,12 @@ class MainActivity : AppCompatActivity() {
                     supportingContent = { Text("Off: the screen works like a laptop trackpad (recommended).") },
                     leadingContent = { Icon(Icons.Default.TouchApp, null) },
                     trailingContent = { Switch(touch, { touch = it; store.touchMode = it }) },
+                )
+                ListItem(
+                    headlineContent = { Text("Fixed cursor") },
+                    supportingContent = { Text("On: the cursor stays in the middle of the screen and the picture slides under it (fixed). Off: the cursor moves freely over the picture and the screen follows it (dynamic).") },
+                    leadingContent = { Icon(Icons.Default.Mouse, null) },
+                    trailingContent = { Switch(fixedCur, { fixedCur = it; store.fixedCursor = it }) },
                 )
                 ListItem(
                     headlineContent = { Text("Pointer speed") },
