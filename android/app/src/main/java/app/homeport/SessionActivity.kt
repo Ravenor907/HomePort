@@ -1404,6 +1404,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 Box(
                     Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 8.dp)
                         .size(20.dp).clip(CircleShape).background(GoodGreen)
+                        .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
                         .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
                 )
             }

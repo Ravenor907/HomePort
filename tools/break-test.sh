@@ -590,7 +590,10 @@ upright_checks() {
   [ "$t0" = 1 ] && [ "$t1" = 1 ] && [ "$(pinput "$m" '(Text|Key)')" = 0 ]
   check $? "U2 upright: a tap low on the screen is one click" "" "$t0 presses, $t1 releases"
   # U3: the view goes with the pointer, to both ends of the PC screen.
-  rt=$(awk "BEGIN { printf \"%.1f\", $SW - $SW*$SH/int($SW*9/16) }")
+  # Dynamic cursor keeps a 32 dp edge margin, so the picture stops that far past each end.
+  dens=$(sh_ wm density | tr -d '\r' | awk '/Override/ {o=$3} /Physical/ {p=$3} END {print (o ? o : p)}')
+  em=$(awk "BEGIN { printf \"%.1f\", 32*${dens:-160}/160 }")
+  rt=$(awk "BEGIN { printf \"%.1f\", $SW - $SW*$SH/int($SW*9/16) - $em }")
   for lim in left right; do
     prev=none
     for i in $(seq 1 14); do
@@ -598,7 +601,7 @@ upright_checks() {
       sleep 0.7; v=$(view); t=$(vf "$v" tx); [ "$t" = "$prev" ] && break; prev=$t
     done
     shot u3-$lim
-    if [ $lim = left ]; then near "$t" 0 2; check $? "U3 upright: the view follows to the left end" "tx $t" "tx ${t:-unknown}, expected 0"
+    if [ $lim = left ]; then near "$t" "$em" 2; check $? "U3 upright: the view follows to the left end" "tx $t" "tx ${t:-unknown}, expected $em"
     else near "$t" "$rt" 2; check $? "U3 upright: the view follows to the right end" "tx $t, expected $rt" "tx ${t:-unknown}, expected $rt"; fi
   done
   # The middle of the screen shows the red bar at the left end of the test picture, the cyan one at the right end.
@@ -748,8 +751,11 @@ tar -C "$PWD" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android 
 box "cargo ndk -t $ABI -P 26 -o '$SRC/android/app/src/main/jniLibs' build --release -q -p homeport-phone-core -j12" || { echo "The phone core didn't build"; exit 1; }
 find "$SRC/android/app/src/main/jniLibs" -name '*.so' ! -name 'libhomeport_phone_core.so' -delete
 ( cd "$SRC/android" && echo "sdk.dir=$TC/android-sdk" > local.properties &&
-  JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -q --console=plain --max-workers=12 9>&- ) || { echo "The test copy didn't build"; exit 1; }
+  JAVA_HOME="$TC/jdk" ANDROID_HOME="$TC/android-sdk" ./gradlew :app:assembleDebug -PdevTwin -q --console=plain --max-workers=12 9>&- ) || { echo "The test copy didn't build"; exit 1; }
 APK=$SRC/android/app/build/outputs/apk/debug/app-debug.apk
+# The plain debug build installs as the owner's own app (since 2026-12-19); only the -PdevTwin copy may be tested.
+aapt=$(ls "$TC"/android-sdk/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+[ -z "$aapt" ] || "$aapt" dump packagename "$APK" 2>/dev/null | grep -qx "$PKG" || { echo "The test copy isn't $PKG; not installing it over the real app"; exit 1; }
 [ -f "$APK" ] || { echo "No test copy was built"; exit 1; }
 
 rm -rf "$T"; mkdir -p "$T/home/.config/homeport" "$T/bin"; : > "$T/host.log"
