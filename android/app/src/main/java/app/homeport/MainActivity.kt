@@ -918,7 +918,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 ListItem(
                     headlineContent = { Text("Invert scroll direction") },
-                    supportingContent = { Text("Slide fingers up to scroll up (natural scrolling).") },
+                    supportingContent = { Text("When off, the page follows your fingers like a touchscreen. When on, it moves like a mouse wheel.") },
                     leadingContent = { Icon(Icons.Default.ArrowUpward, null) },
                     trailingContent = { Switch(scrollInv, { scrollInv = it; store.scrollInverted = it }) },
                 )

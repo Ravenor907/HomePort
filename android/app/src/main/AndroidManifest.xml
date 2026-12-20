@@ -9,6 +9,10 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Passing the phone's microphone to the PC when switched on in the session controls. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- The dev build (app.homeport.dev) reads the real app's pairing data via createPackageContext. -->
+    <queries>
+        <package android:name="app.homeport" />
+    </queries>
 
     <application
         android:label="${appLabel}"

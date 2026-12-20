@@ -13,6 +13,12 @@ object Core {
     @JvmStatic external fun destroy(handle: Long)
     @JvmStatic external fun myId(handle: Long): String
 
+    /** Remembers where a PC is (from `remoteAddrs`), so the next connect goes straight there. */
+    @JvmStatic external fun seedAddrs(handle: Long, hostId: String, addrs: String)
+
+    /** Where a PC is right after connecting ("ip:host:port" / "relay:url", comma-separated); empty when unknown. */
+    @JvmStatic external fun remoteAddrs(handle: Long, hostId: String): String
+
     /** Returns "id\nname\nkind" (kind: "pc" or "helper"); throws IllegalStateException with a plain-words reason. */
     @JvmStatic external fun pair(handle: Long, code: String, deviceName: String): String
 

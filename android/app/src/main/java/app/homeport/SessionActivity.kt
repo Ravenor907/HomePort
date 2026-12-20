@@ -390,9 +390,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val maxW = max(dm.widthPixels, dm.heightPixels)
         val maxH = min(dm.widthPixels, dm.heightPixels)
         thread(name = "homeport-session") {
+            val client = Core.client(store)
+            // Go straight to the PC's last known address; the lookup only fills gaps.
+            val known = store.pcs().firstOrNull { it.id == id }?.addrs.orEmpty()
+            if (known.isNotEmpty()) runCatching { Core.seedAddrs(client, id, known) }
             val s = try {
                 Core.connect(
-                    Core.client(store), id, deviceName(), maxW, maxH, store.kbps, store.fps,
+                    client, id, deviceName(), maxW, maxH, store.kbps, store.fps,
                     Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
                 )
             } catch (e: Exception) {
@@ -403,6 +407,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             if (attempt != my) { Core.disconnect(s); return@thread }
             session = s
             DevLog.i("session", "connected (core session open)")
+            // Remember where the PC is now, so the next connect skips the lookup.
+            val addrs = runCatching { Core.remoteAddrs(client, id) }.getOrDefault("")
+            if (addrs.isNotEmpty()) store.setAddrs(id, addrs)
             while (attempt == my) {
                 val bytes = Core.nextEvent(s, 50)
                 if (bytes == null) {
@@ -779,6 +786,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (picW > 0) {
             val s = videoW / picW.toFloat()
             gestures.speed = s * store.pointerSpeed
+            gestures.scrollScale = s
             gestures.scrollSpeed = store.scrollSpeed
             gestures.scrollInverted = store.scrollInverted
         }

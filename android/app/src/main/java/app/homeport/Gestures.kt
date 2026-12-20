@@ -40,6 +40,8 @@ class Gestures(context: Context, private val out: Output) {
     var touchMode = false
     /** View pixels → PC pixels for trackpad movement. */
     var speed = 1f
+    /** View pixels → PC pixels for scrolling, without the pointer-speed multiplier. */
+    var scrollScale = 1f
     /** Scroll speed multiplier for two-finger scrolling. */
     var scrollSpeed = 1f
     /** Invert the vertical scroll direction. */
@@ -185,7 +187,7 @@ class Gestures(context: Context, private val out: Output) {
                 else {
                     val sx = -panX
                     val sy = if (scrollInverted) panY else -panY
-                    out.scroll(sx * speed * scrollSpeed, sy * speed * scrollSpeed)
+                    out.scroll(sx * scrollScale * scrollSpeed, sy * scrollScale * scrollSpeed)
                 }
             }
             TwoMode.UNDECIDED -> {}

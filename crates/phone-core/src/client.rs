@@ -20,6 +20,9 @@ use tokio::sync::mpsc;
 pub struct Client {
     rt: Runtime,
     endpoint: Endpoint,
+    /// Where PCs are, learned from past connections, so the next connect goes
+    /// straight there instead of looking the PC up on the internet.
+    book: iroh::address_lookup::MemoryLookup,
 }
 
 #[derive(Debug, Clone)]
@@ -147,7 +150,10 @@ impl Client {
                 .bind()
                 .await
         })?;
-        Ok(Self { rt, endpoint })
+        // Known PC addresses (seeded by the app) answer before any lookup service.
+        let book = iroh::address_lookup::MemoryLookup::new();
+        endpoint.address_lookup()?.add(book.clone());
+        Ok(Self { rt, endpoint, book })
     }
 
     pub fn id(&self) -> String {
@@ -159,10 +165,49 @@ impl Client {
     #[doc(hidden)]
     pub fn add_pc_address(&self, host_id: &str, addr: std::net::SocketAddr) -> Result<()> {
         let id = EndpointId::from_str(host_id).context("bad PC id")?;
-        let book = iroh::address_lookup::MemoryLookup::new();
-        book.add_endpoint_info(iroh::EndpointAddr::new(id).with_ip_addr(addr));
-        self.endpoint.address_lookup()?.add(book);
+        self.book.add_endpoint_info(iroh::EndpointAddr::new(id).with_ip_addr(addr));
         Ok(())
+    }
+
+    /// Remembers where a PC is, from a previous connection's [`Client::remote_addrs`],
+    /// so the next connect dials it directly instead of looking it up (the lookup
+    /// needs the internet and fails when the phone's network is slow or offline).
+    pub fn seed_addrs(&self, host_id: &str, addrs: &[String]) -> Result<()> {
+        if addrs.is_empty() {
+            return Ok(());
+        }
+        let id = EndpointId::from_str(host_id).context("bad PC id")?;
+        let mut ea = iroh::EndpointAddr::new(id);
+        for a in addrs {
+            match a.split_once(':') {
+                Some(("ip", rest)) => ea = ea.with_ip_addr(rest.parse().context("bad IP address")?),
+                Some(("relay", rest)) => ea = ea.with_relay_url(rest.parse().context("bad relay address")?),
+                _ => {}
+            }
+        }
+        self.book.add_endpoint_info(ea);
+        Ok(())
+    }
+
+    /// Where a PC is right after connecting: tagged addresses ("ip:host:port",
+    /// "relay:url") to keep for [`Client::seed_addrs`]. Empty when unknown.
+    pub fn remote_addrs(&self, host_id: &str) -> Vec<String> {
+        let Ok(id) = EndpointId::from_str(host_id) else { return vec![] };
+        self.rt.block_on(async {
+            self.endpoint
+                .remote_info(id)
+                .await
+                .map(|info| {
+                    info.into_addrs()
+                        .filter_map(|a| match a.into_addr() {
+                            iroh::TransportAddr::Ip(s) => Some(format!("ip:{s}")),
+                            iroh::TransportAddr::Relay(r) => Some(format!("relay:{r}")),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
     }
 
     /// Pairs with a PC found on the home network, using the short code it shows

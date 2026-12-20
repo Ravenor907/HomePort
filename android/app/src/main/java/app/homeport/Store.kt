@@ -6,8 +6,8 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A paired PC. `macs`: its network cards that can wake it (comma-separated), learned while connected. */
-data class Pc(val id: String, val name: String, val lastUsed: Long = 0, val macs: String = "", val lastOnline: Long = 0)
+/** A paired PC. `macs`: its network cards that can wake it (comma-separated), learned while connected. `addrs`: its last-known network addresses, learned while connected, so reconnects go straight there. */
+data class Pc(val id: String, val name: String, val lastUsed: Long = 0, val macs: String = "", val lastOnline: Long = 0, val addrs: String = "")
 
 /** A paired wake helper (a TV or other always-on device at home that wakes PCs). */
 data class Helper(val id: String, val name: String)
@@ -31,7 +31,7 @@ class Store(context: Context) {
         val arr = JSONArray(prefs.getString("pcs", "[]"))
         return (0 until arr.length()).map {
             arr.getJSONObject(it).let { o ->
-                Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0), o.optString("macs", ""), o.optLong("lastOnline", 0))
+                Pc(o.getString("id"), o.getString("name"), o.optLong("lastUsed", 0), o.optString("macs", ""), o.optLong("lastOnline", 0), o.optString("addrs", ""))
             }
         }
     }
@@ -40,7 +40,7 @@ class Store(context: Context) {
     private fun write(list: List<Pc>) {
         val arr = JSONArray()
         list.forEach {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed).put("macs", it.macs).put("lastOnline", it.lastOnline))
+            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("lastUsed", it.lastUsed).put("macs", it.macs).put("lastOnline", it.lastOnline).put("addrs", it.addrs))
         }
         prefs.edit().putString("pcs", arr.toString()).apply()
     }
@@ -59,6 +59,12 @@ class Store(context: Context) {
     @Synchronized
     fun setMacs(id: String, macs: String) {
         if (macs.isNotBlank() && pcs().any { it.id == id && it.macs != macs }) write(pcs().map { if (it.id == id) it.copy(macs = macs) else it })
+    }
+
+    /** Remembers the PC's last-known network addresses, so reconnects dial it straight away. */
+    @Synchronized
+    fun setAddrs(id: String, addrs: String) {
+        if (addrs.isNotBlank() && pcs().any { it.id == id && it.addrs != addrs }) write(pcs().map { if (it.id == id) it.copy(addrs = addrs) else it })
     }
 
     fun helpers(): List<Helper> {

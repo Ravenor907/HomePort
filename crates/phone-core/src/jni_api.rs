@@ -93,6 +93,35 @@ pub extern "system" fn Java_app_homeport_Core_myId<'l>(env: JNIEnv<'l>, _: JClas
     env.new_string(id).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Remembers where a PC is (comma-separated "ip:…" / "relay:…" entries from
+/// `remoteAddrs`), so the next connect goes straight there instead of looking
+/// the PC up on the internet. Never throws: a bad stored address just means a
+/// normal lookup.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_seedAddrs<'l>(
+    mut env: JNIEnv<'l>, _: JClass<'l>, h: jlong, host_id: JString<'l>, addrs: JString<'l>,
+) {
+    let host_id = string(&mut env, &host_id);
+    let addrs = string(&mut env, &addrs);
+    let list: Vec<String> = addrs.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    if let Some(c) = unsafe { client(h) }
+        && let Err(e) = c.seed_addrs(&host_id, &list)
+    {
+        tracing::warn!("seeding {host_id}: {e:#}");
+    }
+}
+
+/// Where a PC is right after connecting: comma-separated "ip:host:port" and
+/// "relay:url" entries, to keep for `seedAddrs`. Empty when unknown.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_remoteAddrs<'l>(
+    mut env: JNIEnv<'l>, _: JClass<'l>, h: jlong, host_id: JString<'l>,
+) -> jstring {
+    let host_id = string(&mut env, &host_id);
+    let addrs = unsafe { client(h) }.map(|c| c.remote_addrs(&host_id)).unwrap_or_default();
+    env.new_string(addrs.join(",")).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 /// Returns "id\nname\nkind" (kind: "pc" or "helper"), or throws with a plain-words reason.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_pair<'l>(

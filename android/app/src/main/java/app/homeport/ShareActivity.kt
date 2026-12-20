@@ -97,7 +97,10 @@ class ShareActivity : AppCompatActivity() {
             val result = runCatching {
                 val files = list.mapNotNull { Files.open(app, it) }
                 val unreadable = list.size - files.size
-                val s = Core.connectFiles(Core.client(store), pc.id)
+                val client = Core.client(store)
+                // Go straight to the PC's last known address; the lookup only fills gaps.
+                if (pc.addrs.isNotEmpty()) runCatching { Core.seedAddrs(client, pc.id, pc.addrs) }
+                val s = Core.connectFiles(client, pc.id)
                 val failed = mutableListOf<String>()
                 try {
                     files.forEach { Core.sendFile(s, it.fd, it.name, it.size) }
