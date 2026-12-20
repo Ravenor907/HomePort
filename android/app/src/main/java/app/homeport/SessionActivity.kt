@@ -1389,7 +1389,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 val y = with(d) { hole?.let { (it.centerY() - px!! / 2f + 3f).toDp() } ?: 4.dp }
                 Box(
                     Modifier.align(Alignment.TopCenter).offset(x, y).size(size).clip(CircleShape)
-                        .then(if (hole != null) Modifier.border(3.dp, GoodGreen, CircleShape) else Modifier.background(GoodGreen))
+                        .then(if (hole != null) Modifier.border(with(d) { (3.dp.toPx() - 1f).toDp() }, GoodGreen, CircleShape) else Modifier.background(GoodGreen))
                         .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
                         .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
                 )
