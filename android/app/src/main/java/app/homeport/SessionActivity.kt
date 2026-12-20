@@ -1383,13 +1383,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 val d = LocalDensity.current
                 val hole = remember(portrait) { cameraHole() }
                 // Phones report the hole as a box (Samsung: as wide as the hole, taller); its middle is the hole's.
-                val px = hole?.let { it.width() + 12 }
+                val px = hole?.let { it.width() + 10 }
                 val size = with(d) { px?.toDp() ?: 16.dp }
                 val x = with(d) { hole?.let { (it.centerX() - window.decorView.width / 2f).toDp() } ?: 0.dp }
                 val y = with(d) { hole?.let { (it.centerY() - px!! / 2f + 3f).toDp() } ?: 4.dp }
                 Box(
                     Modifier.align(Alignment.TopCenter).offset(x, y).size(size).clip(CircleShape)
-                        .then(if (hole != null) Modifier.border(with(d) { (3.dp.toPx() - 1f).toDp() }, GoodGreen, CircleShape) else Modifier.background(GoodGreen))
+                        .then(if (hole != null) Modifier.border(3.dp, GoodGreen.copy(alpha = 0.7f), CircleShape) else Modifier.background(GoodGreen))
                         .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
                         .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
                 )
