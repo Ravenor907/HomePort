@@ -643,8 +643,8 @@ class MainActivity : AppCompatActivity() {
             actions = withContext(Dispatchers.IO) {
                 try {
                     Core.pcActions(Core.client(store), pc.id).lines().filter { it.isNotBlank() }.mapNotNull {
-                        val parts = it.split("\t", limit = 2)
-                        if (parts.size == 2) parts[0] to parts[1] else null
+                        val parts = it.split("\t")
+                        if (parts.size >= 2) parts[0] to parts[1] else null
                     }
                 } catch (e: Exception) {
                     // Older PCs don't know about actions; just show no button.

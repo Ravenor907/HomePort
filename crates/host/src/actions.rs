@@ -6,9 +6,16 @@
 //! ```json
 //! [
 //!   { "id": "ai-mode", "label": "AI mode", "command": "/home/me/.local/bin/gaming off",
-//!     "done": "AI mode is on", "failed": "Couldn't switch. Is a game still running?" }
+//!     "done": "AI mode is on", "failed": "Couldn't switch. Is a game still running?",
+//!     "active_unless": "/home/me/.local/state/gaming-mode/on" },
+//!   { "id": "game-mode", "label": "Game mode", "command": "/home/me/.local/bin/gaming on",
+//!     "active_if": "/home/me/.local/state/gaming-mode/on" }
 //! ]
 //! ```
+//!
+//! `active_if` / `active_unless` (a file that exists, or doesn't, while the PC is in
+//! that mode) make an action one of a set of modes: the phone shows the set as one
+//! toggle with the current mode, instead of separate buttons.
 
 use crate::config::Paths;
 use anyhow::{Context, Result};
@@ -31,6 +38,12 @@ pub struct Action {
     /// Shown on the phone when the command failed (default: "<label> didn't work on the PC").
     #[serde(default)]
     pub failed: Option<String>,
+    /// The PC is in this mode while this file exists.
+    #[serde(default)]
+    pub active_if: Option<String>,
+    /// The PC is in this mode while this file doesn't exist.
+    #[serde(default)]
+    pub active_unless: Option<String>,
 }
 
 impl Action {
@@ -38,6 +51,17 @@ impl Action {
         PcAction {
             id: self.id.clone(),
             label: self.label.clone(),
+            active: self.active(),
+        }
+    }
+
+    /// Whether the PC is in this mode now; `None` for a plain action.
+    pub fn active(&self) -> Option<bool> {
+        let exists = |f: &String| std::path::Path::new(f).exists();
+        match (&self.active_if, &self.active_unless) {
+            (Some(f), _) => Some(exists(f)),
+            (None, Some(f)) => Some(!exists(f)),
+            (None, None) => None,
         }
     }
 }
@@ -54,6 +78,9 @@ fn valid(a: &Action) -> bool {
         && label.chars().count() <= 40
         && a.command.starts_with('/')
         && !a.command.contains('\n')
+        && [&a.active_if, &a.active_unless]
+            .iter()
+            .all(|f| f.as_ref().is_none_or(|f| f.starts_with('/')))
 }
 
 /// Reads the actions list. No file means no actions; a broken file is an error.
@@ -153,6 +180,32 @@ mod tests {
         .unwrap();
         let got: Vec<String> = load(&p).unwrap().into_iter().map(|a| a.id).collect();
         assert_eq!(got, ["ai-mode", "game-mode"]);
+    }
+
+    #[test]
+    fn modes_report_whether_they_are_on() {
+        let (_d, p) = paths("modes");
+        let flag = p.config.join("flag");
+        std::fs::write(
+            p.actions(),
+            format!(
+                r#"[
+                  {{"id":"ai","label":"AI","command":"/bin/true","active_unless":"{f}"}},
+                  {{"id":"game","label":"Game","command":"/bin/true","active_if":"{f}"}},
+                  {{"id":"plain","label":"Plain","command":"/bin/true"}},
+                  {{"id":"rel","label":"Rel","command":"/bin/true","active_if":"flag"}}
+                ]"#,
+                f = flag.display()
+            ),
+        )
+        .unwrap();
+        let states = |p: &Paths| -> Vec<(String, Option<bool>)> {
+            load(p).unwrap().iter().map(|a| (a.id.clone(), a.view().active)).collect()
+        };
+        let s = |id: &str, a| (id.to_string(), a);
+        assert_eq!(states(&p), [s("ai", Some(true)), s("game", Some(false)), s("plain", None)]);
+        std::fs::write(&flag, "").unwrap();
+        assert_eq!(states(&p), [s("ai", Some(false)), s("game", Some(true)), s("plain", None)]);
     }
 
     #[test]

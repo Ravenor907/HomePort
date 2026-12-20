@@ -673,6 +673,10 @@ pub struct PcAction {
     pub id: String,
     /// What the button says ("AI mode").
     pub label: String,
+    /// For one of a set of modes (AI mode / Game mode): whether the PC is in it now.
+    /// `None` for a plain action.
+    #[serde(default)]
+    pub active: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1045,6 +1049,7 @@ mod tests {
             ActionReply::List(vec![PcAction {
                 id: "ai-mode".into(),
                 label: "AI mode".into(),
+                active: Some(true),
             }]),
             ActionReply::Done {
                 text: "AI mode is on".into(),

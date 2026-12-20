@@ -104,8 +104,6 @@ private const val LEFT_BUTTON = 272
 /** The automatic keyboard opens only after no finger has touched the screen for this long. */
 private const val KB_REST_MS = 700L
 
-/** The PC-actions row, set apart from the phone-side buttons. */
-private val PcBlue = Color(0xFF9CB8FF)
 
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private enum class Phase { Connecting, Live, Ended }
@@ -165,7 +163,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var touchMode by mutableStateOf(false)
     private var showQuality by mutableStateOf(false)
     /** The PC's own actions (id to label), asked for when the controls open; empty for older PCs. */
-    private var pcActions by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    private data class PcAct(val id: String, val label: String, val state: Boolean?)
+    private var pcActions by mutableStateOf<List<PcAct>>(emptyList())
     private var actionRunning by mutableStateOf<String?>(null)
     private var actionsAsked = false
     /** Shortcuts the PC offers (by number, see Core.SHORTCUTS); PCs before 0.6 offer none. */
@@ -1397,13 +1396,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     /**
-     * The controls: End Session, latency and close on top, then two rows of five options (typing
-     * and clipboard; the view and settings) and a third row with the PC's own actions, if it has any.
-     * A card beside the handle, both ways up; it scrolls if the screen is too short.
+     * The controls: round toggles on top (End Session, automatic keyboard, microphone, the PC's
+     * mode), latency and close; then eight options in two rows of four. Shortcuts, the other
+     * screens, the PC's other actions and Help are under More.
      */
     @Composable
     private fun ControlsCard(modifier: Modifier) {
         val close = { panelOpen = false; shortcutMenu = false; screenMenu = false }
+        LaunchedEffect(Unit) { askPcActions(again = true) }
         Column(
             modifier.clip(RoundedCornerShape(14.dp)).background(glass)
                 .pointerInput(Unit) { detectTapGestures { } }
@@ -1414,6 +1414,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 HoldToEnd()
                 Spacer(Modifier.width(8.dp)); AutoKeyboardButton()
                 Spacer(Modifier.width(8.dp)); MicButton()
+                if (pcActions.count { it.state != null } >= 2) { Spacer(Modifier.width(8.dp)); ModeButton() }
                 Spacer(Modifier.weight(1f))
                 if (store.showLatency) LatencyChip()
                 IconButton(onClick = close, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
@@ -1422,7 +1423,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                LaunchedEffect(Unit) { askPcActions() }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OptionButton(Icons.Default.Keyboard, "Keyboard", Modifier.weight(1f), active = keysVisible) {
                         setKeyboard(!keysVisible)
@@ -1443,56 +1443,135 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                     OptionButton(Icons.Default.ContentCopy, "Copy", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
                     OptionButton(Icons.Default.ContentPaste, "Paste", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
-                    OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        OptionButton(Icons.Default.Bolt, "Shortcuts", Modifier.fillMaxWidth(), enabled = shortcuts.isNotEmpty()) { shortcutMenu = true }
-                        DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
-                            shortcuts.forEach { n ->
-                                DropdownMenuItem(
-                                    text = { Text(Core.SHORTCUTS[n]) },
-                                    leadingIcon = { Icon(shortcutIcon(n), null) },
-                                    onClick = {
-                                        shortcutMenu = false
-                                        DevLog.i("panel", "Shortcut $n")
-                                        if (session != 0L) Core.shortcut(session, n)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Box(Modifier.weight(1f)) {
-                        OptionButton(Icons.Default.Monitor, "Screen", Modifier.fillMaxWidth(), enabled = screens.size >= 2) { screenMenu = true }
-                        DropdownMenu(expanded = screenMenu, onDismissRequest = { screenMenu = false }) {
-                            screens.forEachIndexed { i, sc ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text("Screen ${i + 1} — ${sc.width}×${sc.height}")
-                                            if (sc.name.isNotBlank()) Text(sc.name, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        if (i == currentScreen) Icon(Icons.Default.Check, "Showing") else Spacer(Modifier.size(24.dp))
-                                    },
-                                    onClick = {
-                                        screenMenu = false
-                                        if (session != 0L && i != currentScreen) {
-                                            DevLog.i("panel", "Screen $i"); currentScreen = i; resetZoom()
-                                            if (portrait) fillView(animate = false)
-                                            Core.chooseScreen(session, i)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
+                    OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
                     OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); fit() }
+                    Box(Modifier.weight(1f)) {
+                        OptionButton(Icons.Default.MoreHoriz, "More", Modifier.fillMaxWidth()) { shortcutMenu = true }
+                        MoreMenu()
+                    }
                     OptionButton(Icons.Default.Settings, "Settings", Modifier.weight(1f)) { DevLog.i("panel", "Settings opened"); panelOpen = false; showQuality = true; updateLayers() }
-                    OptionButton(Icons.AutoMirrored.Filled.HelpOutline, "Help", Modifier.weight(1f)) { DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() }
                 }
-                if (pcActions.isNotEmpty()) PcActionsRow()
+            }
+        }
+    }
+
+    /** More: the PC's shortcuts, its other screens, its other actions, and Help. */
+    @Composable
+    private fun MoreMenu() {
+        DropdownMenu(expanded = shortcutMenu, onDismissRequest = { shortcutMenu = false }) {
+            @Composable
+            fun Heading(t: String) = Text(
+                t, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
+            )
+            if (shortcuts.isNotEmpty()) {
+                Heading("Shortcuts")
+                shortcuts.forEach { n ->
+                    DropdownMenuItem(
+                        text = { Text(Core.SHORTCUTS[n]) },
+                        leadingIcon = { Icon(shortcutIcon(n), null) },
+                        onClick = {
+                            shortcutMenu = false
+                            DevLog.i("panel", "Shortcut $n")
+                            if (session != 0L) Core.shortcut(session, n)
+                        },
+                    )
+                }
+            }
+            if (screens.size >= 2) {
+                HorizontalDivider()
+                Heading("Screens")
+                screens.forEachIndexed { i, sc ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Screen ${i + 1}: ${sc.width}×${sc.height}")
+                                if (sc.name.isNotBlank()) Text(sc.name, style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        leadingIcon = {
+                            if (i == currentScreen) Icon(Icons.Default.Check, "Showing") else Icon(Icons.Default.Monitor, null)
+                        },
+                        onClick = {
+                            shortcutMenu = false
+                            if (session != 0L && i != currentScreen) {
+                                DevLog.i("panel", "Screen $i"); currentScreen = i; resetZoom()
+                                if (portrait) fillView(animate = false)
+                                Core.chooseScreen(session, i)
+                            }
+                        },
+                    )
+                }
+            }
+            val plain = pcActions.filter { it.state == null || pcActions.count { m -> m.state != null } < 2 }
+            if (plain.isNotEmpty()) {
+                HorizontalDivider()
+                Heading("On the PC")
+                plain.forEach { a ->
+                    DropdownMenuItem(
+                        text = { Text(a.label) },
+                        leadingIcon = { Icon(actionIcon(a.id, a.label), null) },
+                        enabled = actionRunning == null,
+                        onClick = { shortcutMenu = false; runPcAction(a.id, a.label) },
+                    )
+                }
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Help") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, null) },
+                onClick = { shortcutMenu = false; DevLog.i("panel", "Help"); panelOpen = false; showHelp = true; updateLayers() },
+            )
+        }
+    }
+
+    /**
+     * The PC's mode (AI mode / Game mode) as one round toggle showing the mode it's in.
+     * With two modes a tap switches to the other; with more, it lists them.
+     */
+    @Composable
+    private fun ModeButton() {
+        val modes = pcActions.filter { it.state != null }
+        val now = modes.firstOrNull { it.state == true }
+        var menu by remember { mutableStateOf(false) }
+        val busy = actionRunning != null
+        val purple = Color(0xFF7E57C2)
+        val gameColor = Color(0xFFE65100)
+        val colour = when {
+            now == null -> Color(0x33FFFFFF)
+            "game" in "${now.id} ${now.label}".lowercase() -> gameColor
+            else -> purple
+        }
+        Box {
+            Box(
+                Modifier.size(40.dp)
+                    .semantics {
+                        contentDescription = "PC mode"
+                        stateDescription = now?.label ?: "Unknown"
+                        role = Role.Button
+                    }
+                    .clickable(enabled = !busy) {
+                        val others = modes.filter { it != now }
+                        if (modes.size == 2 && now != null) runPcAction(others[0].id, others[0].label) else menu = true
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(colour), contentAlignment = Alignment.Center) {
+                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                    else Icon(now?.let { actionIcon(it.id, it.label) } ?: Icons.Default.SwapHoriz, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                modes.forEach { m ->
+                    DropdownMenuItem(
+                        text = { Text(m.label) },
+                        leadingIcon = { Icon(actionIcon(m.id, m.label), null) },
+                        trailingIcon = { if (m.state == true) Icon(Icons.Default.Check, "On") },
+                        onClick = { menu = false; if (m.state != true) runPcAction(m.id, m.label) },
+                    )
+                }
             }
         }
     }
@@ -1536,41 +1615,35 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
-    /** Labeled microphone toggle beside Automatic keyboard: on by default, green while sending voice to the PC. */
+    /** Round microphone toggle beside Automatic keyboard: green while sending voice to the PC. */
     @Composable
     private fun MicButton() {
         val alpha = if (canMic) 1f else 0.38f
-        Row(
-            Modifier.height(34.dp)
-                .clip(RoundedCornerShape(17.dp))
-                .then(
-                    if (micOn) Modifier.background(GoodGreen)
-                    else Modifier.border(1.5.dp, Color.White.copy(alpha = 0.6f * alpha), RoundedCornerShape(17.dp)),
-                )
+        Box(
+            Modifier.size(40.dp)
                 .semantics {
                     contentDescription = "Microphone"
                     stateDescription = if (micOn) "On" else "Off"
                     role = Role.Switch
                 }
-                .clickable { toggleMic() }
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .clickable { toggleMic() },
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                if (micOn) Icons.Default.Mic else Icons.Default.MicOff,
-                null,
-                tint = Color.White.copy(alpha = alpha),
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                if (micOn) "Mic on" else "Mic off",
-                color = Color.White.copy(alpha = alpha),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
+            Box(
+                Modifier.size(34.dp).clip(CircleShape)
+                    .then(
+                        if (micOn) Modifier.background(GoodGreen)
+                        else Modifier.border(2.dp, Color.White.copy(alpha = 0.6f * alpha), CircleShape),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (micOn) Icons.Default.Mic else Icons.Default.MicOff,
+                    null,
+                    tint = Color.White.copy(alpha = alpha),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 
@@ -1619,16 +1692,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
-    /** Asks the PC for its actions once per session (on a worker thread; older PCs just have none). */
-    private fun askPcActions() {
-        if (actionsAsked) return
+    /** Asks the PC for its actions and modes (on a worker thread; older PCs just have none). */
+    private fun askPcActions(again: Boolean = false) {
+        if (actionsAsked && !again) return
         val id = intent.getStringExtra("id") ?: return
         actionsAsked = true
         thread {
             val list = try {
                 Core.pcActions(Core.client(store), id).lines().filter { it.isNotBlank() }.mapNotNull {
-                    val parts = it.split("\t", limit = 2)
-                    if (parts.size == 2) parts[0] to parts[1] else null
+                    val p = it.split("\t")
+                    if (p.size < 2) null
+                    else PcAct(p[0], p[1], when (p.getOrNull(2)) { "on" -> true; "off" -> false; else -> null })
                 }
             } catch (e: Exception) {
                 DevLog.i("actions", "none: ${e.message}")
@@ -1651,7 +1725,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 DevLog.w("actions", "$actionId failed: ${e.message}")
                 "$label didn't work: ${e.message ?: "something went wrong."}"
             }
-            runOnUiThread { actionRunning = null; toast(msg) }
+            runOnUiThread { actionRunning = null; toast(msg); askPcActions(again = true) }
         }
     }
 
@@ -1662,37 +1736,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             Regex("\\bai\\b").containsMatchIn(t) -> Icons.Default.Psychology
             "sleep" in t || "power" in t || "shut" in t -> Icons.Default.PowerSettingsNew
             else -> Icons.Default.PlayArrow
-        }
-    }
-
-    /** Third row: the PC's actions as buttons (up to five; more go under "More"). */
-    @Composable
-    private fun PcActionsRow() {
-        var more by remember { mutableStateOf(false) }
-        val shown = if (pcActions.size <= 5) pcActions else pcActions.take(4)
-        val rest = pcActions.drop(shown.size)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            shown.forEach { (id, label) ->
-                OptionButton(
-                    actionIcon(id, label), label, Modifier.weight(1f),
-                    active = actionRunning == id, enabled = actionRunning == null, tint = PcBlue,
-                ) { runPcAction(id, label) }
-            }
-            if (rest.isNotEmpty()) {
-                Box(Modifier.weight(1f)) {
-                    OptionButton(Icons.Default.MoreHoriz, "More", Modifier.fillMaxWidth(), enabled = actionRunning == null, tint = PcBlue) { more = true }
-                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                        rest.forEach { (id, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                leadingIcon = { Icon(actionIcon(id, label), null) },
-                                onClick = { more = false; runPcAction(id, label) },
-                            )
-                        }
-                    }
-                }
-            }
-            repeat(5 - shown.size - (if (rest.isNotEmpty()) 1 else 0)) { Spacer(Modifier.weight(1f)) }
         }
     }
 

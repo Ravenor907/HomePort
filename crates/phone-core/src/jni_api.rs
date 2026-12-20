@@ -457,7 +457,14 @@ pub extern "system" fn Java_app_homeport_Core_pcActions<'l>(
             let one_line = |t: &str| t.replace(['\n', '\t'], " ");
             let out: String = list
                 .iter()
-                .map(|a| format!("{}\t{}\n", one_line(&a.id), one_line(&a.label)))
+                .map(|a| {
+                    let state = match a.active {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "",
+                    };
+                    format!("{}\t{}\t{}\n", one_line(&a.id), one_line(&a.label), state)
+                })
                 .collect();
             env.new_string(out)
                 .map(|s| s.into_raw())

@@ -628,7 +628,7 @@ upright_checks() {
   seen "Controls" && ! screen_xml | grep -oE '<node [^>]*>' | grep 'content-desc="Controls"' | grep -qE "bounds=\"\[0,[0-9]+\]\[$SW,"
   check $? "U5 upright: a Controls handle, no bar across the screen"
   tapon "Controls"; sleep 0.9; shot u5-card; w=""
-  for i in "End Session (hold)" "Automatic keyboard" Keyboard Copy Paste "Send File" Shortcuts Screen Fit Settings Help Close; do seen "$i" || w="$w $i,"; done
+  for i in "End Session (hold)" "Automatic keyboard" Keyboard Copy Paste "Send File" Fit More Settings Microphone Close; do seen "$i" || w="$w $i,"; done
   seen "Trackpad" || seen "Touch" || w="$w Trackpad,"
   [ -z "$w" ]; check $? "U5 upright: the card shows End Session, every option and Close" "" "missing:$w"
   tapon "Close"; gonein "End Session (hold)" 6; check $? "U5 upright: Close hides the controls"
@@ -768,7 +768,7 @@ rm -rf "$T"; mkdir -p "$T/home/.config/homeport" "$T/bin"; : > "$T/host.log"
 printf '#!/bin/sh\necho /usr/share/applications/app.homeport.TextFocus.desktop\n' > "$T/bin/kreadconfig6"; chmod +x "$T/bin/kreadconfig6"
 # PC actions (0.20): one that works (leaves a file behind) and one that fails. They run as systemd user
 # units, which systemd only reads from the real ~/.config/systemd/user; the units are removed at the end.
-printf '[{"id":"bt-mark","label":"Mark test","command":"/usr/bin/touch %s/action-ran","done":"Marked"},{"id":"bt-fail","label":"Fail test","command":"/usr/bin/false"}]\n' "$T" > "$T/home/.config/homeport/actions.json"
+printf '[{"id":"bt-mark","label":"Mark test","command":"/usr/bin/touch %s/action-ran","done":"Marked"},{"id":"bt-fail","label":"Fail test","command":"/usr/bin/false"},{"id":"bt-calm","label":"Calm mode","command":"/usr/bin/rm -f %s/mode-on","active_unless":"%s/mode-on"},{"id":"bt-busy","label":"Busy mode","command":"/usr/bin/touch %s/mode-on","active_if":"%s/mode-on"}]\n' "$T" "$T" "$T" "$T" "$T" > "$T/home/.config/homeport/actions.json"
 mkdir -p "$HOME/.config/systemd/user" "$T/home/.config/systemd"; ln -s "$HOME/.config/systemd/user" "$T/home/.config/systemd/user"
 printf '{"name":"Break Test PC","accept_connections":true,"use_relays":true,"notifications":false,"max_kbps":40000,"auto_update":false}\n' > "$T/home/.config/homeport/settings.json"
 nic=$(ip route show default | awk '{print $5; exit}')   # the wired card the PC wakes by (enp7s0 since CachyOS)
@@ -996,9 +996,14 @@ if seen "PC actions"; then
   m=$(mark); need "Break Test PC"
   connected_since "$m" 25; check $? "Connects for the controls check" "${SECS:-?} s"
   sleep 1.5; panel_open; sleep 0.8; shot controls
-  seen "Mark test" && seen "Fail test" && seen "Settings" && seen "Copy"; check $? "The controls show the PC's actions, Settings and Copy"
-  card "Mark test"; for _ in $(seq 1 40); do [ -e "$T/action-ran" ] && break; sleep 0.5; done
-  [ -e "$T/action-ran" ]; check $? "An action runs from the controls"
+  seen "PC mode" && seen "More" && seen "Settings" && seen "Copy"; check $? "The controls show the PC mode toggle, More, Settings and Copy"
+  rm -f "$T/mode-on"; card "PC mode"; for _ in $(seq 1 40); do [ -e "$T/mode-on" ] && break; sleep 0.5; done
+  [ -e "$T/mode-on" ]; check $? "The PC mode toggle switches to the other mode"
+  sleep 1.5; card "PC mode"; for _ in $(seq 1 40); do [ -e "$T/mode-on" ] || break; sleep 0.5; done
+  [ ! -e "$T/mode-on" ]; check $? "and back again"
+  sleep 1.5; card "More"; waitfor "Mark test" 5 && seen "Help"; check $? "More lists the other actions and Help"
+  need "Mark test"; for _ in $(seq 1 40); do [ -e "$T/action-ran" ] && break; sleep 0.5; done
+  [ -e "$T/action-ran" ]; check $? "An action runs from More"
   sleep 1; card "Settings"; waitfor "Picture quality" 5 && seen "Pointer speed"; check $? "Settings opens inside the session"
   shot session-settings
   tapon "Close"; sleep 0.8; gonein "Picture quality" 4; check $? "Settings closes back to the PC"

@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some("actions") => {
             for a in c.pc_actions(&args[1])? {
-                println!("{}\t{}", a.id, a.label);
+                println!("{}\t{}\t{:?}", a.id, a.label, a.active);
             }
         }
         Some("run-action") => {
