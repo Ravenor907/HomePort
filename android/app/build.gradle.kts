@@ -40,11 +40,18 @@ android {
     }
 
     buildTypes {
-        // Test copy: installs beside the real app (app.homeport.dev), so tests never touch the owner's app or its data.
+        // The debug build IS the owner's app now: same package (app.homeport) and
+        // label, so it replaces the release app and later builds update it in
+        // place (pairing survives). -PdevTwin brings back the side-by-side
+        // test copy (app.homeport.dev) for when two versions must coexist.
         debug {
-            applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
-            manifestPlaceholders["appLabel"] = "Homeport test"
+            if (project.hasProperty("devTwin")) {
+                applicationIdSuffix = ".dev"
+                versionNameSuffix = "-dev"
+                manifestPlaceholders["appLabel"] = "Homeport test"
+            } else {
+                manifestPlaceholders["appLabel"] = "Homeport"
+            }
         }
         release {
             manifestPlaceholders["appLabel"] = "Homeport"
