@@ -981,8 +981,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun clampTx(t: Float, z: Float) = clampT(t, picL.toFloat(), picW.toFloat(), areaW(), z)
     private fun clampTy(t: Float, z: Float) = clampT(t, picT.toFloat(), picH.toFloat(), areaH(), z)
 
-    private fun camTx(z: Float, cx: Float) = clampTx(areaW() / 2f - picL - z * cx * picW, z)
-    private fun camTy(z: Float, cy: Float) = clampTy(camCentreY() - picT - z * cy * picH, z)
+    private fun camTx(z: Float, cx: Float) = areaW() / 2f - picL - z * cx * picW
+    private fun camTy(z: Float, cy: Float) = camCentreY() - picT - z * cy * picH
 
     /** Centres the picture on the cursor. */
     private fun applyCamera() {
