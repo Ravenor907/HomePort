@@ -11,7 +11,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+pub use homeport_proto::now_secs;
 
 pub struct Paths {
     pub config: PathBuf,
@@ -87,8 +87,13 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+/// Reads a JSON file: `None` when it doesn't exist, an error when damaged.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path, what: &str) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(b) => Ok(Some(serde_json::from_slice(&b).with_context(|| format!("{what} is damaged"))?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 // -------------------------------------------------------------- identity --
@@ -183,11 +188,7 @@ impl Settings {
 }
 
 pub fn load_settings(paths: &Paths) -> Result<Settings> {
-    match fs::read(paths.settings()) {
-        Ok(b) => serde_json::from_slice(&b).context("settings.json is damaged"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(e) => Err(e.into()),
-    }
+    Ok(read_json(&paths.settings(), "settings.json")?.unwrap_or_default())
 }
 
 // ---------------------------------------------------------------- paired --
@@ -209,11 +210,7 @@ pub struct PairedList {
 
 impl PairedList {
     pub fn load(paths: &Paths) -> Result<Self> {
-        match fs::read(paths.paired()) {
-            Ok(b) => serde_json::from_slice(&b).context("paired.json is damaged"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(read_json(&paths.paired(), "paired.json")?.unwrap_or_default())
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
@@ -313,10 +310,8 @@ pub fn cancel_offer(paths: &Paths) {
 /// Checks a secret against the open offer and uses the offer up if it matches.
 pub fn take_offer(paths: &Paths, secret: &[u8]) -> Result<bool> {
     let p = paths.pairing_offer();
-    let offer: PairingOffer = match fs::read(&p) {
-        Ok(b) => serde_json::from_slice(&b)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
+    let Some(offer): Option<PairingOffer> = read_json(&p, "pairing.json")? else {
+        return Ok(false);
     };
     if offer.expires_at < now_secs() {
         let _ = fs::remove_file(&p);

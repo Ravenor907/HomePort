@@ -4,7 +4,7 @@
 //! newest is kept.
 
 use anyhow::{Context as _, Result};
-use homeport_proto::Codec;
+use homeport_proto::{Codec, lock};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
@@ -38,11 +38,11 @@ pub struct LatestFrame {
 
 impl LatestFrame {
     pub fn take(&self) -> Option<Frame> {
-        self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        lock(&self.slot).take()
     }
 
     fn put(&self, f: Frame) {
-        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+        *lock(&self.slot) = Some(f);
     }
 }
 

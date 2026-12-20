@@ -164,9 +164,7 @@ impl Client {
     /// instead of looking it up.
     #[doc(hidden)]
     pub fn add_pc_address(&self, host_id: &str, addr: std::net::SocketAddr) -> Result<()> {
-        let id = EndpointId::from_str(host_id).context("bad PC id")?;
-        self.book.add_endpoint_info(iroh::EndpointAddr::new(id).with_ip_addr(addr));
-        Ok(())
+        self.seed_addrs(host_id, &[format!("ip:{addr}")])
     }
 
     /// Remembers where a PC is, from a previous connection's [`Client::remote_addrs`],

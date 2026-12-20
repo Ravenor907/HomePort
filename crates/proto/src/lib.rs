@@ -5,7 +5,35 @@
 //! [`FrameHeader`] + payload, so a slow frame never delays input.
 
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+// ------------------------------------------------------------- shared bits --
+//
+// Small helpers every crate needs; keeping them here means one copy each.
+
+/// Locks a mutex, ignoring poisoning: a panic in one holder must not wedge
+/// every later reader (the state inside is usually still fine).
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Seconds since the epoch (0 if the clock is before it).
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A name from another device, made safe to show and store: one line, no
+/// tabs or control characters, at most 40 characters.
+pub fn clean_device_name(s: &str) -> String {
+    // Invisible formatting marks (text direction, zero-width) are dropped.
+    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let n: String = s.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n: String = n.chars().take(40).collect();
+    if n.is_empty() { "Phone".into() } else { n }
+}
 
 /// QUIC protocol name for a normal remote-control session.
 pub const ALPN_SESSION: &[u8] = b"homeport/session/1";
@@ -343,6 +371,22 @@ pub mod pad {
     pub const MAX_PADS: u8 = 4;
 }
 
+/// evdev codes for a controller's face, shoulder and stick buttons (the
+/// Xbox-style layout most pads report), shared by the PC host and the viewer.
+pub mod evdev {
+    pub const SOUTH: u16 = 0x130; // BTN_SOUTH (A)
+    pub const EAST: u16 = 0x131; // BTN_EAST (B)
+    pub const X: u16 = 0x133;
+    pub const Y: u16 = 0x134;
+    pub const TL: u16 = 0x136;
+    pub const TR: u16 = 0x137;
+    pub const SELECT: u16 = 0x13a;
+    pub const START: u16 = 0x13b;
+    pub const MODE: u16 = 0x13c;
+    pub const THUMBL: u16 = 0x13d;
+    pub const THUMBR: u16 = 0x13e;
+}
+
 /// What a PC can do beyond 0.5, told to phones that set [`caps::HOST_FEATURES`].
 pub mod features {
     /// The PC takes [`super::ClientMsg::Gamepad`].
@@ -434,40 +478,44 @@ pub const DATAGRAM_AUDIO: u8 = 1;
 /// First byte of a microphone datagram (phone mic -> PC). Added in 0.16.
 pub const DATAGRAM_MIC: u8 = 2;
 
-/// One audio datagram: [`DATAGRAM_AUDIO`], the capture time in us (u64, little
-/// endian, the PC's clock like video frames), then one Opus packet.
-pub fn audio_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
+/// One sound datagram: a kind byte ([`DATAGRAM_AUDIO`] or [`DATAGRAM_MIC`]),
+/// the capture time in us (u64, little endian, the PC's clock like video
+/// frames), then one Opus packet.
+pub fn datagram(kind: u8, pts_us: u64, opus: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(9 + opus.len());
-    v.push(DATAGRAM_AUDIO);
+    v.push(kind);
     v.extend_from_slice(&pts_us.to_le_bytes());
     v.extend_from_slice(opus);
     v
+}
+
+/// Reads a sound datagram: (capture time in us, Opus packet). `kind` must be
+/// [`DATAGRAM_AUDIO`] or [`DATAGRAM_MIC`].
+pub fn parse_datagram(d: &[u8], kind: u8) -> Option<(u64, &[u8])> {
+    if d.len() < 9 || d[0] != kind {
+        return None;
+    }
+    Some((u64::from_le_bytes(d[1..9].try_into().ok()?), &d[9..]))
+}
+
+/// One audio datagram: [`DATAGRAM_AUDIO`], the capture time in us, one Opus packet.
+pub fn audio_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
+    datagram(DATAGRAM_AUDIO, pts_us, opus)
 }
 
 /// Reads an audio datagram: (capture time in us, Opus packet).
 pub fn parse_audio_datagram(d: &[u8]) -> Option<(u64, &[u8])> {
-    if d.len() < 9 || d[0] != DATAGRAM_AUDIO {
-        return None;
-    }
-    Some((u64::from_le_bytes(d[1..9].try_into().ok()?), &d[9..]))
+    parse_datagram(d, DATAGRAM_AUDIO)
 }
 
-/// One microphone datagram: [`DATAGRAM_MIC`], the capture time in us (u64, little
-/// endian), then one Opus packet.
+/// One microphone datagram: [`DATAGRAM_MIC`], the capture time in us, one Opus packet.
 pub fn mic_datagram(pts_us: u64, opus: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(9 + opus.len());
-    v.push(DATAGRAM_MIC);
-    v.extend_from_slice(&pts_us.to_le_bytes());
-    v.extend_from_slice(opus);
-    v
+    datagram(DATAGRAM_MIC, pts_us, opus)
 }
 
 /// Reads a microphone datagram: (capture time in us, Opus packet).
 pub fn parse_mic_datagram(d: &[u8]) -> Option<(u64, &[u8])> {
-    if d.len() < 10 || d[0] != DATAGRAM_MIC {
-        return None;
-    }
-    Some((u64::from_le_bytes(d[1..9].try_into().ok()?), &d[9..]))
+    parse_datagram(d, DATAGRAM_MIC)
 }
 
 /// The hello from phones before 0.4, which had no `draws_cursor`.
@@ -496,35 +544,38 @@ pub fn decode_client_msg(buf: &[u8]) -> anyhow::Result<ClientMsg> {
         Ok(m) => return Ok(m),
         Err(e) => e,
     };
+    // Old phones sent shorter hellos without `draws_cursor`; fill it in as false.
     if let Ok(Hello04::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor }) =
         postcard::from_bytes(buf)
     {
-        return Ok(ClientMsg::Hello {
-            device_name,
-            codecs,
-            max_width,
-            max_height,
-            bitrate_kbps,
-            fps,
-            draws_cursor,
-            audio: false,
-            caps: 0,
-        });
+        return Ok(hello(device_name, codecs, max_width, max_height, bitrate_kbps, fps, draws_cursor));
     }
     if let Ok(Hello03::Hello { device_name, codecs, max_width, max_height, bitrate_kbps, fps }) = postcard::from_bytes(buf) {
-        return Ok(ClientMsg::Hello {
-            device_name,
-            codecs,
-            max_width,
-            max_height,
-            bitrate_kbps,
-            fps,
-            draws_cursor: false,
-            audio: false,
-            caps: 0,
-        });
+        return Ok(hello(device_name, codecs, max_width, max_height, bitrate_kbps, fps, false));
     }
     Err(e.into())
+}
+
+fn hello(
+    device_name: String,
+    codecs: Vec<Codec>,
+    max_width: u32,
+    max_height: u32,
+    bitrate_kbps: u32,
+    fps: u32,
+    draws_cursor: bool,
+) -> ClientMsg {
+    ClientMsg::Hello {
+        device_name,
+        codecs,
+        max_width,
+        max_height,
+        bitrate_kbps,
+        fps,
+        draws_cursor,
+        audio: false,
+        caps: 0,
+    }
 }
 
 // ------------------------------------------------------------------- wake --
@@ -1171,7 +1222,8 @@ mod tests {
 
         let m = mic_datagram(654_321, b"voice");
         assert_eq!(parse_mic_datagram(&m), Some((654_321, &b"voice"[..])));
-        assert_eq!(parse_mic_datagram(&m[..9]), None);
+        // A header alone is valid: the mic can send silent 0-byte frames.
+        assert_eq!(parse_mic_datagram(&m[..9]), Some((654_321, &[][..])));
         assert_eq!(parse_audio_datagram(&m), None);
     }
 

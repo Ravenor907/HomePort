@@ -9,6 +9,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::lock;
+
 pub struct DevLog {
     path: PathBuf,
     max_bytes: u64,
@@ -39,7 +41,7 @@ impl DevLog {
 
     /// Appends one entry (a whole line or more).
     pub fn write_entry(&self, entry: &[u8]) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = lock(&self.state);
         if state.as_ref().is_some_and(|(_, size)| *size >= self.max_bytes) {
             *state = None;
             let _ = fs::rename(&self.path, self.old_path());

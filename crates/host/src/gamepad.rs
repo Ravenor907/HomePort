@@ -7,20 +7,9 @@ use crate::gamemode::{
     ioctl_ptr,
 };
 use anyhow::Result;
-use homeport_proto::{PadState, pad};
+use homeport_proto::{PadState, evdev, pad};
 use std::time::Duration;
 
-const BTN_A: u16 = 0x130;
-const BTN_B: u16 = 0x131;
-const BTN_X: u16 = 0x133;
-const BTN_Y: u16 = 0x134;
-const BTN_TL: u16 = 0x136;
-const BTN_TR: u16 = 0x137;
-const BTN_SELECT: u16 = 0x13a;
-const BTN_START: u16 = 0x13b;
-const BTN_MODE: u16 = 0x13c;
-const BTN_THUMBL: u16 = 0x13d;
-const BTN_THUMBR: u16 = 0x13e;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const ABS_Z: u16 = 0x02;
@@ -32,17 +21,17 @@ const ABS_HAT0Y: u16 = 0x11;
 
 /// Button bits and the key each one presses.
 const BUTTONS: [(u32, u16); 11] = [
-    (pad::A, BTN_A),
-    (pad::B, BTN_B),
-    (pad::X, BTN_X),
-    (pad::Y, BTN_Y),
-    (pad::LB, BTN_TL),
-    (pad::RB, BTN_TR),
-    (pad::BACK, BTN_SELECT),
-    (pad::START, BTN_START),
-    (pad::GUIDE, BTN_MODE),
-    (pad::LS, BTN_THUMBL),
-    (pad::RS, BTN_THUMBR),
+    (pad::A, evdev::SOUTH),
+    (pad::B, evdev::EAST),
+    (pad::X, evdev::X),
+    (pad::Y, evdev::Y),
+    (pad::LB, evdev::TL),
+    (pad::RB, evdev::TR),
+    (pad::BACK, evdev::SELECT),
+    (pad::START, evdev::START),
+    (pad::GUIDE, evdev::MODE),
+    (pad::LS, evdev::THUMBL),
+    (pad::RS, evdev::THUMBR),
 ];
 
 /// True if virtual controllers can be made here.

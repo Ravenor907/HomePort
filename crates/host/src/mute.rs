@@ -5,8 +5,9 @@
 //! The mute is undone when the last such session ends, and also at the next
 //! start if Homeport was stopped mid-session (a note file remembers it).
 
+use crate::audio::pactl;
+use homeport_proto::lock;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 
 struct State {
@@ -20,23 +21,6 @@ static STATE: Mutex<State> = Mutex::new(State { users: 0, muted: None });
 
 fn note_file(state_dir: &Path) -> PathBuf {
     state_dir.join("muted-speakers")
-}
-
-fn pactl(args: &[&str]) -> Option<String> {
-    // In the Flatpak, only audio "managers" (like volume control apps) may
-    // change outputs; WirePlumber's default rules allow that for this category.
-    let out = match Command::new("pactl").env("PULSE_PROP", "media.category=Manager").args(args).output() {
-        Ok(o) => o,
-        Err(e) => {
-            tracing::info!("couldn't run pactl: {e}");
-            return None;
-        }
-    };
-    if !out.status.success() {
-        tracing::info!("pactl {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn set_mute(sink: &str, on: bool) -> bool {
@@ -64,7 +48,7 @@ impl SpeakerMute {
     /// Mutes the current output unless it already is. Returns None if it
     /// couldn't be done (the session goes on, the PC just isn't silent).
     pub fn start(state_dir: &Path) -> Option<Self> {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         if st.users == 0 {
             let sink = pactl(&["get-default-sink"])?;
             let already = pactl(&["get-sink-mute", &sink])?.contains("yes");
@@ -87,7 +71,7 @@ impl SpeakerMute {
 
 impl Drop for SpeakerMute {
     fn drop(&mut self) {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         st.users = st.users.saturating_sub(1);
         if st.users == 0
             && let Some(sink) = st.muted.take()

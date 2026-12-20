@@ -3,6 +3,7 @@
 //! phones that draw the pointer themselves can show it without video delay.
 
 use anyhow::{Context, Result};
+use homeport_proto::lock;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -124,12 +125,6 @@ struct Shared {
     negotiated: Mutex<Option<Layout>>,
     cursor: watch::Sender<CursorState>,
     failed: Mutex<Option<String>>,
-}
-
-/// Locks, also after a panic elsewhere (these locks are taken on PipeWire's
-/// thread, where a panic would take the whole program down).
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Shared {

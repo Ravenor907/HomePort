@@ -17,7 +17,7 @@ use ashpd::desktop::{
     },
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
-use homeport_proto::InputEvent;
+use homeport_proto::{InputEvent, lock};
 use std::os::fd::OwnedFd;
 
 /// One shared screen.
@@ -363,7 +363,7 @@ impl ScreenSession {
             return false;
         }
         self.current.store(i, std::sync::atomic::Ordering::Relaxed);
-        *self.pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&self.pointer) = None;
         true
     }
 
@@ -374,7 +374,7 @@ impl ScreenSession {
                 {
                     // Keep track of where this leaves the pointer (KDE stops it at the screen's edges).
                     let shown = self.shown();
-                    let mut p = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut p = lock(&self.pointer);
                     if let Some((x, y, at)) = p.as_mut() {
                         *x = (*x + *dx as f64).clamp(0.0, (shown.width.max(1) - 1) as f64);
                         *y = (*y + *dy as f64).clamp(0.0, (shown.height.max(1) - 1) as f64);
@@ -390,7 +390,7 @@ impl ScreenSession {
                 let x = (x.clamp(0.0, 1.0) as f64) * shown.width as f64;
                 let y = (y.clamp(0.0, 1.0) as f64) * shown.height as f64;
                 let plan = {
-                    let mut p = self.pointer.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut p = lock(&self.pointer);
                     let known = p.filter(|(_, _, at)| at.elapsed() < POINTER_KNOWN_FOR).map(|(x, y, _)| (x, y));
                     let (plan, (tx, ty)) = plan_move(x, y, (shown.width, shown.height), shown.portal_size, known);
                     *p = Some((tx, ty, std::time::Instant::now()));
@@ -411,7 +411,7 @@ impl ScreenSession {
                     }
                 };
                 if sent.is_err() {
-                    *self.pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    *lock(&self.pointer) = None;
                 }
                 sent?
             }

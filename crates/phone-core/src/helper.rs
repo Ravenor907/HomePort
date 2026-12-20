@@ -8,14 +8,14 @@
 //! whether the TV keeps the helper running in standby).
 
 use anyhow::{Context, Result};
-use homeport_proto::{self as proto, HelperStatus, PairRequest, PairResponse, PairingCode, WakeReply, WakeRequest};
+use homeport_proto::{self as proto, HelperStatus, PairRequest, PairResponse, PairingCode, WakeReply, WakeRequest, clean_device_name as clean_name, lock, now_secs};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, SecretKey, Watcher};
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::runtime::Runtime;
 
@@ -26,26 +26,6 @@ const PAIRING_TRIES: u32 = 5;
 const LOG_KEEP: usize = 200;
 /// Log lines sent in a status reply.
 const STATUS_LOG: usize = 40;
-
-pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// Locks even if a thread panicked while holding the lock.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// A name from another device, made safe to show and store: one line, no
-/// tabs or control characters, at most 40 characters.
-pub fn clean_name(s: &str) -> String {
-    // Invisible formatting marks (text direction, zero-width) are dropped.
-    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
-    let n: String = s.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
-    let n: String = n.chars().take(40).collect();
-    if n.is_empty() { "Phone".into() } else { n }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Phone {

@@ -9,7 +9,7 @@ pub mod video;
 
 use anyhow::{Context, Result};
 use homeport_phone_core::{Client, ConnectOptions, Event, Paired, Session};
-use homeport_proto::{Codec, InputEvent, ScreenInfo, Shortcut};
+use homeport_proto::{Codec, InputEvent, ScreenInfo, Shortcut, clean_device_name, lock};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,10 +58,6 @@ pub struct Remote {
     dir: PathBuf,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Remote {
     /// `dir` keeps the viewer's key and its list of PCs.
     pub fn open(dir: &Path) -> Result<Self> {
@@ -105,7 +101,7 @@ impl Remote {
             .iter()
             .map(|p| {
                 let macs = p.macs.iter().map(homeport_proto::mac_to_string).collect::<Vec<_>>().join(",");
-                format!("{}\t{}\t{macs}\n", p.id, clean(&p.name))
+                format!("{}\t{}\t{macs}\n", p.id, clean_device_name(&p.name))
             })
             .collect();
         write_private(&self.dir.join("pcs.txt"), s.as_bytes())
@@ -132,7 +128,7 @@ impl Remote {
     }
 
     fn save_helpers(&self, list: &[RemoteHelper]) -> Result<()> {
-        let s: String = list.iter().map(|h| format!("{}\t{}\n", h.id, clean(&h.name))).collect();
+        let s: String = list.iter().map(|h| format!("{}\t{}\n", h.id, clean_device_name(&h.name))).collect();
         write_private(&self.dir.join("helpers.txt"), s.as_bytes())
     }
 
@@ -238,10 +234,6 @@ impl Remote {
     pub fn reachable(&self, id: &str) -> bool {
         self.client.reachable(id, Duration::from_secs(4))
     }
-}
-
-fn clean(name: &str) -> String {
-    name.replace(['\t', '\n'], " ")
 }
 
 /// This device's IPv4 broadcast addresses (like 192.168.1.255), which some

@@ -3,10 +3,11 @@
 //! switching the PC's default input to it while active and restoring the
 //! previous default microphone when stopped.
 
+use crate::audio::pactl;
 use anyhow::{Result, ensure};
+use homeport_proto::lock;
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -89,18 +90,6 @@ fn note_file(state_dir: &Path) -> PathBuf {
     state_dir.join("default-mic")
 }
 
-fn pactl(args: &[&str]) -> Option<String> {
-    let out = Command::new("pactl")
-        .env("PULSE_PROP", "media.category=Manager")
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
 /// Restores the PC's default microphone if Homeport stopped mid-session while
 /// the phone microphone was selected.
 pub fn recover(state_dir: &Path) {
@@ -161,7 +150,7 @@ impl Mic {
                         {
                             let _ = std::fs::create_dir_all(&dir);
                             let _ = std::fs::write(note_file(&dir), &cur);
-                            *prev_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(cur);
+                            *lock(&prev_slot) = Some(cur);
                         }
                         if !stop_flag.load(Ordering::Relaxed) {
                             let _ = pactl(&["set-default-source", &target]);
@@ -195,7 +184,7 @@ impl Drop for Mic {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
         unsafe { hp_mic_stop(self.pw) };
-        if let Some(prev) = self.prev_source.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(prev) = lock(&self.prev_source).take() {
             let _ = pactl(&["set-default-source", &prev]);
         }
         if let Some(dir) = &self.state_dir {

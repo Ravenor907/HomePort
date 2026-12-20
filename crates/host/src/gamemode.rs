@@ -8,7 +8,7 @@
 //! the logged-in user use, as Steam does for controllers).
 
 use anyhow::{Context, Result};
-use homeport_proto::InputEvent;
+use homeport_proto::{InputEvent, lock};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -234,7 +234,7 @@ impl GameScreen {
     }
 
     pub fn send(&self, ev: &InputEvent) -> Result<()> {
-        let mut d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        let mut d = lock(&self.devices);
         match ev {
             InputEvent::PointerMove { dx, dy } => {
                 d.mouse.send(&[(EV_REL, REL_X, dx.round() as i32), (EV_REL, REL_Y, dy.round() as i32)])?

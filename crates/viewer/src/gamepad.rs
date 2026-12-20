@@ -9,7 +9,7 @@
 //! (SDL_GAMECONTROLLER_IGNORE_DEVICES, set when Steam starts Homeport and
 //! stands in for them with its own virtual controller) are left out too.
 
-use homeport_proto::{PadState, pad};
+use homeport_proto::{PadState, evdev, pad};
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -37,17 +37,17 @@ const ABS_COUNT: usize = 0x40;
 
 /// Keys and the button bit each one sets.
 const KEYS: [(u16, u32); 15] = [
-    (0x130, pad::A),     // BTN_SOUTH
-    (0x131, pad::B),     // BTN_EAST
-    (0x133, pad::X),     // BTN_X (west on Xbox-style pads)
-    (0x134, pad::Y),     // BTN_Y
-    (0x136, pad::LB),    // BTN_TL
-    (0x137, pad::RB),    // BTN_TR
-    (0x13a, pad::BACK),  // BTN_SELECT
-    (0x13b, pad::START), // BTN_START
-    (0x13c, pad::GUIDE), // BTN_MODE
-    (0x13d, pad::LS),    // BTN_THUMBL
-    (0x13e, pad::RS),    // BTN_THUMBR
+    (evdev::SOUTH, pad::A),
+    (evdev::EAST, pad::B),
+    (evdev::X, pad::X),
+    (evdev::Y, pad::Y),
+    (evdev::TL, pad::LB),
+    (evdev::TR, pad::RB),
+    (evdev::SELECT, pad::BACK),
+    (evdev::START, pad::START),
+    (evdev::MODE, pad::GUIDE),
+    (evdev::THUMBL, pad::LS),
+    (evdev::THUMBR, pad::RS),
     (0x220, pad::UP),    // BTN_DPAD_UP
     (0x221, pad::DOWN),
     (0x222, pad::LEFT),

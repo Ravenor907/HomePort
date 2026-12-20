@@ -9,7 +9,7 @@ use crate::portal::ScreenSession;
 use crate::screen::Screen;
 use crate::video::{self, Encoder, Frame, Pipeline, PipelineConfig};
 use anyhow::{Context, Result};
-use homeport_proto::{self as proto, ClientMsg, FileOffer, FileReply, HostMsg, PairRequest, PairResponse};
+use homeport_proto::{self as proto, ClientMsg, FileOffer, FileReply, HostMsg, PairRequest, PairResponse, clean_device_name};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
 use homeport_control::{LogLine, SessionView, TransferView};
@@ -245,7 +245,7 @@ impl Server {
             .await
             .context("pairing timed out")??
             .context("phone closed before pairing")?;
-        let name = clean_name(&req.device_name);
+        let name = clean_device_name(&req.device_name);
         let resp = if config::take_offer(&self.paths, &req.secret)? {
             let mut list = PairedList::load(&self.paths)?;
             list.upsert(&phone.to_string(), &name);
@@ -498,7 +498,7 @@ impl Server {
                                     tracing::info!("test mic: packet ({} bytes)", opus.len());
                                 }
                             }
-                        } else if let Some(m) = mic_slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        } else if let Some(m) = proto::lock(&mic_slot).as_mut() {
                             m.feed(opus);
                         }
                     }
@@ -752,7 +752,7 @@ impl Server {
                                 } else {
                                     match crate::mic::Mic::start(channels, Some(&self.paths.state)) {
                                         Ok(m) => {
-                                            *mic.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
+                                            *proto::lock(&mic) = Some(m);
                                             tracing::info!("phone microphone on ({})", device.name);
                                         }
                                         Err(e) => tracing::warn!("couldn't start phone microphone: {e:#}"),
@@ -763,7 +763,7 @@ impl Server {
                                 if test_pattern {
                                     test_mic_on.store(false, std::sync::atomic::Ordering::Relaxed);
                                     tracing::info!("test mic: stop");
-                                } else if mic.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
+                                } else if proto::lock(&mic).take().is_some() {
                                     tracing::info!("phone microphone off ({})", device.name);
                                 }
                             }
@@ -1192,12 +1192,6 @@ async fn send_video(stream: &mut iroh::endpoint::SendStream, mut rx: mpsc::Recei
     Ok(())
 }
 
-fn clean_name(s: &str) -> String {
-    let n: String = s.chars().filter(|c| !c.is_control()).take(48).collect();
-    let n = n.trim().to_string();
-    if n.is_empty() { "Phone".into() } else { n }
-}
-
 /// Shows a desktop notification on the PC (best effort).
 pub fn notify(text: &str) {
     let _ = std::process::Command::new("notify-send")
@@ -1209,16 +1203,4 @@ pub fn notify(text: &str) {
 
 pub fn host_id(paths: &Paths) -> Result<EndpointId> {
     Ok(config::load_or_create_host_key(paths)?.public())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_cleaned() {
-        assert_eq!(clean_name("  Pixel 9\n"), "Pixel 9");
-        assert_eq!(clean_name("\u{7}\u{1b}"), "Phone");
-        assert_eq!(clean_name(&"x".repeat(100)).len(), 48);
-    }
 }

@@ -60,6 +60,21 @@ fn pa_error(e: c_int) -> String {
     unsafe { CStr::from_ptr(pa_strerror(e)) }.to_string_lossy().into_owned()
 }
 
+/// Runs `pactl` with the manager media category (Flatpak only lets "managers"
+/// change outputs) and returns trimmed stdout, or None on failure.
+pub(crate) fn pactl(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("pactl")
+        .env("PULSE_PROP", "media.category=Manager")
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        tracing::info!("pactl {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// Records what the PC plays.
 struct Recorder(*mut c_void);
 

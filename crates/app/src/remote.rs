@@ -3,7 +3,7 @@
 //! full-window view of the other PC while connected.
 
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText};
-use homeport_proto::{InputEvent, button};
+use homeport_proto::{InputEvent, button, lock};
 use homeport_viewer::{Remote, RemotePc, Status, Viewer};
 use homeport_proto::Shortcut;
 use std::sync::{Arc, Mutex};
@@ -60,10 +60,6 @@ fn egui_pixels(pixels: Vec<u32>) -> Vec<Color32> {
     // SAFETY: Color32 is repr(C) four bytes, aligned to 4 like u32 (checked
     // above), any bytes are a valid one, and the Vec is given up here.
     unsafe { Vec::from_raw_parts(pixels.as_mut_ptr().cast::<Color32>(), pixels.len(), pixels.capacity()) }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Where this device keeps its viewer identity and PC list.
