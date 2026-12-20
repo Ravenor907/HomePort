@@ -1,3 +1,21 @@
+## HomePort 0.20
+
+**New**
+- PC actions: buttons on the phone that run commands the PC's owner lists in `~/.config/homeport/actions.json` (for example AI mode and Game mode). Actions can be modes: the phone shows them as one toggle with the mode the PC is in.
+- Simpler controls: round icon toggles on top (End Session, automatic keyboard, microphone, PC mode), then Keyboard, Trackpad, Copy, Paste, Send File, Fit, More and Settings. More holds shortcuts, screens, other PC actions and Help.
+- Settings inside the session: picture quality, pointer and scroll speed, scroll direction, fixed cursor, automatic keyboard and microphone, PC speakers and connection speed, without disconnecting.
+- Fixed or dynamic cursor, with an edge margin so the cursor never hides behind the camera hole.
+- Scroll speed from 0.05x to 0.75x and pointer speed from 0.25x to 1.5x; the mouse wheel direction is the standard one by default.
+- Reconnecting dials the PC's last address directly.
+
+**Changed**
+- The microphone indicator is a soft green ring around the camera hole. Tap it to mute, tap again to turn the microphone back on.
+- End Session is a 1 s hold.
+
+**Install**
+- PC: `Homeport-0.20.flatpak`
+- Phone: `Homeport-0.20.apk`
+
 ## HomePort 0.19
 
 **New**
