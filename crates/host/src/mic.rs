@@ -208,7 +208,7 @@ impl Drop for Mic {
 mod tests {
     use super::*;
     use crate::audio::{
-        PA_SAMPLE_S16LE, PA_STREAM_RECORD, PaSampleSpec, opus_encode, opus_encoder_create, opus_encoder_destroy,
+        PA_SAMPLE_S16LE, PA_STREAM_RECORD, PaBufferAttr, PaSampleSpec, opus_encode, opus_encoder_create, opus_encoder_destroy,
         pa_simple_free, pa_simple_new, pa_simple_read,
     };
 
@@ -271,6 +271,9 @@ mod tests {
             let app = CString::new("homeport-mic-test").unwrap();
             let dev = CString::new(node.as_str()).unwrap();
             let spec = PaSampleSpec { format: PA_SAMPLE_S16LE, rate: 48_000, channels: 1 };
+            // Same buffer attrs the PC-sound recorder uses: small pieces, no prebuf, so
+            // pa_simple_read returns as soon as audio exists instead of waiting for a full buffer.
+            let attr = PaBufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: 960 * 2 };
             let mut pa_err = 0;
             let rec = unsafe {
                 pa_simple_new(
@@ -281,7 +284,7 @@ mod tests {
                     app.as_ptr(),
                     &spec,
                     std::ptr::null(),
-                    std::ptr::null(),
+                    &attr,
                     &mut pa_err,
                 )
             };
@@ -289,6 +292,8 @@ mod tests {
                 let rec_addr = rec as usize;
                 let stop = Arc::new(AtomicBool::new(false));
                 let stop_r = stop.clone();
+                // Read while the tone is fed. `fragsize` above makes pa_simple_read return
+                // as soon as audio exists, so a handful of reads is plenty.
                 let reader = std::thread::spawn(move || {
                     let rec = rec_addr as *mut c_void;
                     let mut buf = vec![0i16; 960];
