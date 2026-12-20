@@ -1377,11 +1377,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                 }
             }
-            // While the microphone is live: a small green ring around the camera hole (or a dot at
-            // the very top on phones without one); one tap mutes it.
-            if (micOn && !panelOpen) {
+            // The microphone at the camera hole: a soft green ring while it's live. A tap there
+            // mutes it, and (with the ring gone) a tap turns it back on. Phones without a hole
+            // get a small green dot at the top while it's live.
+            val hole = remember(portrait) { cameraHole() }
+            if (!panelOpen && (micOn || (hole != null && canMic))) {
                 val d = LocalDensity.current
-                val hole = remember(portrait) { cameraHole() }
                 // Phones report the hole as a box (Samsung: as wide as the hole, taller); its middle is the hole's.
                 val px = hole?.let { it.width() + 10 }
                 val size = with(d) { px?.toDp() ?: 16.dp }
@@ -1389,9 +1390,18 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 val y = with(d) { hole?.let { (it.centerY() - px!! / 2f + 2f).toDp() } ?: 4.dp }
                 Box(
                     Modifier.align(Alignment.TopCenter).offset(x, y).size(size).clip(CircleShape)
-                        .then(if (hole != null) Modifier.border(3.dp, GoodGreen.copy(alpha = 0.7f), CircleShape) else Modifier.background(GoodGreen))
-                        .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
-                        .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
+                        .then(
+                            when {
+                                !micOn -> Modifier
+                                hole != null -> Modifier.border(3.dp, GoodGreen.copy(alpha = 0.7f), CircleShape)
+                                else -> Modifier.background(GoodGreen)
+                            },
+                        )
+                        .semantics {
+                            contentDescription = if (micOn) "Mic on · tap to mute" else "Mic off · tap to turn on"
+                            role = Role.Button
+                        }
+                        .clickable { DevLog.i("panel", "microphone=${!micOn} (hole)"); toggleMic() }
                 )
             }
             Column(
