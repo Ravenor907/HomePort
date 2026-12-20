@@ -923,8 +923,8 @@ class MainActivity : AppCompatActivity() {
                     leadingContent = { Icon(Icons.Default.SwapVert, null) },
                 )
                 ListItem(
-                    headlineContent = { Text("Invert scroll direction") },
-                    supportingContent = { Text("When off, the page follows your fingers like a touchscreen. When on, it moves like a mouse wheel.") },
+                    headlineContent = { Text("Scroll direction") },
+                    supportingContent = { Text("On (standard): the page moves like a mouse wheel. Off: the page follows your fingers like a touchscreen.") },
                     leadingContent = { Icon(Icons.Default.ArrowUpward, null) },
                     trailingContent = { Switch(scrollInv, { scrollInv = it; store.scrollInverted = it }) },
                 )

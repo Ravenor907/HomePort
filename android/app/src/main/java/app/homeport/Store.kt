@@ -131,9 +131,9 @@ class Store(context: Context) {
         get() = prefs.getFloat("scrollSpeed", 0.4f)
         set(v) = prefs.edit().putFloat("scrollSpeed", v).apply()
 
-    /** Invert the vertical scroll direction (natural scrolling). */
+    /** Vertical scroll direction. On (the standard) moves the page like a mouse wheel. */
     var scrollInverted: Boolean
-        get() = prefs.getBoolean("scrollInverted", false)
+        get() = prefs.getBoolean("scrollInverted", true)
         set(v) = prefs.edit().putBoolean("scrollInverted", v).apply()
 
     /** Ask for the phone's fingerprint/face/screen lock before waking a PC. */

@@ -44,8 +44,8 @@ class Gestures(context: Context, private val out: Output) {
     var scrollScale = 1f
     /** Scroll speed multiplier for two-finger scrolling. */
     var scrollSpeed = 1f
-    /** Invert the vertical scroll direction. */
-    var scrollInverted = false
+    /** Vertical scroll direction; on (the standard) moves the page like a mouse wheel. */
+    var scrollInverted = true
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val dp = context.resources.displayMetrics.density
