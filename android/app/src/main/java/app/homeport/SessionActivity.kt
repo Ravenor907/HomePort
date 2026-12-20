@@ -210,6 +210,10 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         super.onCreate(savedInstanceState)
         DevLog.init(this)
         store = Store(this)
+        // Settings changed elsewhere (the home screen's Settings) apply to a live session at once.
+        prefWatch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+            if (k == "scrollSpeed" || k == "scrollInverted" || k == "pointerSpeed") updateSpeed()
+        }.also { store.prefs.registerOnSharedPreferenceChangeListener(it) }
         handleYFraction = store.handleYFraction
         pcName = intent.getStringExtra("name") ?: "your PC"
         touchMode = store.touchMode
@@ -657,6 +661,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
      * changes nothing and writes where the view is, for the checks.
      */
     private var debugReceiver: android.content.BroadcastReceiver? = null
+    private var prefWatch: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     private fun registerDebugZoom() {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         val r = object : android.content.BroadcastReceiver() {
@@ -664,6 +669,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 if (i.action == "app.homeport.DEBUG_VIEW") { logDebugView(); return }
                 if (i.action == "app.homeport.DEBUG_TWO_SLIDE") { debugTwoFingerSlide(i.getFloatExtra("dy", -240f)); return }
                 if (i.action == "app.homeport.DEBUG_KEY") { tap(i.getIntExtra("code", 109)); return }
+                if (i.action == "app.homeport.DEBUG_SCROLL") { store.scrollSpeed = i.getFloatExtra("v", 1f); return }
                 val f = i.getFloatExtra("f", 1f)
                 val x = i.getFloatExtra("x", root.width / 2f); val y = i.getFloatExtra("y", root.height / 2f)
                 zoom(f, x, y, i.getFloatExtra("px", 0f), i.getFloatExtra("py", 0f))
@@ -675,6 +681,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             addAction("app.homeport.DEBUG_VIEW")
             addAction("app.homeport.DEBUG_TWO_SLIDE")
             addAction("app.homeport.DEBUG_KEY")
+            addAction("app.homeport.DEBUG_SCROLL")
         }
         // Debug builds only; exported so adb can send it (Android 14+ requires saying so, or it crashes).
         androidx.core.content.ContextCompat.registerReceiver(this, r, filter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
@@ -717,6 +724,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     override fun onDestroy() {
         debugReceiver?.let { unregisterReceiver(it) }
+        prefWatch?.let { store.prefs.unregisterOnSharedPreferenceChangeListener(it) }
         attempt++
         DevLog.i("session", "disconnect (screen closed)")
         stopMic(notifyPc = true)

@@ -195,8 +195,10 @@ class Gestures(context: Context, private val out: Output) {
                 else {
                     val sx = -panX
                     val sy = if (scrollInverted) panY else -panY
-                    if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT sx=$sx sy=$sy")
-                    out.scroll(sx * scrollScale * scrollSpeed, sy * scrollScale * scrollSpeed)
+                    val fx = sx * scrollScale * scrollSpeed
+                    val fy = sy * scrollScale * scrollSpeed
+                    if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT fx=$fx fy=$fy speed=$scrollSpeed")
+                    out.scroll(fx, fy)
                 }
             }
             TwoMode.UNDECIDED -> {}

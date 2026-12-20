@@ -17,7 +17,8 @@ data class Helper(val id: String, val name: String)
  * Excluded from cloud backup and device transfer (see res/xml/no_backup.xml).
  */
 class Store(context: Context) {
-    private val prefs: SharedPreferences = context.getSharedPreferences("homeport", Context.MODE_PRIVATE)
+    /** App-private prefs. Public so a live session can watch for setting changes made elsewhere. */
+    val prefs: SharedPreferences = context.getSharedPreferences("homeport", Context.MODE_PRIVATE)
 
     @Synchronized
     fun secretKey(): ByteArray {

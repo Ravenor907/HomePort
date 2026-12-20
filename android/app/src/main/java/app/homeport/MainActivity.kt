@@ -912,7 +912,13 @@ class MainActivity : AppCompatActivity() {
                 ListItem(
                     headlineContent = { Text("Scroll speed") },
                     supportingContent = {
-                        Slider(scrollSpeed, { scrollSpeed = it }, valueRange = 0.5f..2.5f, onValueChangeFinished = { store.scrollSpeed = scrollSpeed })
+                        Column {
+                            Slider(scrollSpeed, { scrollSpeed = it }, valueRange = 0.1f..1f, onValueChangeFinished = { store.scrollSpeed = scrollSpeed })
+                            Text(
+                                "${"%.1f".format(scrollSpeed)}x: slower to the left, the standard speed to the right",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     },
                     leadingContent = { Icon(Icons.Default.SwapVert, null) },
                 )
