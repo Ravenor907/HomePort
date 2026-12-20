@@ -123,12 +123,12 @@ class Store(context: Context) {
 
     /** Pointer speed multiplier for trackpad mode. */
     var pointerSpeed: Float
-        get() = prefs.getFloat("pointerSpeed", 1f)
+        get() = prefs.getFloat("pointerSpeed", 0.875f)
         set(v) = prefs.edit().putFloat("pointerSpeed", v).apply()
 
     /** Scroll speed multiplier for two-finger scrolling. */
     var scrollSpeed: Float
-        get() = prefs.getFloat("scrollSpeed", 1f)
+        get() = prefs.getFloat("scrollSpeed", 0.4f)
         set(v) = prefs.edit().putFloat("scrollSpeed", v).apply()
 
     /** Invert the vertical scroll direction (natural scrolling). */

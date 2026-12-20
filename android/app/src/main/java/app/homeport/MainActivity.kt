@@ -905,7 +905,7 @@ class MainActivity : AppCompatActivity() {
                 ListItem(
                     headlineContent = { Text("Pointer speed") },
                     supportingContent = {
-                        Slider(speed, { speed = it }, valueRange = 0.25f..1.875f, onValueChangeFinished = { store.pointerSpeed = speed })
+                        Slider(speed, { speed = it }, valueRange = 0.25f..1.5f, onValueChangeFinished = { store.pointerSpeed = speed })
                     },
                     leadingContent = { Icon(Icons.Default.Mouse, null) },
                 )
