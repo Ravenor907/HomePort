@@ -97,7 +97,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** The remote-control screen: the PC's picture, touch controls and a floating toolbar. */
-private const val END_HOLD_MS = 3000
+private const val END_HOLD_MS = 1000
 private const val LEFT_BUTTON = 272
 /** The automatic keyboard opens only after no finger has touched the screen for this long. */
 private const val KB_REST_MS = 700L
@@ -1561,7 +1561,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         )
     }
 
-    /** A small round End Session button: hold it for 3 s (a ring fills) so it can't end the session by accident. */
+    /** A small round End Session button: hold it for 1 s (a ring fills) so it can't end the session by accident. */
     @Composable
     private fun HoldToEnd() {
         val progress = remember { Animatable(0f) }
