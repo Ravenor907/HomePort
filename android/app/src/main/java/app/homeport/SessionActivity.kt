@@ -1377,19 +1377,28 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     }
                 }
             }
+            // While the microphone is live: a small green ring around the camera hole (or a dot at
+            // the very top on phones without one); one tap mutes it.
+            if (micOn && !panelOpen) {
+                val d = LocalDensity.current
+                val hole = remember(portrait) { cameraHole() }
+                // Phones report the hole as a box (Samsung: as wide as the hole, taller); its middle is the hole's.
+                val px = hole?.let { it.width() + 12 }
+                val size = with(d) { px?.toDp() ?: 16.dp }
+                val x = with(d) { hole?.let { (it.centerX() - window.decorView.width / 2f).toDp() } ?: 0.dp }
+                val y = with(d) { hole?.let { (it.centerY() - px!! / 2f).toDp() } ?: 4.dp }
+                Box(
+                    Modifier.align(Alignment.TopCenter).offset(x, y).size(size).clip(CircleShape)
+                        .then(if (hole != null) Modifier.border(3.dp, GoodGreen, CircleShape) else Modifier.background(GoodGreen))
+                        .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
+                        .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
+                )
+            }
             Column(
                 Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // While the microphone is live: a small green dot at the top; one tap mutes it.
-                if (micOn && !panelOpen) {
-                    Box(
-                        Modifier.size(20.dp).clip(CircleShape).background(GoodGreen)
-                            .semantics { contentDescription = "Mic on · tap to mute"; role = Role.Button }
-                            .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
-                    )
-                }
                 transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
             }
         }
@@ -1690,6 +1699,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 }
             }
         }
+    }
+
+    /** The camera hole at the top of the screen, if the phone has one (in window pixels). */
+    private fun cameraHole(): android.graphics.Rect? {
+        val c = window.decorView.rootWindowInsets?.displayCutout ?: return null
+        return c.boundingRects.firstOrNull { it.top <= 0 && it.width() < window.decorView.width / 3 }
     }
 
     /** Asks the PC for its actions and modes (on a worker thread; older PCs just have none). */
