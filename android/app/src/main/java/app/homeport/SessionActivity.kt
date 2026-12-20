@@ -951,6 +951,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun areaW() = root.width.toFloat()
     private fun areaH() = if (portrait && typing) boxH().toFloat() else root.height.toFloat()
 
+    /**
+     * The vertical margin at the top and bottom of the picture's area. The follow camera keeps the
+     * cursor inside it (dynamic) so it never hides behind the notch or the rounded corners, and
+     * lets the picture come down a little past the edge when the cursor reaches an extreme.
+     */
+    private val edgeMargin: Float
+        get() = (32 * resources.displayMetrics.density)
+
     /** Height of the room above the keys bar (never less than the picture itself). */
     private fun boxH(): Int = max(picH, root.height - imeBottom - keysView.height)
 
@@ -979,10 +987,20 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (c <= a + 0.5f) return (a - c) / 2f - o
         return t.coerceIn(a - c - o, -o)
     }
-    private fun clampTx(t: Float, z: Float) = clampT(t, picL.toFloat(), picW.toFloat(), areaW(), z)
-    private fun clampTy(t: Float, z: Float) = clampT(t, picT.toFloat(), picH.toFloat(), areaH(), z)
+    private fun clampTx(t: Float, z: Float): Float {
+        val m = edgeMargin
+        return if (m > 0f && !typing)
+            clampT(t - m, picL.toFloat(), picW.toFloat(), areaW() - 2f * m, z) + m
+        else clampT(t, picL.toFloat(), picW.toFloat(), areaW(), z)
+    }
+    private fun clampTy(t: Float, z: Float): Float {
+        val m = edgeMargin
+        return if (m > 0f && !typing)
+            clampT(t - m, picT.toFloat(), picH.toFloat(), areaH() - 2f * m, z) + m
+        else clampT(t, picT.toFloat(), picH.toFloat(), areaH(), z)
+    }
 
-    /** Fixed: centre the picture on the cursor with no edge limit. Dynamic: keep the picture covering. */
+    /** Dynamic: keep the picture covering, the cursor staying `edgeMargin` inside the edges. */
     private fun camTx(z: Float, cx: Float): Float {
         val t = areaW() / 2f - picL - z * cx * picW
         return if (store.fixedCursor) t else clampTx(t, z)
