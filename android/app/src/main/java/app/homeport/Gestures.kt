@@ -186,22 +186,20 @@ class Gestures(context: Context, private val out: Output) {
             else if (travel > slop) { twoMode = TwoMode.SCROLL; multiMoved = true }
             else return
         }
-        when (twoMode) {
-            TwoMode.ZOOM -> out.zoom(if (twoLastDist > 0) d / twoLastDist else 1f, x, y, panX, panY)
-            TwoMode.SCROLL -> {
-                // In Touch mode while zoomed in, one finger clicks on the PC, so two fingers move the picture;
-                // in Trackpad mode (where one finger moves the pointer and the picture follows) and at 1x, two fingers scroll the PC.
-                if (touchMode && out.isZoomed()) out.zoom(1f, x, y, panX, panY)
-                else {
-                    val sx = -panX
-                    val sy = if (scrollInverted) panY else -panY
-                    val fx = sx * scrollScale * scrollSpeed
-                    val fy = sy * scrollScale * scrollSpeed
-                    if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT fx=$fx fy=$fy speed=$scrollSpeed")
-                    out.scroll(fx, fy)
-                }
+        if (twoMode == TwoMode.ZOOM) {
+            out.zoom(if (twoLastDist > 0) d / twoLastDist else 1f, x, y, panX, panY)
+        } else {
+            // In Touch mode while zoomed in, one finger clicks on the PC, so two fingers move the picture;
+            // in Trackpad mode (where one finger moves the pointer and the picture follows) and at 1x, two fingers scroll the PC.
+            if (touchMode && out.isZoomed()) out.zoom(1f, x, y, panX, panY)
+            else {
+                val sx = -panX
+                val sy = if (scrollInverted) panY else -panY
+                val fx = sx * scrollScale * scrollSpeed
+                val fy = sy * scrollScale * scrollSpeed
+                if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT fx=$fx fy=$fy speed=$scrollSpeed")
+                out.scroll(fx, fy)
             }
-            TwoMode.UNDECIDED -> {}
         }
         twoLastDist = d; twoLastCx = x; twoLastCy = y
     }

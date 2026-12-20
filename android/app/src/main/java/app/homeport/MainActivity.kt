@@ -5,7 +5,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.format.DateUtils
@@ -13,8 +12,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -324,32 +321,18 @@ class MainActivity : AppCompatActivity() {
         val id = pendingWake ?: return
         if (confirming) return
         val pc = store.pcs().firstOrNull { it.id == id } ?: run { pendingWake = null; return }
-        val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (!store.confirmWake || BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
+        if (!store.confirmWake || !canBiometric(this)) {
             pendingWake = null
             waking = id
             return
         }
         confirming = true
-        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                confirming = false
-                pendingWake = null
-                waking = id
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                // Cancelled or locked out: don't wake.
-                confirming = false
-                pendingWake = null
-            }
-        }).authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Wake ${pc.name}")
-                .setSubtitle("Confirm it's you")
-                .setAllowedAuthenticators(auth)
-                .build(),
-        )
+        promptBiometric(this, "Wake ${pc.name}", "Confirm it's you") { ok ->
+            confirming = false
+            pendingWake = null
+            // Cancelled or locked out: don't wake.
+            if (ok) waking = id
+        }
     }
 
     override fun onStop() {
@@ -358,25 +341,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun askUnlock() {
-        val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
+        if (!canBiometric(this)) {
             unlocked = true // No lock set up on the phone: nothing to check against.
             confirmWake()
             return
         }
-        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+        promptBiometric(this, "Unlock Homeport", "Homeport can control your PC") { ok ->
+            if (ok) {
                 unlocked = true
                 // That was the same check: a waiting wake goes ahead.
                 pendingWake?.let { waking = it; pendingWake = null }
             }
-        }).authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Homeport")
-                .setSubtitle("Homeport can control your PC")
-                .setAllowedAuthenticators(auth)
-                .build(),
-        )
+        }
     }
 
     private fun startScan() {
@@ -387,9 +363,6 @@ class MainActivity : AppCompatActivity() {
             setOrientationLocked(false)
         })
     }
-
-    private fun deviceName(): String =
-        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: "${Build.MANUFACTURER} ${Build.MODEL}"
 
     private fun connect(pc: Pc) {
         store.markUsed(pc.id)
@@ -726,13 +699,14 @@ class MainActivity : AppCompatActivity() {
         var typing by remember { mutableStateOf(false) }
         var code by remember { mutableStateOf("") }
         val scope = rememberCoroutineScope()
+        val phoneName = deviceName(this)
 
         fun pair(c: String) {
             state = PairState.Working
             scope.launch {
                 state = withContext(Dispatchers.IO) {
                     try {
-                        val parts = Core.pair(Core.client(store), c.filterNot { it.isWhitespace() }, deviceName()).split("\n")
+                        val parts = Core.pair(Core.client(store), c.filterNot { it.isWhitespace() }, phoneName).split("\n")
                         val (id, name) = parts
                         DevLog.i("pair", "success pc=$name kind=${parts.getOrNull(2)}")
                         // Either kind of code works on either screen.
@@ -761,12 +735,12 @@ class MainActivity : AppCompatActivity() {
         }) { pad ->
             Column(Modifier.padding(pad).fillMaxSize().padding(24.dp)) {
                 when (val s = state) {
-                    PairState.Working -> CenterMessage {
+                    PairState.Working -> Centered {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(20.dp))
                         Text(if (helperMode) "Pairing with the wake helper…" else "Pairing with your PC…", style = MaterialTheme.typography.titleMedium)
                     }
-                    is PairState.Done -> CenterMessage {
+                    is PairState.Done -> Centered {
                         Box(Modifier.size(80.dp).clip(CircleShape).background(GoodGreen), contentAlignment = Alignment.Center) {
                             Icon(Icons.Default.Check, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.surface)
                         }
@@ -885,9 +859,6 @@ class MainActivity : AppCompatActivity() {
         var mutePc by remember { mutableStateOf(store.mutePc) }
         var autoMic by remember { mutableStateOf(store.autoMic) }
         var autoUpdate by remember { mutableStateOf(store.autoUpdate) }
-        val qualities = listOf(
-            Triple("Best", 25000, 60), Triple("Balanced", 12000, 60), Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
-        )
         Scaffold(topBar = {
             TopAppBar(
                 title = { Text("Settings") },
@@ -942,10 +913,10 @@ class MainActivity : AppCompatActivity() {
                     trailingContent = { Switch(autoKb, { autoKb = it; store.autoKeyboard = it }) },
                 )
                 SectionTitle("Picture")
-                qualities.forEach { (label, kbps, fps) ->
+                QUALITIES.forEach { (label, kbps, fps) ->
                     ListItem(
                         headlineContent = { Text(label) },
-                        supportingContent = { Text("${kbps / 1000.0} Mbit/s · $fps fps".replace(".0 ", " ")) },
+                        supportingContent = { Text(qualityLabel(kbps, fps)) },
                         leadingContent = { RadioButton(quality == kbps, { quality = kbps; store.kbps = kbps; store.fps = fps }) },
                         modifier = Modifier.clickable { quality = kbps; store.kbps = kbps; store.fps = fps },
                     )
@@ -1365,19 +1336,8 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun CenterMessage(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        // Scrolls, so its buttons can be reached on a phone held sideways.
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        content = content,
-    )
-}
-
-@Composable
 private fun Locked(onUnlock: () -> Unit) {
-    CenterMessage {
+    Centered {
         Icon(Icons.Default.Lock, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(16.dp))
         Text("Homeport is locked", style = MaterialTheme.typography.titleLarge)

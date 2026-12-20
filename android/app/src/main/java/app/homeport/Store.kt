@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 /** A paired PC. `macs`: its network cards that can wake it (comma-separated), learned while connected. `addrs`: its last-known network addresses, learned while connected, so reconnects go straight there. */
 data class Pc(val id: String, val name: String, val lastUsed: Long = 0, val macs: String = "", val lastOnline: Long = 0, val addrs: String = "")
@@ -46,6 +48,12 @@ class Store(context: Context) {
         prefs.edit().putString("pcs", arr.toString()).apply()
     }
 
+    /** Replaces the stored PC [id] with [edit]'s result, keeping the list order. */
+    @Synchronized
+    private fun updatePc(id: String, edit: (Pc) -> Pc) {
+        write(pcs().map { if (it.id == id) edit(it) else it })
+    }
+
     /** Adds a PC, or renames it when paired again (keeping what was learned about it), keeping the list order. */
     @Synchronized
     fun savePc(pc: Pc) {
@@ -59,13 +67,13 @@ class Store(context: Context) {
     /** Remembers the PC's network cards (sent by the PC in each session). */
     @Synchronized
     fun setMacs(id: String, macs: String) {
-        if (macs.isNotBlank() && pcs().any { it.id == id && it.macs != macs }) write(pcs().map { if (it.id == id) it.copy(macs = macs) else it })
+        if (macs.isNotBlank() && pcs().any { it.id == id && it.macs != macs }) updatePc(id) { it.copy(macs = macs) }
     }
 
     /** Remembers the PC's last-known network addresses, so reconnects dial it straight away. */
     @Synchronized
     fun setAddrs(id: String, addrs: String) {
-        if (addrs.isNotBlank() && pcs().any { it.id == id && it.addrs != addrs }) write(pcs().map { if (it.id == id) it.copy(addrs = addrs) else it })
+        if (addrs.isNotBlank() && pcs().any { it.id == id && it.addrs != addrs }) updatePc(id) { it.copy(addrs = addrs) }
     }
 
     fun helpers(): List<Helper> {
@@ -90,107 +98,92 @@ class Store(context: Context) {
     fun removeHelper(id: String) = writeHelpers(helpers().filter { it.id != id })
 
     @Synchronized
-    fun renamePc(id: String, name: String) {
-        write(pcs().map { if (it.id == id) it.copy(name = name) else it })
-    }
+    fun renamePc(id: String, name: String) = updatePc(id) { it.copy(name = name) }
 
     @Synchronized
     fun markUsed(id: String) {
         val now = System.currentTimeMillis()
-        write(pcs().map { if (it.id == id) it.copy(lastUsed = now, lastOnline = now) else it })
+        updatePc(id) { it.copy(lastUsed = now, lastOnline = now) }
     }
 
     /** The PC answered at [at] (epoch ms). */
     @Synchronized
-    fun setOnline(id: String, at: Long = System.currentTimeMillis()) {
-        write(pcs().map { if (it.id == id) it.copy(lastOnline = at) else it })
-    }
+    fun setOnline(id: String, at: Long = System.currentTimeMillis()) = updatePc(id) { it.copy(lastOnline = at) }
 
     @Synchronized
     fun removePc(id: String) = write(pcs().filter { it.id != id })
 
-    var kbps: Int
-        get() = prefs.getInt("kbps", 12000)
-        set(v) = prefs.edit().putInt("kbps", v).apply()
-
-    var fps: Int
-        get() = prefs.getInt("fps", 60)
-        set(v) = prefs.edit().putInt("fps", v).apply()
-
-    var touchMode: Boolean
-        get() = prefs.getBoolean("touchMode", false)
-        set(v) = prefs.edit().putBoolean("touchMode", v).apply()
+    var kbps: Int by intPref("kbps", 12000)
+    var fps: Int by intPref("fps", 60)
+    var touchMode: Boolean by boolPref("touchMode", false)
 
     /** Pointer speed multiplier for trackpad mode. */
-    var pointerSpeed: Float
-        get() = prefs.getFloat("pointerSpeed", 0.875f)
-        set(v) = prefs.edit().putFloat("pointerSpeed", v).apply()
+    var pointerSpeed: Float by floatPref("pointerSpeed", 0.875f)
 
     /** Scroll speed multiplier for two-finger scrolling. */
-    var scrollSpeed: Float
-        get() = prefs.getFloat("scrollSpeed", 0.4f)
-        set(v) = prefs.edit().putFloat("scrollSpeed", v).apply()
+    var scrollSpeed: Float by floatPref("scrollSpeed", 0.4f)
 
     /** Vertical scroll direction. On (the standard) moves the page like a mouse wheel. */
-    var scrollInverted: Boolean
-        get() = prefs.getBoolean("scrollInverted", true)
-        set(v) = prefs.edit().putBoolean("scrollInverted", v).apply()
+    var scrollInverted: Boolean by boolPref("scrollInverted", true)
 
     /** Fixed cursor: the cursor stays in the middle of the screen and the picture moves under it.
      *  Off (dynamic): the cursor moves freely over the picture and the screen follows it. */
-    var fixedCursor: Boolean
-        get() = prefs.getBoolean("fixedCursor", false)
-        set(v) = prefs.edit().putBoolean("fixedCursor", v).apply()
+    var fixedCursor: Boolean by boolPref("fixedCursor", false)
 
     /** Ask for the phone's fingerprint/face/screen lock before waking a PC. */
-    var confirmWake: Boolean
-        get() = prefs.getBoolean("confirmWake", true)
-        set(v) = prefs.edit().putBoolean("confirmWake", v).apply()
+    var confirmWake: Boolean by boolPref("confirmWake", true)
 
-    var appLock: Boolean
-        get() = prefs.getBoolean("appLock", false)
-        set(v) = prefs.edit().putBoolean("appLock", v).apply()
-
-    var gestureHelpSeen: Boolean
-        get() = prefs.getBoolean("gestureHelpSeen", false)
-        set(v) = prefs.edit().putBoolean("gestureHelpSeen", v).apply()
+    var appLock: Boolean by boolPref("appLock", false)
+    var gestureHelpSeen: Boolean by boolPref("gestureHelpSeen", false)
 
     /** Time of the phone clipboard entry last shared with a PC (either way), so it isn't sent twice. */
-    var clipSyncedAt: Long
-        get() = prefs.getLong("clipSyncedAt", 0)
-        set(v) = prefs.edit().putLong("clipSyncedAt", v).apply()
+    var clipSyncedAt: Long by longPref("clipSyncedAt", 0)
 
     /** Mute the PC's speakers while connected (its sound plays on the phone). */
-    var mutePc: Boolean
-        get() = prefs.getBoolean("mutePc", true)
-        set(v) = prefs.edit().putBoolean("mutePc", v).apply()
+    var mutePc: Boolean by boolPref("mutePc", true)
 
     /** Look for a newer Homeport now and then when the app opens. */
-    var autoUpdate: Boolean
-        get() = prefs.getBoolean("autoUpdate", true)
-        set(v) = prefs.edit().putBoolean("autoUpdate", v).apply()
+    var autoUpdate: Boolean by boolPref("autoUpdate", true)
 
     /** When the app last looked for an update (ms). */
-    var lastUpdateCheck: Long
-        get() = prefs.getLong("lastUpdateCheck", 0)
-        set(v) = prefs.edit().putLong("lastUpdateCheck", v).apply()
+    var lastUpdateCheck: Long by longPref("lastUpdateCheck", 0)
 
-    var showLatency: Boolean
-        get() = prefs.getBoolean("showLatency", true)
-        set(v) = prefs.edit().putBoolean("showLatency", v).apply()
+    var showLatency: Boolean by boolPref("showLatency", true)
 
-    /** Vertical position of the edge handle as a fraction of screen height (0 = top, 1 = bottom). */
     /** Open the phone keyboard by itself when a text box on the PC has focus. */
-    var autoKeyboard: Boolean
-        get() = prefs.getBoolean("autoKeyboard", true)
-        set(v) = prefs.edit().putBoolean("autoKeyboard", v).apply()
+    var autoKeyboard: Boolean by boolPref("autoKeyboard", true)
 
     /** Turn the phone's microphone on automatically when connecting to a PC that supports it. */
-    var autoMic: Boolean
-        get() = prefs.getBoolean("autoMic", true)
-        set(v) = prefs.edit().putBoolean("autoMic", v).apply()
+    var autoMic: Boolean by boolPref("autoMic", true)
 
-    var handleYFraction: Float
-        get() = prefs.getFloat("handleYFraction", 0.5f)
-        set(v) = prefs.edit().putFloat("handleYFraction", v).apply()
+    /** Vertical position of the edge handle as a fraction of screen height (0 = top, 1 = bottom). */
+    var handleYFraction: Float by floatPref("handleYFraction", 0.5f)
+}
+
+// ------------------------------------------------- SharedPreferences delegates --
+
+/** Property delegates for the settings below: one get/set plumbing instead of 18 hand-written pairs. */
+private fun intPref(key: String, default: Int) = object : ReadWriteProperty<Store, Int> {
+    override fun getValue(thisRef: Store, property: KProperty<*>) = thisRef.prefs.getInt(key, default)
+    override fun setValue(thisRef: Store, property: KProperty<*>, value: Int) = thisRef.prefs.edit().putInt(key, value).apply()
+}
+
+private fun boolPref(key: String, default: Boolean) = object : ReadWriteProperty<Store, Boolean> {
+    override fun getValue(thisRef: Store, property: KProperty<*>) = thisRef.prefs.getBoolean(key, default)
+    override fun setValue(thisRef: Store, property: KProperty<*>, value: Boolean) = thisRef.prefs.edit().putBoolean(key, value).apply()
+}
+
+private fun longPref(key: String, default: Long) = object : ReadWriteProperty<Store, Long> {
+    override fun getValue(thisRef: Store, property: KProperty<*>) = thisRef.prefs.getLong(key, default)
+    override fun setValue(thisRef: Store, property: KProperty<*>, value: Long) = thisRef.prefs.edit().putLong(key, value).apply()
+}
+
+private fun floatPref(key: String, default: Float) = object : ReadWriteProperty<Store, Float> {
+    override fun getValue(thisRef: Store, property: KProperty<*>) = thisRef.prefs.getFloat(key, default)
+    override fun setValue(thisRef: Store, property: KProperty<*>, value: Float) = thisRef.prefs.edit().putFloat(key, value).apply()
+}
+
+private fun stringPref(key: String, default: String) = object : ReadWriteProperty<Store, String> {
+    override fun getValue(thisRef: Store, property: KProperty<*>) = thisRef.prefs.getString(key, default) ?: default
+    override fun setValue(thisRef: Store, property: KProperty<*>, value: String) = thisRef.prefs.edit().putString(key, value).apply()
 }

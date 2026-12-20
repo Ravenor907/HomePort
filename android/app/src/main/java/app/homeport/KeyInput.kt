@@ -13,7 +13,7 @@ import kotlin.math.min
 /** Linux evdev key codes used by the keys bar and the phone keyboard. */
 object Keys {
     const val ESC = 1; const val BACKSPACE = 14; const val TAB = 15; const val ENTER = 28
-    const val LEFTCTRL = 29; const val LEFTSHIFT = 42; const val LEFTALT = 56; const val SPACE = 57
+    const val LEFTCTRL = 29; const val LEFTALT = 56; const val SPACE = 57
     const val HOME = 102; const val UP = 103; const val PAGEUP = 104; const val LEFT = 105
     const val RIGHT = 106; const val END = 107; const val DOWN = 108; const val PAGEDOWN = 109
     const val DELETE = 111; const val LEFTMETA = 125
@@ -115,12 +115,8 @@ class KeyInput(context: Context, private val sink: Sink) : View(context) {
                 return true
             }
 
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                composing = ""
-                repeat(beforeLength.coerceIn(0, 64)) { sink.key(Keys.BACKSPACE) }
-                repeat(afterLength.coerceIn(0, 64)) { sink.key(Keys.DELETE) }
-                return true
-            }
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
+                deleteSurroundingTextInCodePoints(beforeLength, afterLength)
 
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
                 composing = ""

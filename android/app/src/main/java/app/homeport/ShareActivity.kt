@@ -6,8 +6,6 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -65,20 +63,11 @@ class ShareActivity : AppCompatActivity() {
     }
 
     private fun askUnlock() {
-        val auth = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
+        if (!canBiometric(this)) {
             start() // No lock set up on the phone: nothing to check against.
             return
         }
-        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = start()
-        }).authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Homeport")
-                .setSubtitle("Send files to your PC")
-                .setAllowedAuthenticators(auth)
-                .build(),
-        )
+        promptBiometric(this, "Unlock Homeport", "Send files to your PC") { if (it) start() }
     }
 
     /** One PC: send right away. Several: let the person choose. */

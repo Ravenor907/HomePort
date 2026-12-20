@@ -10,7 +10,6 @@ object Core {
     @JvmStatic external fun initLog(dir: String)
     @JvmStatic external fun generateKey(): ByteArray
     @JvmStatic external fun create(secret: ByteArray): Long
-    @JvmStatic external fun destroy(handle: Long)
     @JvmStatic external fun myId(handle: Long): String
 
     /** Remembers where a PC is (from `remoteAddrs`), so the next connect goes straight there. */
@@ -117,7 +116,7 @@ sealed class Event {
      */
     class CursorShape(
         val width: Int, val height: Int, val hotX: Int, val hotY: Int,
-        val screenWidth: Int, val screenHeight: Int, val argb: IntArray,
+        val screenWidth: Int, val argb: IntArray,
     ) : Event()
 
     /** A text box on the PC got (true) or lost (false) keyboard focus. */
@@ -129,8 +128,8 @@ sealed class Event {
     /** The PC's network cards that can wake it, comma-separated, to keep for waking it later. */
     data class WakeInfo(val macs: String) : Event()
 
-    /** What the PC can do (PCs from 0.6 on): feature bits, the shortcuts it knows (by number), and whether it's in Game Mode. */
-    data class Features(val bits: Int, val gameMode: Boolean, val shortcuts: List<Int>) : Event()
+    /** What the PC can do (PCs from 0.6 on): feature bits and the shortcuts it knows (by number). */
+    data class Features(val bits: Int, val shortcuts: List<Int>) : Event()
 
     /** The PC's screens (name, width, height) and which one is showing (PCs from 0.6 on, with 2+ screens). */
     data class Screens(val current: Int, val screens: List<ScreenInfo>) : Event()
@@ -176,11 +175,11 @@ sealed class Event {
             11 -> {
                 val w = u16(b, 1); val h = u16(b, 3)
                 if (w == 0 || h == 0 || b.size < 17 + w * h * 4) null
-                else CursorShape(w, h, u16(b, 5), u16(b, 7), u32(b, 9), u32(b, 13), argb(b, 17, w * h))
+                else CursorShape(w, h, u16(b, 5), u16(b, 7), u32(b, 9), argb(b, 17, w * h))
             }
             12 -> AudioStart(u32(b, 1), b[5].toInt() and 0xff)
             13 -> WakeInfo(String(b, 1, b.size - 1))
-            14 -> if (b.size < 6) null else Features(u32(b, 1), b[5].toInt() != 0, (6 until b.size).map { b[it].toInt() and 0xff })
+            14 -> if (b.size < 6) null else Features(u32(b, 1), (6 until b.size).map { b[it].toInt() and 0xff })
             15 -> if (b.size < 5) null else Screens(
                 u32(b, 1),
                 String(b, 5, b.size - 5).split('\n').mapNotNull { line ->

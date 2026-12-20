@@ -352,16 +352,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         pcTextFocus = active
         // A box that already had focus when we connected doesn't pop the keyboard over the picture:
         // it opens on the next tap instead (see button()).
-        val did = when {
-            !autoKb -> "ignored (automatic keyboard is off)"
-            active && keysVisible -> "already open"
-            first && active -> "waiting for a tap (the box had focus before connecting)"
-            active -> { askKeyboard(); "asked for the keyboard" }
-            keysVisible && kbAuto -> { setKeyboard(false); "closed keyboard (it was opened automatically)" }
-            keysVisible -> "left keyboard open (opened by hand)"
-            else -> "nothing to close"
-        }
-        DevLog.i("textfocus", "PC text focus active=$active: $did")
+        if (active && !first && autoKb && !keysVisible) askKeyboard()
+        if (!active && keysVisible && kbAuto) setKeyboard(false)
+        DevLog.i("textfocus", "PC text focus active=$active (first=$first, autoKb=$autoKb, keysVisible=$keysVisible)")
     }
 
     /** Shows the full-screen layer only when it has something to show, so it never blocks touches. */
@@ -401,7 +394,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             if (known.isNotEmpty()) runCatching { Core.seedAddrs(client, id, known) }
             val s = try {
                 Core.connect(
-                    client, id, deviceName(), maxW, maxH, store.kbps, store.fps,
+                    client, id, deviceName(this@SessionActivity), maxW, maxH, store.kbps, store.fps,
                     Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
                 )
             } catch (e: Exception) {
@@ -617,18 +610,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (text.isNullOrEmpty()) { toast("Nothing is copied on the phone."); return }
         clipboard.primaryClipDescription?.timestamp?.let { store.clipSyncedAt = it }
         Core.clipboard(session, text)
-        Core.key(session, Keys.LEFTCTRL, true)
-        Core.key(session, Keys.forChar('v')!!, true)
-        Core.key(session, Keys.forChar('v')!!, false)
-        Core.key(session, Keys.LEFTCTRL, false)
+        ctrl = true
+        tap(Keys.forChar('v')!!)
     }
 
     private fun copyClipboard() {
         if (session == 0L) return
-        Core.key(session, Keys.LEFTCTRL, true)
-        Core.key(session, Keys.forChar('c')!!, true)
-        Core.key(session, Keys.forChar('c')!!, false)
-        Core.key(session, Keys.LEFTCTRL, false)
+        ctrl = true
+        tap(Keys.forChar('c')!!)
         toast("Copied on the PC")
     }
 
@@ -1274,10 +1263,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun KeyEvent.isVirtualHardKey() = (flags and KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0 ||
         (flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0
 
-    private fun deviceName(): String =
-        android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME)
-            ?: "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
-
     // ------------------------------------------------------------ compose --
 
     private val glass = Color(0xE61C1C22)
@@ -1576,17 +1561,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
-    /** Top-center green dot shown whenever the phone's microphone is live: one tap mutes it at once. */
-    @Composable
-    private fun MicPill() {
-        Box(
-            Modifier.size(20.dp)
-                .clip(CircleShape)
-                .background(GoodGreen)
-                .clickable { DevLog.i("panel", "microphone=false (pill)"); stopMic() }
-        )
-    }
-
     /** A small round End Session button: hold it for 1 s (a ring fills) so it can't end the session by accident. */
     @Composable
     private fun HoldToEnd() {
@@ -1779,14 +1753,14 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun Overlay() {
         Box(Modifier.fillMaxSize().background(if (phase == Phase.Live) Color(0x99000000) else Color(0xFF101114))) {
             when {
-                phase == Phase.Connecting -> Center {
+                phase == Phase.Connecting -> Centered(pad = 24.dp) {
                     CircularProgressIndicator(color = Color.White)
                     Spacer(Modifier.height(20.dp))
                     Text(message, color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(24.dp))
                     TextButton(onClick = { finish() }) { Text("Cancel") }
                 }
-                phase == Phase.Ended -> Center {
+                phase == Phase.Ended -> Centered(pad = 24.dp) {
                     Icon(Icons.Default.DesktopAccessDisabled, null, tint = Color.White, modifier = Modifier.size(56.dp))
                     Spacer(Modifier.height(16.dp))
                     Text("Disconnected from $pcName", color = Color.White, style = MaterialTheme.typography.titleLarge)
@@ -1821,28 +1795,13 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     @Composable
-    private fun Center(content: @Composable ColumnScope.() -> Unit) {
-        Column(
-            // Scrolls, so the buttons can be reached on a phone held sideways.
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            content = content,
-        )
-    }
-
-    @Composable
     private fun QualityPicker() {
-        val options = listOf(
-            Triple("Best", 25000, 60), Triple("Balanced", 12000, 60),
-            Triple("Mobile data", 4000, 30), Triple("Weak signal", 1500, 30),
-        )
         Box(Modifier.fillMaxSize().clickable { showQuality = false; updateLayers() }, contentAlignment = Alignment.Center) {
             Card(Modifier.widthIn(max = 420.dp).padding(24.dp).clickable(enabled = false) {}) {
                 Column(Modifier.padding(20.dp)) {
                     Text("Picture quality", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
-                    options.forEach { (label, kbps, fps) ->
+                    QUALITIES.forEach { (label, kbps, fps) ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
                                 store.kbps = kbps; store.fps = fps
@@ -1856,7 +1815,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text(label, style = MaterialTheme.typography.titleMedium)
-                                Text("${kbps / 1000f} Mbit/s · $fps fps".replace(".0 ", " "), style = MaterialTheme.typography.bodySmall)
+                                Text(qualityLabel(kbps, fps), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -1874,7 +1833,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Text("Controls", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
                     // Shrinks to fit short screens and large text, so "Got it" always shows.
-                    Column(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).verticalScrollCompat()) {
+                    Column(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                         GESTURES.forEach { (icon, a, b) ->
                             Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
@@ -1896,5 +1855,3 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 }
 
-@Composable
-private fun Modifier.verticalScrollCompat(): Modifier = this.then(Modifier.verticalScroll(rememberScrollState()))
