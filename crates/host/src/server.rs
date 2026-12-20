@@ -1,5 +1,6 @@
 //! Accepts phones, checks they're paired, and runs remote-control sessions.
 
+use crate::actions;
 use crate::audio::{self, Audio};
 use crate::capture::{CursorShape, CursorState};
 use crate::clipboard::Clipboard;
@@ -9,7 +10,10 @@ use crate::portal::ScreenSession;
 use crate::screen::Screen;
 use crate::video::{self, Encoder, Frame, Pipeline, PipelineConfig};
 use anyhow::{Context, Result};
-use homeport_proto::{self as proto, ClientMsg, FileOffer, FileReply, HostMsg, PairRequest, PairResponse, clean_device_name};
+use homeport_proto::{
+    self as proto, ActionReply, ActionRequest, ClientMsg, FileOffer, FileReply, HostMsg, PairRequest, PairResponse,
+    clean_device_name,
+};
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointId};
 use homeport_control::{LogLine, SessionView, TransferView};
@@ -38,6 +42,8 @@ pub struct Server {
     pub changed: watch::Sender<u64>,
     /// Whether a text box on the PC has keyboard focus (see `textfocus`).
     pub focus: crate::textfocus::Focus,
+    /// Held while a PC action runs, so they run one at a time.
+    action_turn: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -53,7 +59,12 @@ pub struct Live {
 
 pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
     let key = config::load_or_create_host_key(&paths)?;
-    let alpns = vec![proto::ALPN_SESSION.to_vec(), proto::ALPN_PAIR.to_vec(), proto::ALPN_FILES.to_vec()];
+    let alpns = vec![
+        proto::ALPN_SESSION.to_vec(),
+        proto::ALPN_PAIR.to_vec(),
+        proto::ALPN_FILES.to_vec(),
+        proto::ALPN_ACTIONS.to_vec(),
+    ];
     let builder = if settings.use_relays {
         Endpoint::builder(iroh::endpoint::presets::N0)
     } else {
@@ -78,6 +89,7 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
         live: std::sync::Mutex::new(Live::default()),
         changed: watch::channel(0).0,
         focus: crate::textfocus::Focus::start(),
+        action_turn: Mutex::new(()),
     }))
 }
 
@@ -209,6 +221,8 @@ impl Server {
                     me.handle_session(conn).await
                 } else if alpn == proto::ALPN_FILES {
                     me.handle_files(conn).await
+                } else if alpn == proto::ALPN_ACTIONS {
+                    me.handle_actions(conn).await
                 } else {
                     Ok(())
                 };
@@ -823,6 +837,73 @@ impl Server {
             }
         }
         Ok(())
+    }
+
+    /// PC actions (see `actions`): a paired phone lists them or runs one.
+    async fn handle_actions(self: &Arc<Self>, conn: Connection) -> Result<()> {
+        let phone = conn.remote_id();
+        let Some(device) = PairedList::load(&self.paths)?
+            .find(&phone.to_string())
+            .cloned()
+        else {
+            self.event(format!(
+                "Refused a PC action from a phone that isn't paired ({}).",
+                phone.fmt_short()
+            ));
+            conn.close(1u32.into(), b"not paired");
+            return Ok(());
+        };
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let req: ActionRequest =
+                match tokio::time::timeout(Duration::from_secs(20), proto::read_msg(&mut recv))
+                    .await
+                {
+                    Ok(Ok(Some(r))) => r,
+                    _ => break,
+                };
+            let reply = self.answer_action(&device.name, req).await;
+            proto::write_msg(&mut send, &reply).await?;
+            send.finish()?;
+        }
+        Ok(())
+    }
+
+    async fn answer_action(&self, device: &str, req: ActionRequest) -> ActionReply {
+        let list = match actions::load(&self.paths) {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!("PC actions: {e:#}");
+                return ActionReply::Refused {
+                    reason: "The PC's actions list has a mistake in it.".into(),
+                };
+            }
+        };
+        let id = match req {
+            ActionRequest::List => {
+                return ActionReply::List(list.iter().map(actions::Action::view).collect());
+            }
+            ActionRequest::Run { id } => id,
+        };
+        if !self.settings().accept_connections {
+            return ActionReply::Refused {
+                reason: "Connections are paused on the PC. Turn them back on in Homeport.".into(),
+            };
+        }
+        let Some(action) = list.into_iter().find(|a| a.id == id) else {
+            return ActionReply::Refused {
+                reason: "The PC doesn't offer that any more.".into(),
+            };
+        };
+        // One at a time: a second tap waits for the first to finish.
+        let _turn = self.action_turn.lock().await;
+        self.event(format!("{device} ran the PC action \"{}\".", action.label));
+        match actions::run(&action).await {
+            Ok(text) => ActionReply::Done { text },
+            Err(reason) => {
+                self.event(format!("The PC action \"{}\" didn't work.", action.label));
+                ActionReply::Refused { reason }
+            }
+        }
     }
 
     /// Receives one file into Downloads/Homeport, so phone files stay together.

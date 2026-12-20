@@ -27,6 +27,12 @@ object Core {
     /** A wake helper's status: lines "name", "version", "up seconds", "wakes", then "time\ttext" log lines. Throws if unreachable. */
     @JvmStatic external fun helperStatus(handle: Long, helperId: String): String
 
+    /** The PC's quick actions as "id\tlabel" lines (empty: none set up). Throws with the reason. */
+    @JvmStatic external fun pcActions(handle: Long, hostId: String): String
+
+    /** Runs one PC quick action (can take up to two minutes). Returns what happened; throws with the reason. */
+    @JvmStatic external fun runPcAction(handle: Long, hostId: String, actionId: String): String
+
     /** Whether the PC answers within timeoutMs. */
     @JvmStatic external fun reachable(handle: Long, hostId: String, timeoutMs: Int): Boolean
 

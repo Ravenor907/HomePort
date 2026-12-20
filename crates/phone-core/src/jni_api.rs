@@ -439,6 +439,64 @@ pub extern "system" fn Java_app_homeport_Core_helperStatus<'l>(
     }
 }
 
+/// The PC's quick actions as "id\tlabel" lines (empty: none). Throws with the reason.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_pcActions<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    host_id: JString<'l>,
+) -> jstring {
+    let host_id = string(&mut env, &host_id);
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return std::ptr::null_mut();
+    };
+    match c.pc_actions(&host_id) {
+        Ok(list) => {
+            let one_line = |t: &str| t.replace(['\n', '\t'], " ");
+            let out: String = list
+                .iter()
+                .map(|a| format!("{}\t{}\n", one_line(&a.id), one_line(&a.label)))
+                .collect();
+            env.new_string(out)
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Runs one of the PC's quick actions. Returns what happened; throws with the reason.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_runPcAction<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    host_id: JString<'l>,
+    action_id: JString<'l>,
+) -> jstring {
+    let host_id = string(&mut env, &host_id);
+    let action_id = string(&mut env, &action_id);
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return std::ptr::null_mut();
+    };
+    match c.run_pc_action(&host_id, &action_id) {
+        Ok(text) => env
+            .new_string(text)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// Whether the PC answers within `timeout_ms`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_reachable<'l>(

@@ -45,6 +45,10 @@ pub const ALPN_FILES: &[u8] = b"homeport/files/1";
 /// QUIC protocol name for asking a wake helper (a TV or other always-on device
 /// at home) to wake a sleeping PC. See [`WakeRequest`].
 pub const ALPN_WAKE: &[u8] = b"homeport/wake/1";
+/// QUIC protocol name for PC actions: buttons the PC's owner set up on the PC
+/// (for example "AI mode" and "Game mode"), run without a remote-control
+/// session. See [`ActionRequest`].
+pub const ALPN_ACTIONS: &[u8] = b"homeport/actions/1";
 
 /// Largest control message accepted. Video does not use this path.
 pub const MAX_CONTROL_MSG: u32 = 64 * 1024;
@@ -653,6 +657,44 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     Some(mac)
 }
 
+// ---------------------------------------------------------------- actions --
+//
+// PC actions are set up on the PC only (a file the phone can't change), so a
+// phone can run what the PC's owner listed and nothing else. A paired phone
+// opens a two-way stream on [`ALPN_ACTIONS`], writes one [`ActionRequest`] and
+// reads one [`ActionReply`]; it may repeat that on new streams.
+
+/// Most actions a PC offers.
+pub const MAX_ACTIONS: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PcAction {
+    /// Short stable name, used to ask for it ("ai-mode").
+    pub id: String,
+    /// What the button says ("AI mode").
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ActionRequest {
+    /// Which actions this PC offers.
+    List,
+    /// Run one, by its id.
+    Run { id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ActionReply {
+    List(Vec<PcAction>),
+    /// It ran and finished; `text` says so in plain words.
+    Done {
+        text: String,
+    },
+    Refused {
+        reason: String,
+    },
+}
+
 // ------------------------------------------------------------------ files --
 //
 // Each file travels on its own two-way stream, opened by the sender:
@@ -984,6 +1026,38 @@ mod tests {
         assert!(!wakeable_mac(&[0; 6]));
         assert!(!wakeable_mac(&[0xFF; 6]));
         assert!(!wakeable_mac(&[0x01, 0, 0x5e, 0, 0, 1]));
+    }
+
+    #[test]
+    fn action_messages_round_trip() {
+        for m in [
+            ActionRequest::List,
+            ActionRequest::Run {
+                id: "ai-mode".into(),
+            },
+        ] {
+            assert_eq!(
+                postcard::from_bytes::<ActionRequest>(&postcard::to_stdvec(&m).unwrap()).unwrap(),
+                m
+            );
+        }
+        for m in [
+            ActionReply::List(vec![PcAction {
+                id: "ai-mode".into(),
+                label: "AI mode".into(),
+            }]),
+            ActionReply::Done {
+                text: "AI mode is on".into(),
+            },
+            ActionReply::Refused {
+                reason: "no".into(),
+            },
+        ] {
+            assert_eq!(
+                postcard::from_bytes::<ActionReply>(&postcard::to_stdvec(&m).unwrap()).unwrap(),
+                m
+            );
+        }
     }
 
     #[test]

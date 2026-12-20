@@ -2,6 +2,7 @@
 //!
 //! - `~/.config/homeport/host.key`      the PC's secret key (its identity)
 //! - `~/.config/homeport/paired.json`   phones allowed to connect
+//! - `~/.config/homeport/actions.json`  PC actions a paired phone may run (see `actions`)
 //! - `~/.local/state/homeport/restore-token`  KDE's "remember this permission" key
 //! - `~/.local/state/homeport/pairing.json`   the open one-time pairing offer, if any
 
@@ -44,6 +45,10 @@ impl Paths {
     }
     pub fn settings(&self) -> PathBuf {
         self.config.join("settings.json")
+    }
+    /// PC actions the phone may run (written by the PC's owner only).
+    pub fn actions(&self) -> PathBuf {
+        self.config.join("actions.json")
     }
     pub fn devlog(&self) -> PathBuf {
         self.state.join("dev.log")

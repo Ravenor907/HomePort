@@ -3,8 +3,8 @@
 
 use anyhow::{Context, Result};
 use homeport_proto::{
-    self as proto, ClientMsg, Codec, FileOffer, FileReply, HelperStatus, HostMsg, InputEvent, PairRequest, PairResponse,
-    PairingCode, WakeReply, WakeRequest,
+    self as proto, ActionReply, ActionRequest, ClientMsg, Codec, FileOffer, FileReply, HelperStatus, HostMsg, InputEvent,
+    PairRequest, PairResponse, PairingCode, PcAction, WakeReply, WakeRequest,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, SecretKey};
@@ -324,6 +324,59 @@ impl Client {
             WakeReply::Sent { helper_name, .. } => Ok(helper_name),
             WakeReply::Refused { reason } => anyhow::bail!(reason),
             WakeReply::Status(_) => anyhow::bail!("the wake helper answered something else"),
+        }
+    }
+
+    /// One request for the PC's quick actions (AI mode, Game mode, ...).
+    fn ask_pc_actions(&self, host_id: &str, req: &ActionRequest) -> Result<ActionReply> {
+        let host = EndpointId::from_str(host_id).context("bad PC id")?;
+        // A run can take up to two minutes on the PC (it waits for things to stop or start).
+        let wait = if matches!(req, ActionRequest::Run { .. }) {
+            150
+        } else {
+            15
+        };
+        self.rt.block_on(async {
+            let conn = tokio::time::timeout(Duration::from_secs(20), self.endpoint.connect(host, proto::ALPN_ACTIONS))
+                .await
+                .context("couldn't reach the PC (is it on?)")?
+                .context("the PC refused the connection")?;
+            let r = async {
+                let (mut send, mut recv) = conn.open_bi().await?;
+                proto::write_msg(&mut send, req).await?;
+                send.finish()?;
+                tokio::time::timeout(Duration::from_secs(wait), proto::read_msg::<_, ActionReply>(&mut recv))
+                    .await
+                    .context("the PC didn't answer in time")??
+                    .context("the PC closed the connection")
+            }
+            .await;
+            let r = match r {
+                Err(_) if matches!(conn.close_reason(), Some(iroh::endpoint::ConnectionError::ApplicationClosed(ref c)) if &c.reason[..] == b"not paired") => {
+                    Err(anyhow::anyhow!("The PC doesn't know this phone any more. Pair it again."))
+                }
+                r => r,
+            };
+            conn.close(0u32.into(), b"done");
+            r
+        })
+    }
+
+    /// The quick actions the PC offers (empty when it has none set up).
+    pub fn pc_actions(&self, host_id: &str) -> Result<Vec<PcAction>> {
+        match self.ask_pc_actions(host_id, &ActionRequest::List)? {
+            ActionReply::List(a) => Ok(a),
+            ActionReply::Refused { reason } => anyhow::bail!(reason),
+            ActionReply::Done { .. } => anyhow::bail!("the PC answered something else"),
+        }
+    }
+
+    /// Runs one of the PC's quick actions. Returns what the PC says happened.
+    pub fn run_pc_action(&self, host_id: &str, id: &str) -> Result<String> {
+        match self.ask_pc_actions(host_id, &ActionRequest::Run { id: id.into() })? {
+            ActionReply::Done { text } => Ok(text),
+            ActionReply::Refused { reason } => anyhow::bail!(reason),
+            ActionReply::List(_) => anyhow::bail!("the PC answered something else"),
         }
     }
 

@@ -45,6 +45,16 @@ fn main() -> anyhow::Result<()> {
             let name = c.wake_via(&args[1], &args[2], &macs)?;
             println!("{name} sent the wake signal ({} ms)", t.elapsed().as_millis());
         }
+        Some("actions") => {
+            for a in c.pc_actions(&args[1])? {
+                println!("{}\t{}", a.id, a.label);
+            }
+        }
+        Some("run-action") => {
+            let t = Instant::now();
+            let text = c.run_pc_action(&args[1], &args[2])?;
+            println!("{text} ({} ms)", t.elapsed().as_millis());
+        }
         Some("wake-local") => {
             let macs = homeport_phone_core::wol::parse_mac_list(&args[1]);
             let b = homeport_phone_core::wol::parse_ipv4_list(args.get(2).map(String::as_str).unwrap_or(""));
@@ -220,7 +230,7 @@ fn main() -> anyhow::Result<()> {
             }
             s.disconnect();
         }
-        _ => println!("usage: testclient pair <code> | stream <pc-id> [seconds] | send <pc-id> <file>..."),
+        _ => println!("usage: testclient pair <code> | stream <pc-id> [seconds] | send <pc-id> <file>... | actions <pc-id> | run-action <pc-id> <id>"),
     }
     Ok(())
 }

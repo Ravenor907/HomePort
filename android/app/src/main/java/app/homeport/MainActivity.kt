@@ -631,6 +631,43 @@ class MainActivity : AppCompatActivity() {
         onClick: () -> Unit, onWake: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit,
     ) {
         var menu by remember { mutableStateOf(false) }
+        // Quick actions the PC offers (for example AI mode / Game mode), asked for while it's online.
+        val online = state == PcState.Online && !isWaking
+        var actions by remember(pc.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+        var actionsMenu by remember { mutableStateOf(false) }
+        var running by remember { mutableStateOf<String?>(null) }
+        var result by remember { mutableStateOf<Pair<String, String>?>(null) }
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(pc.id, online) {
+            if (!online) return@LaunchedEffect
+            actions = withContext(Dispatchers.IO) {
+                try {
+                    Core.pcActions(Core.client(store), pc.id).lines().filter { it.isNotBlank() }.mapNotNull {
+                        val parts = it.split("\t", limit = 2)
+                        if (parts.size == 2) parts[0] to parts[1] else null
+                    }
+                } catch (e: Exception) {
+                    // Older PCs don't know about actions; just show no button.
+                    DevLog.i("actions", "none: ${e.message}")
+                    emptyList()
+                }
+            }
+        }
+        fun run(id: String, label: String) {
+            running = label
+            scope.launch {
+                val r = withContext(Dispatchers.IO) {
+                    try {
+                        label to Core.runPcAction(Core.client(store), pc.id, id)
+                    } catch (e: Exception) {
+                        DevLog.w("actions", "$id failed: ${e.message}")
+                        "$label didn't work" to (e.message ?: "Something went wrong.")
+                    }
+                }
+                running = null
+                result = r
+            }
+        }
         val canWake = pc.macs.isNotEmpty() // Known once the phone has connected to this PC (since 0.5).
         val asleep = state == PcState.Offline && !isWaking
         ElevatedCard(onClick = onClick, Modifier.fillMaxWidth()) {
@@ -673,6 +710,18 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                if (running != null) {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
+                } else if (online && actions.isNotEmpty()) Box {
+                    IconButton(onClick = { actionsMenu = true }) { Icon(Icons.Default.Tune, "PC actions") }
+                    DropdownMenu(actionsMenu, { actionsMenu = false }) {
+                        actions.forEach { (id, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { actionsMenu = false; run(id, label) })
+                        }
+                    }
+                }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                     DropdownMenu(menu, { menu = false }) {
@@ -681,6 +730,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+        result?.let { (title, text) ->
+            AlertDialog(
+                onDismissRequest = { result = null },
+                title = { Text(title) },
+                text = { Text(text) },
+                confirmButton = { TextButton(onClick = { result = null }) { Text("OK") } },
+            )
         }
     }
 
