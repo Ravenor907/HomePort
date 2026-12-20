@@ -10,9 +10,10 @@ use anyhow::{Context, Result};
 use ashpd::desktop::{
     PersistMode, Session,
     remote_desktop::{
-        DeviceType, KeyState, NotifyKeyboardKeysymOptions, NotifyKeyboardKeycodeOptions,
-        NotifyPointerAxisOptions, NotifyPointerButtonOptions, NotifyPointerMotionAbsoluteOptions,
-        NotifyPointerMotionOptions, RemoteDesktop, SelectDevicesOptions,
+        Axis, DeviceType, KeyState, NotifyKeyboardKeysymOptions, NotifyKeyboardKeycodeOptions,
+        NotifyPointerAxisDiscreteOptions, NotifyPointerAxisOptions, NotifyPointerButtonOptions,
+        NotifyPointerMotionAbsoluteOptions, NotifyPointerMotionOptions, RemoteDesktop,
+        SelectDevicesOptions,
     },
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
@@ -431,7 +432,21 @@ impl ScreenSession {
             InputEvent::Scroll { dx, dy } => {
                 self.rd
                     .notify_pointer_axis(s, *dx as f64, *dy as f64, NotifyPointerAxisOptions::default())
-                    .await?
+                    .await?;
+                // Some compositors only act on discrete wheel scrolls; send the
+                // dominant axis as discrete steps too (120 units per wheel notch).
+                let horizontal = *dx != 0.0 && *dx >= dy.abs();
+                let steps = (if horizontal { *dx } else { *dy } / 120.0).round() as i32;
+                if steps != 0 {
+                    let _ = self.rd
+                        .notify_pointer_axis_discrete(
+                            s,
+                            if horizontal { Axis::Horizontal } else { Axis::Vertical },
+                            steps,
+                            NotifyPointerAxisDiscreteOptions::default(),
+                        )
+                        .await;
+                }
             }
             InputEvent::Key { code, pressed } => {
                 self.rd

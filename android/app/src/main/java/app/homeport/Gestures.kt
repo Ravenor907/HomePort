@@ -78,7 +78,15 @@ class Gestures(context: Context, private val out: Output) {
 
     private enum class TwoMode { UNDECIDED, SCROLL, ZOOM }
 
+    // Set via adb in debug builds to trace every touch event:
+    //   adb shell setprop log.tag.HPGEST DEBUG
+    companion object {
+        val DEBUG_TRACE = android.util.Log.isLoggable("HPGEST", android.util.Log.INFO)
+    }
+
     fun onTouch(e: MotionEvent): Boolean {
+        if (DEBUG_TRACE) android.util.Log.i("HPGEST", "touch action=${e.actionMasked} ptrs=${e.pointerCount} x0=${e.getX(0)} y0=${e.getY(0)}" +
+            if (e.pointerCount > 1) " x1=${e.getX(1)} y1=${e.getY(1)}" else "")
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downTime = e.eventTime
@@ -187,6 +195,7 @@ class Gestures(context: Context, private val out: Output) {
                 else {
                     val sx = -panX
                     val sy = if (scrollInverted) panY else -panY
+                    if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT sx=$sx sy=$sy")
                     out.scroll(sx * scrollScale * scrollSpeed, sy * scrollScale * scrollSpeed)
                 }
             }

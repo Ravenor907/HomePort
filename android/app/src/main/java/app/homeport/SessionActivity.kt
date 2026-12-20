@@ -663,6 +663,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             override fun onReceive(c: android.content.Context, i: Intent) {
                 if (i.action == "app.homeport.DEBUG_VIEW") { logDebugView(); return }
                 if (i.action == "app.homeport.DEBUG_TWO_SLIDE") { debugTwoFingerSlide(i.getFloatExtra("dy", -240f)); return }
+                if (i.action == "app.homeport.DEBUG_KEY") { tap(i.getIntExtra("code", 109)); return }
                 val f = i.getFloatExtra("f", 1f)
                 val x = i.getFloatExtra("x", root.width / 2f); val y = i.getFloatExtra("y", root.height / 2f)
                 zoom(f, x, y, i.getFloatExtra("px", 0f), i.getFloatExtra("py", 0f))
@@ -673,6 +674,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val filter = android.content.IntentFilter("app.homeport.DEBUG_ZOOM").apply {
             addAction("app.homeport.DEBUG_VIEW")
             addAction("app.homeport.DEBUG_TWO_SLIDE")
+            addAction("app.homeport.DEBUG_KEY")
         }
         // Debug builds only; exported so adb can send it (Android 14+ requires saying so, or it crashes).
         androidx.core.content.ContextCompat.registerReceiver(this, r, filter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
