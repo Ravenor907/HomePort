@@ -621,9 +621,15 @@ upright_checks() {
     else near "$t" "$rt" 2; check $? "U3 upright: the view follows to the right end" "tx $t, expected $rt" "tx ${t:-unknown}, expected $rt"; fi
   done
   # The middle of the screen shows the red bar at the left end of the test picture, the cyan one at the right end.
-  read -r _ x0 _ b <<<"$(patch u3-left $((SW/2)) $((SH*35/100)))"; read -r _ x1 _ n <<<"$(patch u3-right $((SW/2)) $((SH*35/100)))"
-  [ "$x0" -gt 180 ] && [ "$b" -lt 90 ] && [ "$x1" -lt 90 ] && [ "$n" -gt 180 ]
-  check $? "U3 upright: the two ends show different parts of the picture" "middle red/blue $x0/$b at the left, $x1/$n at the right" "middle red/blue $x0/$b at the left (needs red), $x1/$n at the right (needs cyan)"
+  # Seven heights are looked at, because the test picture's moving rainbow line can cross one or two of them.
+  reds=0; cyans=0
+  for y in 20 25 30 35 40 45 50; do
+    read -r _ x0 _ b <<<"$(patch u3-left $((SW/2)) $((SH*y/100)))"; read -r _ x1 _ n <<<"$(patch u3-right $((SW/2)) $((SH*y/100)))"
+    [ "${x0:-0}" -gt 180 ] && [ "${b:-255}" -lt 90 ] && reds=$((reds+1))
+    [ "${x1:-255}" -lt 90 ] && [ "${n:-0}" -gt 180 ] && cyans=$((cyans+1))
+  done
+  [ $reds -ge 5 ] && [ $cyans -ge 5 ]
+  check $? "U3 upright: the two ends show different parts of the picture" "red at $reds of 7 heights at the left, cyan at $cyans of 7 at the right" "red at $reds of 7 heights at the left (needs 5), cyan at $cyans of 7 at the right (needs 5)"
   # U4: pinched out, the whole PC screen is a band across the middle; Fit goes back.
   closecard; l=$(logn)
   sh_ am broadcast -a app.homeport.DEBUG_ZOOM -p $PKG --ef f 0.1 >/dev/null 2>&1; sleep 1
