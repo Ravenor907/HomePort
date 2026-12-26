@@ -477,30 +477,33 @@ class MainActivity : AppCompatActivity() {
             },
         ) { pad ->
             if (pcs.isEmpty()) {
+                // A phone held sideways is short, the same rule the top bar uses: tighter spacing, so the icon,
+                // both texts and the whole button are in view at once. It still scrolls, for large text or the update card.
+                val sideways = LocalConfiguration.current.screenHeightDp < 480
                 Column(
                     // Scrolls, so the button can be reached on a phone held sideways.
-                    Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
-                    verticalArrangement = Arrangement.Center,
+                    Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(if (sideways) 12.dp else 32.dp),
+                    verticalArrangement = if (sideways) Arrangement.Top else Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     UpdateCard()
-                    if (upd !is Upd.None) Spacer(Modifier.height(24.dp))
+                    if (upd !is Upd.None) Spacer(Modifier.height(if (sideways) 12.dp else 24.dp))
                     Box(
-                        Modifier.size(96.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                        Modifier.size(if (sideways) 56.dp else 96.dp).clip(RoundedCornerShape(if (sideways) 16.dp else 28.dp)).background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Default.DesktopWindows, null, Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Icon(Icons.Default.DesktopWindows, null, Modifier.size(if (sideways) 32.dp else 52.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(if (sideways) 8.dp else 24.dp))
                     Text("Control your PC from here", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(if (sideways) 4.dp else 8.dp))
                     Text(
                         "Pair this phone with your SteamOS PC once. After that, tap the PC to see and use its screen from anywhere.",
                         style = MaterialTheme.typography.bodyLarge,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(if (sideways) 8.dp else 28.dp))
                     Button(onClick = onAdd, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)) {
                         Icon(Icons.Default.Add, null)
                         Spacer(Modifier.width(8.dp))
