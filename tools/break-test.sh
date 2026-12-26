@@ -11,7 +11,8 @@
 #       automatic keyboard through KDE, a real click and real typing. It opens a full-screen terminal on
 #       the desktop for about 20 s and types only into that; ask the owner first.
 #
-# emu: the virtual device homeport-s25 (Android 14, x86_64, 1080 x 2340, density 450), emulator-5586. The
+# emu: the virtual device homeport-s25 (x86_64, with the owner's S25 Ultra's screen: 1440 x 3120, density 680,
+# text size 0.9), emulator-5586. It draws on the RX 9060 XT when this PC has one, else as the emulator picks. The
 # script creates it when missing, in RAM under /tmp/homeport-emu/, starts it without a window or sound,
 # and stops it at the end only if it started it. It uses the emulator program in the Homeport toolchain and
 # the Android 14 image under ~/ci/android-sdk (another SDK folder: HOMEPORT_EMU_SDK); it downloads nothing.
@@ -44,6 +45,7 @@ esac
 [ "$TARGET" = emu ] || { [ -n "${S:-}" ] && [ "$($A -s "$S" get-state 2>/dev/null)" = device ]; } || { echo "The $DEVNAME isn't reachable over adb"; exit 3; }
 TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"
 EMU_AVD=homeport-s25
+EMU_W=1440 EMU_H=3120 EMU_DPI=680 EMU_FONT=0.9   # read from the owner's S25 Ultra on 2026-12-25
 EMU_DIR=/tmp/homeport-emu            # the emulator's device and temporary files, all in RAM (check.sh leaves it alone)
 EMU_SDK=${HOMEPORT_EMU_SDK:-$HOME/ci/android-sdk}
 EMU_IMG=${HOMEPORT_EMU_IMG:-system-images/android-34/google_apis/x86_64}
@@ -114,7 +116,10 @@ trap 'finish "$(cat "$W/stop" 2>/dev/null || echo "stopped: interrupted")"' TERM
 
 # Starts the emulator (unless it already runs) and waits until Android is up.
 emu_start() {
-  local i bin=$TC/android-sdk/emulator/emulator avd=$EMU_DIR/avd
+  local i d card="" gpu=auto gpu_env=() bin=$TC/android-sdk/emulator/emulator avd=$EMU_DIR/avd
+  # The RX 9060 XT (1002:7590) draws the phone's screen; the other graphics card keeps its own work.
+  for d in /sys/class/drm/card*/device; do [ "$(cat "$d/device" 2>/dev/null)" = 0x7590 ] && { card=$(basename "$(readlink -f "$d")"); break; }; done
+  [ -n "$card" ] && { gpu=host; gpu_env=(VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json 'MESA_VK_DEVICE_SELECT=1002:7590!' "DRI_PRIME=pci-$(echo "$card" | tr ':.' '__')"); }
   if [ "$($A -s "$S" get-state 2>/dev/null)" = device ]; then
     $A -s "$S" emu avd name 2>/dev/null | tr -d '\r' | grep -qx "$EMU_AVD" || finish "stopped: $S is some other emulator"
   else
@@ -127,12 +132,12 @@ emu_start() {
     printf '%s\n' "avd.ini.encoding=UTF-8" "path=$avd/$EMU_AVD.avd" "target=android-34" > "$avd/$EMU_AVD.ini"
     printf '%s\n' "AvdId=$EMU_AVD" avd.ini.encoding=UTF-8 "image.sysdir.1=$EMU_IMG/" target=android-34 \
       tag.id=google_apis abi.type=x86_64 hw.cpu.arch=x86_64 hw.cpu.ncore=4 hw.ramSize=4096M vm.heapSize=512M \
-      hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=450 hw.keyboard=no hw.mainKeys=no hw.accelerometer=yes \
-      hw.gpu.enabled=yes hw.gpu.mode=auto disk.dataPartition.size=6G PlayStore.enabled=false \
+      hw.lcd.width=$EMU_W hw.lcd.height=$EMU_H hw.lcd.density=600 hw.keyboard=no hw.mainKeys=no hw.accelerometer=yes \
+      hw.gpu.enabled=yes hw.gpu.mode=$gpu disk.dataPartition.size=6G PlayStore.enabled=false \
       > "$avd/$EMU_AVD.avd/config.ini"
     note "Starting the emulator"
-    ANDROID_SDK_ROOT=$EMU_SDK ANDROID_HOME=$EMU_SDK ANDROID_AVD_HOME=$avd ANDROID_EMULATOR_HOME=$EMU_DIR/home ANDROID_TMPDIR=$EMU_DIR/tmp TMPDIR=$EMU_DIR/tmp \
-      setsid "$bin" -avd "$EMU_AVD" -port 5586 -cores 4 -memory 4096 -no-window -no-audio -no-boot-anim -no-snapshot -read-only \
+    env ANDROID_SDK_ROOT=$EMU_SDK ANDROID_HOME=$EMU_SDK ANDROID_AVD_HOME=$avd ANDROID_EMULATOR_HOME=$EMU_DIR/home ANDROID_TMPDIR=$EMU_DIR/tmp TMPDIR=$EMU_DIR/tmp "${gpu_env[@]}" \
+      setsid "$bin" -avd "$EMU_AVD" -port 5586 -cores 4 -memory 4096 -no-window -no-audio -no-boot-anim -no-snapshot -read-only -gpu $gpu \
       > "$EMU_DIR/emulator.log" 2>&1 < /dev/null 9>&- &
     emu_pid=$!
   fi
@@ -143,12 +148,19 @@ emu_start() {
     sleep 2
   done
   # An emulator that was already running is used only if it has the S25's shape.
+  local size dens
   if [ -z "$emu_pid" ]; then
-    local size dens
     size=$(sh_ wm size 2>/dev/null | tr -d '\r' | awk 'END {print $NF}')
     dens=$(sh_ wm density 2>/dev/null | tr -d '\r' | awk 'END {print $NF}')
-    [ "$size" = 1080x2340 ] && [ "$dens" = 450 ] ||
-      finish "stopped: the emulator already running has another screen (size ${size:-unknown}, density ${dens:-unknown}; needed 1080x2340 and 450)"
+    [ "$size" = ${EMU_W}x$EMU_H ] && [ "$dens" = $EMU_DPI ] ||
+      finish "stopped: the emulator already running has another screen (size ${size:-unknown}, density ${dens:-unknown}; needed ${EMU_W}x$EMU_H and $EMU_DPI)"
+  else
+    # Settings only stick once Android's package manager answers.
+    for i in $(seq 1 30); do sh_ pm path android 2>/dev/null | grep -q package: && break; sleep 1; done
+    sh_ wm density $EMU_DPI >/dev/null 2>&1; sh_ settings put system font_scale $EMU_FONT >/dev/null 2>&1; sleep 2
+    dens=$(sh_ wm density 2>/dev/null | tr -d '\r' | awk 'END {print $NF}'); size=$(sh_ wm size 2>/dev/null | tr -d '\r' | awk 'END {print $NF}')
+    [ "$size" = ${EMU_W}x$EMU_H ] && [ "$dens" = $EMU_DPI ]; check $? "Emulator: the S25's screen" "$size, density $dens" "$size, density $dens"
+    [ -z "$card" ] || { grep -q "RX 9060 XT" "$EMU_DIR/emulator.log"; check $? "Emulator: draws on the RX 9060 XT" "" "not named in emulator.log"; }
   fi
   # A brand-new Android covers the first full-screen app with its own one-time notice; a used phone has seen it.
   sh_ settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1
