@@ -7,6 +7,7 @@
 #   TARGET=s25 S25_CONSENT=yes tools/break-test.sh   the owner's phone: ask for a yes before EVERY run
 #   TARGET=emu tools/break-test.sh          an emulator on this PC shaped like the S25, no phone needed
 #   SIDEWAYS=1 TARGET=s8|tab|emu tools/break-test.sh the same with the device turned sideways (put back afterwards)
+#   ONLY=home TARGET=emu tools/break-test.sh   just the home screen checks (about 2 minutes); no pass is recorded
 #   REAL_PC=1 TARGET=s8|emu tools/break-test.sh   also checks THIS PC's installed Homeport at the end: the
 #       automatic keyboard through KDE, a real click and real typing. It opens a full-screen terminal on
 #       the desktop for about 20 s and types only into that; ask the owner first.
@@ -548,6 +549,65 @@ card() { local i p; for i in 1 2 3 4; do
              panel_open; p=$(pos "$1"); [ -n "$p" ] && { mine; sh_ input swipe $p $p 3300; return 0; }
            else panel_open; tapon "$1" && return 0; fi; done
          finish "FAIL: couldn't find '$1' in the controls"; }
+# The start screen (no PC yet) as it stands now: every text can be read and the whole "Add your PC" button is in
+# view without scrolling. $1 = upright or sideways.
+start_screen() {
+  local r; shot "start-$1"; screen_xml > "$W/start-$1.xml"
+  r=$(python3 - "$W/start-$1.xml" "$W/start-$1.png" $EMU_DPI <<'PY'
+import difflib,re,subprocess,sys,xml.etree.ElementTree as E
+from PIL import Image,ImageOps
+xml,png,dp=sys.argv[1],sys.argv[2],int(sys.argv[3])/160
+box=lambda n:[int(v) for v in re.findall(r"\d+",n.get("bounds"))]
+try: root=E.parse(xml).getroot()
+except Exception as e: sys.exit(print("the screen's layout couldn't be read") or 1)
+up={c:p for p in root.iter() for c in p}
+t=next((n for n in root.iter("node") if n.get("text")=="Add your PC"),None)
+if t is None: sys.exit(print("the button is below the edge") or 1)
+b=t
+while b in up and b.get("clickable")!="true": b=up[b]
+view=b
+while view in up and view.get("scrollable")!="true": view=up[view]
+x1,y1,x2,y2=box(b) if b.get("bounds") else box(t)
+top,bottom=(box(view)[1],box(view)[3]) if view.get("bounds") else (0,10**6)
+if (y2-y1)<40*dp or y2>bottom-4*dp or y1<top: sys.exit(print(f"only part of the button is in view (rows {y1} to {y2}, the view ends at {bottom})") or 1)
+img=Image.open(png).convert("L"); clean=lambda v:re.sub(r"\W","",v).lower()
+for w in ("Control your PC from here","Pair this phone with your SteamOS PC once. After that, tap the PC to see and use its screen from anywhere.","Add your PC"):
+    n=next((n for n in root.iter("node") if n.get("text")==w),None)
+    if n is None: sys.exit(print(f"'{w[:26]}' isn't in view") or 1)
+    a=box(n); c=img.crop((a[0]-6,a[1]-6,a[2]+6,a[3]+6)); o=Image.new("L",(c.width+80,c.height+80),c.getpixel((0,0))); o.paste(c,(40,40))
+    if o.getpixel((0,0))<128: o=ImageOps.invert(o)
+    o.save(png[:-4]+"-text.png"); read=subprocess.run(["tesseract",png[:-4]+"-text.png","-","--psm","6"],capture_output=True,text=True).stdout
+    if difflib.SequenceMatcher(None,clean(read),clean(w)).ratio()<0.95: sys.exit(print(f"'{w[:26]}' can't be read in full, it reads: "+" / ".join(read.split("\n"))[:80]) or 1)
+print(f"button at rows {y1} to {y2}, the view ends at {bottom}")
+PY
+  ); check $? "Start screen $1: all of it is readable and Add your PC is in view" "$r" "$r"
+}
+# The PC's name on its card can be read in full: cuts it out of a screenshot and reads it back. $1 = name, $2 = picture.
+name_readable() {
+  local b r; b=$(bounds "$1"); shot "$2"
+  r=$(python3 - "$W/$2.png" "$1" $b <<'PY'
+import re,subprocess,sys
+from PIL import Image
+if len(sys.argv)<7: sys.exit(print("the name isn't on the screen") or 1)
+x1,y1,x2,y2=map(int,sys.argv[3:7]); i=Image.open(sys.argv[1]).convert("L").crop((x1-6,y1-6,x2+6,y2+6))
+o=Image.new("L",(i.width+80,i.height+80),i.getpixel((0,0))); o.paste(i,(40,40)); f=sys.argv[1][:-4]+"-name.png"; o.save(f)
+t=subprocess.run(["tesseract",f,"-","--psm","6"],capture_output=True,text=True).stdout.strip()
+print("it reads: "+" / ".join(l for l in t.splitlines() if l.strip()))
+sys.exit(re.sub(r"\s","",t).lower()!=re.sub(r"\s","",sys.argv[2]).lower())
+PY
+  ); check $? "PC card: the name \"$1\" can be read in full next to PC actions" "$r" "$r"
+}
+# Renames the PC on the home screen from $1 to $2.
+rename_pc() {
+  local i; need "More"; need "Rename"; sleep 0.6; need android.widget.EditText -c; sleep 0.4
+  mine; sh_ input keyevent KEYCODE_MOVE_END; sh_ input keyevent $(for i in $(seq 1 $((${#1} + 2))); do printf 'KEYCODE_DEL '; done)
+  sh_ input text "$(printf '%s' "$2" | sed 's/ /%s/g')"; sleep 0.4; need "Save"; sleep 0.8
+}
+home_card() {
+  name_readable "Break Test PC" card-name
+  rename_pc "Break Test PC" "Living Room Gaming PC"; name_readable "Living Room Gaming PC" card-name-long
+  rename_pc "Living Room Gaming PC" "Break Test PC"
+}
 start_host() {
   HOME="$T/home" PATH="$T/bin:$PATH" HOMEPORT_CONTROL_SOCKET="$T/ctl.sock" HOMEPORT_TEST_PATTERN=1 HOMEPORT_NO_TRAY=1 RUST_LOG=info \
     setsid "$HOST_BIN" run >> "$T/host.log" 2>&1 < /dev/null 9>&- &
@@ -872,6 +932,14 @@ done
 [ "$TARGET" = emu ] && [ "${SIDEWAYS:-}" = 1 ] && turn
 [ "$TARGET" = s25 ] && { S25_KEEP_SOUND=1 $H guard $PKG >/dev/null 2>&1 & guard=$!; }
 mine
+if [ "$TARGET" = emu ]; then
+  waitfor "Control your PC from here" 10
+  if [ "${SIDEWAYS:-}" = 1 ]; then start_screen sideways
+  else
+    start_screen upright; turn; sleep 1; start_screen sideways
+    sh_ settings put system user_rotation 0; sleep 1.5
+  fi
+fi
 go "Add your PC" "Type the code instead"
 go "Type the code instead" "Pairing code"
 need android.widget.EditText -c; sleep 0.5
@@ -886,6 +954,14 @@ ok "Pair and connect" "$([ -n "$UP" ] && echo upright || echo sideways)"
 [ "$TARGET" = emu ] && [ "${SIDEWAYS:-}" = 1 ] && [ -n "$UP" ] && finish "FAIL: asked to run sideways, but the emulator stayed upright"
 read -r SW SH <<<"$(sh_ dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+' | cut -d= -f2 | tr x ' ')"
 px=$((SW/2)); py=$((SH/2))   # the middle of the picture, both ways up
+
+# ONLY=home: the start screen (checked above) and the PC's card, for a quick answer while working on them.
+if [ "${ONLY:-}" = home ]; then
+  card "End Session (hold)" -h; sleep 1.5
+  waitfor "PC actions" 25; check $? "An online PC with actions shows the PC actions button"
+  home_card
+  finish "home screen checks done"
+fi
 
 # ONLY=real (with REAL_PC=1): just pair, then the real-PC part; for re-checking this PC's side quickly. No pass is recorded.
 if [ "${ONLY:-}" = real ]; then
@@ -1001,6 +1077,7 @@ note "Break test 9b: PC actions on the card"
 waitfor "PC actions" 15; check $? "An online PC with actions shows the PC actions button"
 if seen "PC actions"; then
   shot card-actions
+  [ "$TARGET" = emu ] && home_card
   need "PC actions"; waitfor "Mark test" 5 && seen "Fail test"; check $? "The button lists the PC's actions"
   need "Mark test"; waitfor "Marked" 20 && [ -e "$T/action-ran" ]; check $? "Running one works and says so" "" "dialog=$(seen Marked && echo yes || echo no) ran=$([ -e "$T/action-ran" ] && echo yes || echo no)"
   need "OK"; sleep 0.6
