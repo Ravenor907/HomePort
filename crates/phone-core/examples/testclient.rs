@@ -2,6 +2,8 @@
 //!   testclient pair <code>       pair, saving a key in ./testclient.key
 //!   testclient stream <pc-id> N  connect, receive N seconds of video, send some input
 //!   testclient send <pc-id> <file>...  send files the Share-menu way (no session)
+//!   testclient keys <pc-id> 29+110 30 ...      press keys (Linux key codes, + holds them together), one per half second;
+//!                                              click@X,Y and double@X,Y (0-1 across the picture) use the mouse
 //!   testclient helper-status <helper-id>       a wake helper's status and log
 //!   testclient wake <helper-id> <pc-name> <mac,mac>  ask a wake helper to wake a PC
 //!   testclient wake-local <mac,mac> [bcast,bcast]   send wake packets from here
@@ -31,6 +33,43 @@ fn main() -> anyhow::Result<()> {
         Some("pair") => {
             let p = c.pair(&args[1], "Test client")?;
             println!("paired with {} ({}){}", p.name, p.id, if p.helper { " [wake helper]" } else { "" });
+        }
+        Some("keys") => {
+            let s = c.connect(
+                &args[1],
+                ConnectOptions {
+                    device_name: "Test client".into(),
+                    max_width: 1280,
+                    max_height: 720,
+                    bitrate_kbps: 2000,
+                    fps: 30,
+                    codecs: vec![Codec::H264],
+                    cache_dir: std::env::temp_dir().join("homeport-testclient"),
+                    draws_cursor: true,
+                    audio: false,
+                    mute_pc: false,
+                },
+            )?;
+            std::thread::sleep(Duration::from_secs(2));
+            for combo in &args[2..] {
+                if let Some((what, at)) = combo.split_once('@') {
+                    let (x, y) = at.split_once(',').expect("X,Y");
+                    s.input(InputEvent::PointerTo { x: x.parse()?, y: y.parse()? });
+                    std::thread::sleep(Duration::from_millis(200));
+                    for _ in 0..if what == "double" { 2 } else { 1 } {
+                        s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: true });
+                        s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: false });
+                        std::thread::sleep(Duration::from_millis(80));
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                    continue;
+                }
+                let codes: Vec<u32> = combo.split('+').map(|v| v.parse()).collect::<Result<_, _>>()?;
+                codes.iter().for_each(|&code| s.input(InputEvent::Key { code, pressed: true }));
+                codes.iter().rev().for_each(|&code| s.input(InputEvent::Key { code, pressed: false }));
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            s.disconnect();
         }
         Some("helper-status") => {
             let s = c.helper_status(&args[1])?;

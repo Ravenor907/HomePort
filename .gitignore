@@ -8,3 +8,4 @@ android/app/src/main/jniLibs/
 *.keystore
 *.apk
 .flatpak-builder/
+__pycache__/
