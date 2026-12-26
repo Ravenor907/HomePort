@@ -8,7 +8,7 @@ MIXED = "Grüße 👋🏽 from Zoë\n\tline two: 100% \"quoted\" $HOME `x`\nhttp
 
 def editor(pc, name="note.txt", text=""):
     """Opens a text file in KWrite, ready for typing."""
-    pc.close("kwrite"); time.sleep(0.5); pc.run("bash", "-c", "rm -f ~/.*.kate-swp")
+    pc.close("kwrite"); time.sleep(0.5); pc.tidy()
     with open(pc.path(name), "w") as f: f.write(text)
     pc.open("kwrite", f"/home/practice/{name}")
     until(lambda: "kwrite" in pc.run("ps", "-eo", "comm"), 10); time.sleep(2.5)

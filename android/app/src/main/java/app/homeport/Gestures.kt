@@ -55,6 +55,12 @@ class Gestures(context: Context, private val out: Output) {
     private val oldMove = 2f * dp
     private val tapTimeout = 220L
     private val doubleTapWindow = 300L
+    /**
+     * A drag's press waits until this long after the tap that began it. Sooner, the PC would take the two for
+     * a double click (KDE: within 400 ms): a window goes full screen instead of moving, a file opens instead
+     * of being dragged. Clicks themselves are never held up.
+     */
+    private val notADoubleClick = 450L
 
     private var downTime = 0L
     private var downX = 0f
@@ -69,6 +75,10 @@ class Gestures(context: Context, private val out: Output) {
     private var lastTapY = 0f
     private var dragging = false
     private var maybeDrag = false
+    /** A drag has begun but the button isn't down yet; what the finger did meanwhile is kept in heldX/heldY. */
+    private var dragWaits = false
+    private var heldX = 0f
+    private var heldY = 0f
     private var twoStartDist = 0f
     private var twoLastDist = 0f
     private var twoLastCx = 0f
@@ -104,7 +114,7 @@ class Gestures(context: Context, private val out: Output) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 maxPointers = max(maxPointers, e.pointerCount)
                 out.longPressTimer(false)
-                if (dragging) { out.button(Core.BTN_LEFT, false); dragging = false }
+                endDrag()
                 if (e.pointerCount == 2) {
                     twoStartDist = dist(e); twoLastDist = twoStartDist
                     twoLastCx = cx(e); twoLastCy = cy(e)
@@ -122,12 +132,16 @@ class Gestures(context: Context, private val out: Output) {
                         moved = true
                         out.longPressTimer(false)
                         if (maybeDrag || touchMode) {
-                            out.button(Core.BTN_LEFT, true)
                             dragging = true
+                            dragWaits = true
+                            heldX = 0f; heldY = 0f
                         }
                     }
+                    if (dragWaits && (touchMode || e.eventTime - lastTapUpTime >= notADoubleClick)) pressDrag()
                     if (moved) {
-                        if (touchMode) out.moveTo(e.x, e.y) else out.move(accel(dx), accel(dy))
+                        if (touchMode) out.moveTo(e.x, e.y)
+                        else if (dragWaits) { heldX += accel(dx); heldY += accel(dy) }
+                        else out.move(accel(dx), accel(dy))
                     }
                     lastX = e.x; lastY = e.y
                 }
@@ -140,8 +154,8 @@ class Gestures(context: Context, private val out: Output) {
                 val quick = e.eventTime - downTime < tapTimeout * (if (maxPointers > 1) 2 else 1)
                 val wasDrag = dragging
                 if (dragging) {
-                    out.button(Core.BTN_LEFT, false)
-                    dragging = false
+                    if (dragWaits) pressDrag()   // a very short one: still a drag, only quick
+                    endDrag()
                 } else if (longPressFired) {
                     // Right click already sent.
                 } else if (maxPointers == 1 && !moved && quick) {
@@ -158,11 +172,24 @@ class Gestures(context: Context, private val out: Output) {
             MotionEvent.ACTION_CANCEL -> {
                 out.longPressTimer(false)
                 val wasDrag = dragging
-                if (dragging) { out.button(Core.BTN_LEFT, false); dragging = false }
+                endDrag()
                 out.touchesUp(wasDrag)
             }
         }
         return true
+    }
+
+    /** Presses the button where the drag began, then catches up with the finger. */
+    private fun pressDrag() {
+        dragWaits = false
+        out.button(Core.BTN_LEFT, true)
+        if (heldX != 0f || heldY != 0f) out.move(heldX, heldY)
+    }
+
+    private fun endDrag() {
+        if (dragging && !dragWaits) out.button(Core.BTN_LEFT, false)
+        dragging = false
+        dragWaits = false
     }
 
     /** Called by the view when the long-press timer fires in touch mode. */

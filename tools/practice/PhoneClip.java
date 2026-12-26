@@ -8,7 +8,7 @@ import java.util.Base64;
 
 /**
  * Reads or sets a test phone's clipboard from the PC, as a person copying in another app would:
- *   CLASSPATH=/data/local/tmp/clip.dex app_process / PhoneClip get | set BASE64 | setfile PATH
+ *   CLASSPATH=/data/local/tmp/phone.dex app_process / PhoneClip get | set BASE64 | setfile PATH
  * Text goes as base64 (long text: in a file) so emoji and line breaks survive the shell. For test phones only.
  */
 public class PhoneClip {
