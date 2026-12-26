@@ -79,10 +79,10 @@ class PC:
     def transfers(self): return self.ask("status").get("transfers", [])
     def windows(self):
         """Titles of the open windows (also those of the file picker)."""
-        script = "for (const w of workspace.windowList()) print('WIN:' + w.caption);"
-        with open(self.path(".w.js"), "w") as f: f.write(script)
-        t = self.run("bash", "-c", "n=$(qdbus6 org.kde.KWin /Scripting loadScript /home/practice/.w.js w$RANDOM); qdbus6 org.kde.KWin /Scripting/Script$n run; sleep 0.3; qdbus6 org.kde.KWin /Scripting/Script$n stop")
-        with open(f"{HOME}/log/kwin", errors="replace") as f: return re.findall(r"WIN:(.*)", f.read()[-6000:]) or [t]
+        tag = f"LIST{time.time_ns()}"
+        with open(self.path(".w.js"), "w") as f: f.write(f"print('{tag}'); for (const w of workspace.windowList()) print('WIN:' + w.caption);")
+        self.run("bash", "-c", "n=$(qdbus6 org.kde.KWin /Scripting loadScript /home/practice/.w.js w$RANDOM); qdbus6 org.kde.KWin /Scripting/Script$n run; sleep 0.3; qdbus6 org.kde.KWin /Scripting/Script$n stop")
+        with open(f"{HOME}/log/kwin", errors="replace") as f: return [w for w in re.findall(r"WIN:(.*)", f.read().rpartition(tag)[2]) if w.strip()]
 
 
 class Phone:

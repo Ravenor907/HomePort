@@ -4,6 +4,11 @@
 //!   testclient send <pc-id> <file>...  send files the Share-menu way (no session)
 //!   testclient keys <pc-id> 29+110 30 ...      press keys (Linux key codes, + holds them together), one per half second;
 //!                                              click@X,Y and double@X,Y (0-1 across the picture) use the mouse
+//!   testclient listen <pc-id> <secs>           a session that fetches files itself: prints what the PC says about files
+//!   testclient listen-old <pc-id> <secs>       the same as a phone before 0.21 (files come over the session)
+//!   testclient pick <pc-id>                    a session that asks for the PC's file picker
+//!   testclient fetch <pc-id> <dir> [cancel]    fetch the files waiting on the PC (cancel: stop the first one mid-way)
+//!   testclient upload <pc-id> <file> [cancel]  send a file without a session (cancel: stop it mid-way)
 //!   testclient helper-status <helper-id>       a wake helper's status and log
 //!   testclient wake <helper-id> <pc-name> <mac,mac>  ask a wake helper to wake a PC
 //!   testclient wake-local <mac,mac> [bcast,bcast]   send wake packets from here
@@ -48,6 +53,7 @@ fn main() -> anyhow::Result<()> {
                     draws_cursor: true,
                     audio: false,
                     mute_pc: false,
+                    fetches_files: false,
                 },
             )?;
             std::thread::sleep(Duration::from_secs(2));
@@ -68,6 +74,75 @@ fn main() -> anyhow::Result<()> {
                 codes.iter().for_each(|&code| s.input(InputEvent::Key { code, pressed: true }));
                 codes.iter().rev().for_each(|&code| s.input(InputEvent::Key { code, pressed: false }));
                 std::thread::sleep(Duration::from_millis(500));
+            }
+            s.disconnect();
+        }
+        Some(what @ ("listen" | "listen-old" | "pick")) => {
+            let dir = std::env::temp_dir().join("homeport-testclient");
+            let s = c.connect(&args[1], files_session(dir, what != "listen-old"))?;
+            if what == "pick" {
+                std::thread::sleep(Duration::from_secs(1)); // the PC says what it can do first
+                s.pick_files();
+            }
+            let secs = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(8);
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(secs) {
+                match s.next_event(Duration::from_millis(200)) {
+                    Some(Event::FilesWaiting { count }) => println!("waiting {count}"),
+                    Some(Event::TransferDone { name, ok, detail, .. }) => println!("session file {name} ok={ok} {detail}"),
+                    Some(Event::Closed(r)) => {
+                        println!("closed: {r}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            s.disconnect();
+        }
+        Some(what @ ("fetch" | "upload")) => {
+            let cancel = args.get(3).is_some_and(|a| a == "cancel");
+            let dir = std::path::PathBuf::from(&args[2]);
+            let s = if what == "fetch" {
+                c.fetch_files(&args[1], dir.join("incoming"))?
+            } else {
+                let s = c.connect_files(&args[1])?;
+                let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+                s.send_file(std::fs::File::open(&dir)?, &name, 0);
+                s
+            };
+            let mut cancelled = false;
+            loop {
+                match s.next_event(Duration::from_secs(60)) {
+                    Some(Event::Transfer { id, name, done, total, .. }) => {
+                        if done > 0 && done < total {
+                            if !cancelled {
+                                println!("moving {name}");
+                            }
+                            if cancel && !cancelled {
+                                s.cancel(id);
+                            }
+                            cancelled = true;
+                        }
+                    }
+                    Some(Event::TransferDone { name, ok, detail, .. }) => {
+                        if ok && what == "fetch" {
+                            std::fs::rename(&detail, dir.join(&name))?;
+                        }
+                        println!("{} {name}: {detail}", if ok { "done" } else { "failed" });
+                        if what == "upload" {
+                            break;
+                        }
+                    }
+                    Some(Event::Closed(r)) => {
+                        println!("closed: {r}");
+                        break;
+                    }
+                    Some(_) => {}
+                    None => {
+                        println!("nothing for 60 s");
+                        break;
+                    }
+                }
             }
             s.disconnect();
         }
@@ -137,6 +212,7 @@ fn main() -> anyhow::Result<()> {
                     audio: std::env::var_os("NO_AUDIO").is_none(),
                     // MUTE=1: mute the PC's speakers meanwhile.
                     mute_pc: std::env::var_os("MUTE").is_some(),
+                    fetches_files: false,
                 },
             )?;
             println!("connected after {} ms", start.elapsed().as_millis());
@@ -272,4 +348,21 @@ fn main() -> anyhow::Result<()> {
         _ => println!("usage: testclient pair <code> | stream <pc-id> [seconds] | send <pc-id> <file>... | actions <pc-id> | run-action <pc-id> <id>"),
     }
     Ok(())
+}
+
+/// A small, quiet session for the file commands.
+fn files_session(cache_dir: std::path::PathBuf, fetches_files: bool) -> ConnectOptions {
+    ConnectOptions {
+        device_name: "Test client".into(),
+        max_width: 1280,
+        max_height: 720,
+        bitrate_kbps: 2000,
+        fps: 30,
+        codecs: vec![Codec::H264],
+        cache_dir,
+        draws_cursor: true,
+        audio: false,
+        mute_pc: false,
+        fetches_files,
+    }
 }

@@ -3,6 +3,7 @@
 # (real windows, clipboard, files and sound) without touching the desktop this PC's owner uses.
 #
 #   tools/practice-pc.sh build        builds the PC programs and the test copy of the phone app from this folder
+#   tools/practice-pc.sh build pc     only the PC programs and the test client
 #   tools/practice-pc.sh start        starts the desktop with this folder's Homeport in it (a clean one every time)
 #   tools/practice-pc.sh stop         ends it
 #   tools/practice-pc.sh run CMD...   runs a command inside it
@@ -59,7 +60,9 @@ build)
   NDK=$(ls -d "$TC"/android-sdk/ndk/* | sort -V | tail -1)
   box() { distrobox enter homeport-build -- sh -c "export CARGO_TARGET_DIR='$BUILD/target' CARGO_BUILD_JOBS=12 ANDROID_NDK_HOME='$NDK' PATH=\$HOME/.cargo/bin:\$PATH; cd '$ROOT' && $1"; }
   box "cargo build --release -q -p homeport-host -p homeport-app -p homeport-im" || exit 1
-  install -m755 "$BUILD"/target/release/{homeport,homeport-app,homeport-im} "$BIN/" || exit 1
+  box "cargo build --release -q -p homeport-phone-core --example testclient" || exit 1
+  install -m755 "$BUILD"/target/release/{homeport,homeport-app,homeport-im,examples/testclient} "$BIN/" || exit 1
+  [ "${2:-}" = pc ] && { echo "Built the PC programs into $BIN"; exit 0; }
   rm -rf "$BUILD/src/android"; tar -C "$ROOT" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$BUILD/src" -xf -
   J=$BUILD/src/android/app/src/main/jniLibs
   box "cargo ndk -t x86_64 -P 26 -o '$J' build --release -q -p homeport-phone-core" || exit 1
@@ -123,5 +126,5 @@ open)  shift; inside true || exit 3; setsid "$ROOT/tools/practice-pc.sh" run "$@
 host)  host ;;
 code)  inside timeout 8 /hp/homeport pair 2>&1 | grep -oE 'homeport1:[^ ]+' ;;
 shot)  inside spectacle -b -n -f -o /home/practice/.shot.png >/dev/null 2>&1; for _ in 1 2 3 4 5 6; do [ -s "$H/.shot.png" ] && break; sleep 0.5; done; mv "$H/.shot.png" "$2" ;;
-*)     sed -n '2,17p' "$0"; exit 2 ;;
+*)     sed -n '2,18p' "$0"; exit 2 ;;
 esac
