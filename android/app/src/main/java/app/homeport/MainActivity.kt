@@ -680,7 +680,7 @@ class MainActivity : AppCompatActivity() {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         pc.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, // Two, or "PC actions" next to it cuts most names off.
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
