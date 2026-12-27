@@ -11,7 +11,7 @@ import importlib, os, shutil, sys, traceback
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "practice"))
 from kit import *
 
-PARTS = ["clipboard", "files", "jobs", "touch"]
+PARTS = ["clipboard", "files", "jobs", "touch", "net"]
 
 
 def main():
