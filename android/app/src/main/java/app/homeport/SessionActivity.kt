@@ -87,6 +87,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration as ComposeViewConfiguration
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.semantics.Role
@@ -1945,13 +1947,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     KeyChip("Paste", slim = slim) { pasteClipboard() }
                     KeyChip("Esc", slim = slim) { key(Keys.ESC) }
                     KeyChip("Tab", slim = slim) { key(Keys.TAB) }
-                    KeyChip("Ctrl", ctrl, slim) { ctrl = !ctrl }
-                    KeyChip("Alt", alt, slim) { alt = !alt }
-                    KeyChip("Super", meta, slim) { meta = !meta }
-                    KeyChip("←", slim = slim) { key(Keys.LEFT) }
-                    KeyChip("↑", slim = slim) { key(Keys.UP) }
-                    KeyChip("↓", slim = slim) { key(Keys.DOWN) }
-                    KeyChip("→", slim = slim) { key(Keys.RIGHT) }
+                    if (slim) HeldAndArrowKeys { label, on, press -> KeyChip(label, on, slim = true, onClick = press) }
                     KeyChip("Home", slim = slim) { key(Keys.HOME) }
                     KeyChip("End", slim = slim) { key(Keys.END) }
                     KeyChip("PgUp", slim = slim) { key(Keys.PAGEUP) }
@@ -1960,18 +1956,44 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Keys.F.forEachIndexed { i, code -> KeyChip("F${i + 1}", slim = slim) { key(code) } }
                 }
             }
+            // Upright only four keys fit beside Close, so the ones used all the time get a row of their own.
+            if (!slim) {
+                Row(
+                    Modifier.fillMaxWidth().background(glass).padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    HeldAndArrowKeys { label, on, press ->
+                        KeyChip(label, on, modifier = Modifier.weight(if (label.length > 1) 1.25f else 1f), side = 2.dp, onClick = press)
+                    }
+                }
+            }
         }
     }
 
+    /** Ctrl, Alt and Super (held for the next key) and the arrows, each drawn by [chip]. */
     @Composable
-    private fun KeyChip(label: String, on: Boolean = false, slim: Boolean = false, onClick: () -> Unit) {
+    private fun HeldAndArrowKeys(chip: @Composable (label: String, on: Boolean, press: () -> Unit) -> Unit) {
+        chip("Ctrl", ctrl) { ctrl = !ctrl }
+        chip("Alt", alt) { alt = !alt }
+        chip("Super", meta) { meta = !meta }
+        chip("←", false) { key(Keys.LEFT) }
+        chip("↑", false) { key(Keys.UP) }
+        chip("↓", false) { key(Keys.DOWN) }
+        chip("→", false) { key(Keys.RIGHT) }
+    }
+
+    @Composable
+    private fun KeyChip(label: String, on: Boolean = false, slim: Boolean = false, modifier: Modifier = Modifier, side: Dp = 14.dp, onClick: () -> Unit) {
         Box(
-            Modifier.clip(RoundedCornerShape(10.dp))
+            modifier.clip(RoundedCornerShape(10.dp))
                 .background(if (on) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = if (slim) 5.dp else 10.dp),
+                .padding(horizontal = side, vertical = if (slim) 5.dp else 10.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = Color.White, fontWeight = FontWeight.Medium)
+            // In a row where every key has its fixed share, very big text would cut "Super" off.
+            val size = if (side < 14.dp) with(LocalDensity.current) { minOf(16.sp.toPx(), 15.dp.toPx()).toSp() } else TextUnit.Unspecified
+            Text(label, color = Color.White, fontSize = size, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
         }
     }
 
