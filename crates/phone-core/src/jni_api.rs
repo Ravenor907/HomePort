@@ -520,6 +520,15 @@ pub extern "system" fn Java_app_homeport_Core_reachable<'l>(
     }
 }
 
+/// The phone's network changed (wifi to mobile data and back): tell the
+/// endpoint so live and future connections find the best path again at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_networkChanged<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
+    if let Some(c) = unsafe { client(h) } {
+        c.network_change();
+    }
+}
+
 /// Sends wake packets on the network this phone is on (`macs` and
 /// `broadcasts`: comma-separated). Returns packets sent (0 if none could be).
 #[unsafe(no_mangle)]

@@ -103,10 +103,18 @@ private const val END_HOLD_MS = 1000
 private const val LEFT_BUTTON = 272
 /** The automatic keyboard opens only after no finger has touched the screen for this long. */
 private const val KB_REST_MS = 700L
+/** Nothing from the PC for this long while live: show the "No signal" pill (a Latency event comes every second). */
+private const val NO_SIGNAL_MS = 4_000L
+/** A lost connection is tried again by itself for this long, then the "Try again" screen shows. */
+private const val RECONNECT_MS = 120_000L
+/** One reconnect try gets at most this long, so a hanging connect holds up nothing. */
+private const val RECONNECT_TRY_MS = 8_000L
+/** Waits between reconnect tries grow to at most this. */
+private const val RECONNECT_WAIT_MS = 3_000L
 
 
 class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
-    private enum class Phase { Connecting, Live, Ended }
+    private enum class Phase { Connecting, Live, Reconnecting, Ended }
 
     private lateinit var store: Store
     private lateinit var root: FrameLayout
@@ -135,6 +143,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var phase by mutableStateOf(Phase.Connecting)
     private var message by mutableStateOf("")
     private var pcName by mutableStateOf("")
+    /** When the PC was last heard from (a Latency event comes every second). */
+    @Volatile private var lastHeard = 0L
+    /** True while the "No signal" pill shows: nothing from the PC for 4 s. */
+    private var noSignal by mutableStateOf(false)
+    /** The session thread's view of the pill, so it posts only changes. */
+    @Volatile private var noSignalShown = false
+    /** What the decoder feeds and when to ask for a full picture (see FrameGate). */
+    private val frameGate = FrameGate()
+    /** The reconnect loop's generation: a new connect or leaving the screen cancels it. */
+    @Volatile private var reconnectGen = 0
     private var rtt by mutableStateOf<Int?>(null)
     private var panelOpen by mutableStateOf(false)
     private var handleYFraction by mutableFloatStateOf(0.5f)
@@ -227,6 +245,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         super.onCreate(savedInstanceState)
         DevLog.init(this)
         store = Store(this)
+        // One listener for the whole process: network changes reach the core.
+        Core.watchNetwork(this)
         // Settings changed elsewhere (the home screen's Settings) apply to a live session at once.
         prefWatch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
             if (k == "scrollSpeed" || k == "scrollInverted" || k == "pointerSpeed") updateSpeed()
@@ -387,6 +407,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun connect() {
         val id = intent.getStringExtra("id") ?: return finish()
         val my = ++attempt
+        reconnectGen++ // a manual connect cancels any reconnect loop
         // A new connection may be to a PC that draws its own pointer.
         pointer.clear()
         pcCursorKnown = false
@@ -400,23 +421,23 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         autoMicTried = false
         shortcuts = emptyList()
         screens = emptyList()
-        phase = Phase.Connecting
-        DevLog.i("session", "phase=Connecting attempt=$my pc=$pcName")
-        message = "Connecting to $pcName…"
-        updateLayers()
-        val dm = resources.displayMetrics
-        val maxW = max(dm.widthPixels, dm.heightPixels)
-        val maxH = min(dm.widthPixels, dm.heightPixels)
+        // A new session starts clean: no lost-frame wait, no "No signal" pill.
+        frameGate.reset()
+        noSignal = false
+        noSignalShown = false
+        lastHeard = SystemClock.elapsedRealtime()
+        // While reconnecting, the "Connection lost" screen stays up; the first
+        // try happens right away and the phase only changes on success or when
+        // the tries run out.
+        if (phase != Phase.Reconnecting) {
+            phase = Phase.Connecting
+            DevLog.i("session", "phase=Connecting attempt=$my pc=$pcName")
+            message = "Connecting to $pcName…"
+            updateLayers()
+        }
         thread(name = "homeport-session") {
-            val client = Core.client(store)
-            // Go straight to the PC's last known address; the lookup only fills gaps.
-            val known = store.pcs().firstOrNull { it.id == id }?.addrs.orEmpty()
-            if (known.isNotEmpty()) runCatching { Core.seedAddrs(client, id, known) }
             val s = try {
-                Core.connect(
-                    client, id, deviceName(this@SessionActivity), maxW, maxH, store.kbps, store.fps,
-                    Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
-                )
+                openSession(id, my)
             } catch (e: Exception) {
                 DevLog.w("session", "connect failed: ${e.message}")
                 runOnUiThread { if (attempt == my) end(e.message ?: "Couldn't reach the PC.") }
@@ -425,68 +446,223 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             if (attempt != my) { Core.disconnect(s); return@thread }
             session = s
             DevLog.i("session", "connected (core session open)")
-            // Remember where the PC is now, so the next connect skips the lookup.
-            val addrs = runCatching { Core.remoteAddrs(client, id) }.getOrDefault("")
-            if (addrs.isNotEmpty()) store.setAddrs(id, addrs)
-            while (attempt == my) {
-                val bytes = Core.nextEvent(s, 50)
-                if (bytes == null) {
-                    synchronized(decLock) { decoder?.drain() }
+            when (val ended = eventLoop(s, my, id)) {
+                is LoopEnd.Closed -> runOnUiThread { if (attempt == my) onClosed(ended.reason, ended.lost) }
+                LoopEnd.Stale -> {}
+            }
+        }
+    }
+
+    /** Why a session's event loop ended. */
+    private sealed class LoopEnd {
+        /** The screen was left, or a newer attempt took over. */
+        object Stale : LoopEnd()
+        /** The session ended; `lost` says the connection itself broke. */
+        data class Closed(val reason: String, val lost: Boolean) : LoopEnd()
+    }
+
+    /** Opens the session to the PC: seeds its known addresses, connects, and
+     * remembers where it is so the next connect skips the lookup. Throws when
+     * the PC could not be reached. */
+    @Throws(Exception::class)
+    private fun openSession(id: String, my: Int): Long {
+        val client = Core.client(store)
+        // Go straight to the PC's last known address; the lookup only fills gaps.
+        val known = store.pcs().firstOrNull { it.id == id }?.addrs.orEmpty()
+        if (known.isNotEmpty()) runCatching { Core.seedAddrs(client, id, known) }
+        val dm = resources.displayMetrics
+        val maxW = max(dm.widthPixels, dm.heightPixels)
+        val maxH = min(dm.widthPixels, dm.heightPixels)
+        val s = Core.connect(
+            client, id, deviceName(this@SessionActivity), maxW, maxH, store.kbps, store.fps,
+            Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
+        )
+        if (attempt != my) {
+            Core.disconnect(s)
+            throw IllegalStateException("a newer attempt took over")
+        }
+        // Remember where the PC is now, so the next connect skips the lookup.
+        val addrs = runCatching { Core.remoteAddrs(client, id) }.getOrDefault("")
+        if (addrs.isNotEmpty()) store.setAddrs(id, addrs)
+        return s
+    }
+
+    /** One capped connect attempt for the reconnect loop: a session handle, or
+     * 0 when the PC could not be reached or the try took longer than
+     * [RECONNECT_TRY_MS]. A try that hangs is abandoned; its thread notices the
+     * attempt number changed and disconnects whatever it got. */
+    private fun cappedConnect(id: String, my: Int): Long {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val out = java.util.concurrent.atomic.AtomicLong(0)
+        thread {
+            out.set(runCatching { openSession(id, my) }.getOrDefault(0L))
+            latch.countDown()
+        }
+        return if (latch.await(RECONNECT_TRY_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) out.get() else 0L
+    }
+
+    /** After a lost connection: try again by itself for two minutes. One try
+     * gets at most [RECONNECT_TRY_MS], waits between tries grow to
+     * [RECONNECT_WAIT_MS], and when the tries run out the "Try again" screen
+     * shows as before. Leaving the screen or connecting again cancels the loop
+     * through the generation counter. */
+    private fun reconnect() {
+        val gen = ++reconnectGen
+        val id = intent.getStringExtra("id") ?: return
+        thread(name = "homeport-reconnect") {
+            val deadline = SystemClock.elapsedRealtime() + RECONNECT_MS
+            var waitMs = 0L
+            while (reconnectGen == gen && SystemClock.elapsedRealtime() < deadline) {
+                if (waitMs > 0) {
+                    val left = deadline - SystemClock.elapsedRealtime()
+                    if (left <= 0) break
+                    Thread.sleep(minOf(waitMs, left))
+                }
+                val my = ++attempt
+                val s = cappedConnect(id, my)
+                if (s == 0L) {
+                    waitMs = if (waitMs == 0L) 500L else minOf(waitMs * 2, RECONNECT_WAIT_MS)
                     continue
                 }
-                when (val ev = Event.parse(bytes)) {
-                    is Event.Frame -> synchronized(decLock) { decoder?.decode(ev.data, ev.offset, ev.ptsUs, ev.keyframe) }
-                    is Event.VideoFormat -> runOnUiThread { applyFormat(ev) }
-                    is Event.Connected -> runOnUiThread { DevLog.i("session", "host says hello: ${ev.hostName}"); pcName = ev.hostName; message = "Waiting for the picture…" }
-                    is Event.TextFocus -> runOnUiThread { if (attempt == my) textFocus(ev.active) }
-                    is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
-                    is Event.Notice -> runOnUiThread {
-                        DevLog.i("session", "notice: ${ev.text}")
-                        message = ev.text
-                        // It explains why nothing came (too long to copy, say), so don't add "nothing copied".
-                        if (copyWaiting) { copyWaiting = false; ui.removeCallbacks(copyTimeout) }
-                        // A running session has no overlay, so the notice is a short message.
-                        if (phase == Phase.Live) toast(ev.text)
-                    }
-                    is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
-                    is Event.ClipboardState -> runOnUiThread { clipboardState(ev.on) }
-                    is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
-                    is Event.TransferDone -> runOnUiThread { transferDone(ev) }
-                    is Event.Cursor -> runOnUiThread { if (attempt == my) pcCursor(ev) }
-                    is Event.CursorShape -> {
-                        val b = Bitmap.createBitmap(ev.argb, ev.width, ev.height, Bitmap.Config.ARGB_8888)
-                        runOnUiThread {
-                            if (attempt != my) { b.recycle(); return@runOnUiThread }
-                            pointerScreenW = ev.screenWidth
-                            pointer.setShape(b, ev.hotX, ev.hotY)
-                            placePointer()
+                if (reconnectGen != gen || attempt != my) { Core.disconnect(s); break }
+                session = s
+                DevLog.i("session", "reconnected (core session open)")
+                // Set by the event loop when the first picture lands, so the
+                // decision below does not race the phase change on the UI thread.
+                var wentLive = false
+                when (val ended = eventLoop(s, my, id) { wentLive = true }) {
+                    is LoopEnd.Closed -> {
+                        if (!ended.lost) {
+                            // The PC ended it, or it is not paired: stop, show the end screen.
+                            runOnUiThread { if (attempt == my) end(ended.reason) }
+                            return@thread
                         }
-                    }
-                    is Event.AudioStart -> runOnUiThread {
-                        if (attempt == my && session == s) {
-                            stopAudio()
-                            audio = AudioPlayer(s, ev.sampleRate, ev.channels).also { it.start() }
+                        if (wentLive) {
+                            // It went live and is now lost: hand it to a fresh reconnect window.
+                            runOnUiThread { if (attempt == my) onClosed(ended.reason, true) }
+                            return@thread
                         }
+                        // It dropped before any picture: count it as a failed try and go on.
+                        runOnUiThread { if (reconnectGen == gen) clearSession() }
+                        waitMs = 500L
                     }
-                    is Event.WakeInfo -> store.setMacs(id, ev.macs)
-                    is Event.Features -> runOnUiThread {
-                        if (attempt == my) {
-                            shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
-                            canMic = (ev.bits and Core.FEATURE_MIC) != 0
-                            maybeAutoStartMic()
-                        }
-                    }
-                    is Event.Screens -> runOnUiThread {
-                        if (attempt == my) { screens = ev.screens; currentScreen = ev.current }
-                    }
-                    is Event.Closed -> {
-                        runOnUiThread { if (attempt == my) end(ev.reason) }
-                        break
-                    }
-                    null -> {}
+                    LoopEnd.Stale -> return@thread
+                }
+            }
+            // Out of tries (or stopped): the "Try again" screen, as before.
+            runOnUiThread {
+                if (reconnectGen == gen && phase == Phase.Reconnecting) {
+                    end("Connection lost. Reconnecting to $pcName… did not work.")
                 }
             }
         }
+    }
+
+    /** The session ended. When the connection itself broke while the session
+     * was live, keep the last picture and try again by itself; otherwise show
+     * the end screen as before. */
+    private fun onClosed(reason: String, lost: Boolean) {
+        if (lost && phase == Phase.Live) lostConnection(reason) else end(reason)
+    }
+
+    /** The connection broke while the session was live: keep the last picture
+     * (darkened), say so, and try again by itself for two minutes. */
+    private fun lostConnection(reason: String) {
+        DevLog.i("session", "phase=Reconnecting reason=$reason")
+        clearSession()
+        frameGate.reset()
+        noSignal = false
+        noSignalShown = false
+        phase = Phase.Reconnecting
+        message = "Connection lost. Reconnecting to $pcName…"
+        updateLayers()
+        reconnect()
+    }
+
+    /** Reads the session's events until it ends or a newer attempt takes over,
+     * and says which of the two happened. [onLive] fires, on this thread, when
+     * the first picture of the session lands. */
+    private fun eventLoop(s: Long, my: Int, id: String, onLive: () -> Unit = {}): LoopEnd {
+        while (attempt == my) {
+            val bytes = Core.nextEvent(s, 50)
+            if (bytes == null) {
+                synchronized(decLock) { decoder?.drain() }
+                // Nothing from the PC for 4 s while live: say so. The next sign
+                // of life takes the pill away by itself.
+                val silent = phase == Phase.Live && SystemClock.elapsedRealtime() - lastHeard > NO_SIGNAL_MS
+                if (silent != noSignalShown) {
+                    noSignalShown = silent
+                    runOnUiThread { noSignal = silent }
+                }
+                continue
+            }
+            lastHeard = SystemClock.elapsedRealtime()
+            when (val ev = Event.parse(bytes)) {
+                is Event.Frame -> {
+                    // A frame the decoder had no room for is lost, and every
+                    // frame after it is broken until the next full picture:
+                    // skip those, keep the last good picture on screen, and ask
+                    // the PC for a full one, at most once every 2 s.
+                    if (frameGate.accept(ev.keyframe)) {
+                        val lost = synchronized(decLock) {
+                            decoder?.decode(ev.data, ev.offset, ev.ptsUs, ev.keyframe) ?: true
+                        }
+                        if (lost && frameGate.lost()) DevLog.w("decoder", "a frame was lost: waiting for the next full picture")
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    if (frameGate.askDue(now)) {
+                        frameGate.asked(now)
+                        Core.requestKeyframe(s)
+                    }
+                }
+                is Event.VideoFormat -> { onLive(); runOnUiThread { applyFormat(ev) } }
+                is Event.Connected -> runOnUiThread { DevLog.i("session", "host says hello: ${ev.hostName}"); pcName = ev.hostName; message = "Waiting for the picture…" }
+                is Event.TextFocus -> runOnUiThread { if (attempt == my) textFocus(ev.active) }
+                is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
+                is Event.Notice -> runOnUiThread {
+                    DevLog.i("session", "notice: ${ev.text}")
+                    message = ev.text
+                    // It explains why nothing came (too long to copy, say), so don't add "nothing copied".
+                    if (copyWaiting) { copyWaiting = false; ui.removeCallbacks(copyTimeout) }
+                    // A running session has no overlay, so the notice is a short message.
+                    if (phase == Phase.Live) toast(ev.text)
+                }
+                is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
+                is Event.ClipboardState -> runOnUiThread { clipboardState(ev.on) }
+                is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
+                is Event.TransferDone -> runOnUiThread { transferDone(ev) }
+                is Event.Cursor -> runOnUiThread { if (attempt == my) pcCursor(ev) }
+                is Event.CursorShape -> {
+                    val b = Bitmap.createBitmap(ev.argb, ev.width, ev.height, Bitmap.Config.ARGB_8888)
+                    runOnUiThread {
+                        if (attempt != my) { b.recycle(); return@runOnUiThread }
+                        pointerScreenW = ev.screenWidth
+                        pointer.setShape(b, ev.hotX, ev.hotY)
+                        placePointer()
+                    }
+                }
+                is Event.AudioStart -> runOnUiThread {
+                    if (attempt == my && session == s) {
+                        stopAudio()
+                        audio = AudioPlayer(s, ev.sampleRate, ev.channels).also { it.start() }
+                    }
+                }
+                is Event.WakeInfo -> store.setMacs(id, ev.macs)
+                is Event.Features -> runOnUiThread {
+                    if (attempt == my) {
+                        shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
+                        canMic = (ev.bits and Core.FEATURE_MIC) != 0
+                        maybeAutoStartMic()
+                    }
+                }
+                is Event.Screens -> runOnUiThread {
+                    if (attempt == my) { screens = ev.screens; currentScreen = ev.current }
+                }
+                is Event.Closed -> return LoopEnd.Closed(ev.reason, ev.lost)
+                null -> {}
+            }
+        }
+        return LoopEnd.Stale
     }
 
     /** Stops the sound; its thread is gone when this returns, so the session can be closed. */
@@ -552,19 +728,29 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
-    private fun end(reason: String) {
-        DevLog.i("session", "phase=Ended reason=$reason")
+    /** Stops the mic, sound and the session's own state. The picture and the
+     * surface stay, so a reconnect keeps showing the last frame. Half-typed
+     * Ctrl/Alt are let go: the session that follows starts without them. */
+    private fun clearSession() {
         stopMic(notifyPc = false)
+        ctrl = false; alt = false; meta = false
+        keyInput.hide()
         val s = session
         session = 0
         stopAudio()
         if (s != 0L) thread { Core.disconnect(s) }
+        camAnim?.cancel(); typing = false; savedCam = null
+        ui.removeCallbacks(typedClear); typedText = ""
+        transfers.clear()
+        autoMicTried = false
+    }
+
+    private fun end(reason: String) {
+        DevLog.i("session", "phase=Ended reason=$reason")
+        clearSession()
         phase = Phase.Ended
         placePointer()
         message = reason
-        keyInput.hide()
-        camAnim?.cancel(); typing = false; savedCam = null
-        ui.removeCallbacks(typedClear); typedText = ""
         updateLayers()
     }
 
@@ -572,7 +758,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         format = f
         videoW = f.width; videoH = f.height
         // A session going live upright starts filled, before the first picture is shown.
-        if (phase != Phase.Live && portrait) { resetZoom(); fillDue = true }
+        // A reconnect is not a new session: it keeps the view and zoom the user had.
+        if (phase != Phase.Live && phase != Phase.Reconnecting && portrait) { resetZoom(); fillDue = true }
         fitVideo()
         synchronized(decLock) {
             val d = decoder ?: return
@@ -780,6 +967,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         debugReceiver?.let { unregisterReceiver(it) }
         prefWatch?.let { store.prefs.unregisterOnSharedPreferenceChangeListener(it) }
         attempt++
+        reconnectGen++ // leaving the screen stops any reconnect loop
         DevLog.i("session", "disconnect (screen closed)")
         stopMic(notifyPc = true)
         val s = session
@@ -1478,6 +1666,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
+                // Nothing from the PC for a few seconds: say so, without covering the pills above.
+                if (noSignal) NoSignalPill(pcName)
             }
         }
     }
@@ -1886,6 +2076,21 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
     }
 
+    /** "Nothing from the PC" while the session is live. It takes no touches, so
+     * the picture underneath still receives them. */
+    @Composable
+    private fun NoSignalPill(pcName: String) {
+        Row(
+            Modifier.padding(top = 6.dp).widthIn(max = 360.dp).clip(RoundedCornerShape(16.dp)).background(glass)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFFE53935)))
+            Spacer(Modifier.width(8.dp))
+            Text("No signal. Waiting for $pcName…", color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
     @Composable
     private fun LatencyChip() {
         val r = rtt
@@ -1977,9 +2182,25 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     @Composable
     private fun Overlay() {
-        Box(Modifier.fillMaxSize().background(if (phase == Phase.Live) Color(0x99000000) else Color(0xFF101114))) {
+        Box(
+            Modifier.fillMaxSize().background(
+                when (phase) {
+                    Phase.Live -> Color(0x99000000)
+                    // A lost connection keeps the last picture, darkened.
+                    Phase.Reconnecting -> Color(0xCC000000)
+                    else -> Color(0xFF101114)
+                },
+            ),
+        ) {
             when {
                 phase == Phase.Connecting -> Centered(pad = 24.dp) {
+                    CircularProgressIndicator(color = Color.White)
+                    Spacer(Modifier.height(20.dp))
+                    Text(message, color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(24.dp))
+                    TextButton(onClick = { finish() }) { Text("Cancel") }
+                }
+                phase == Phase.Reconnecting -> Centered(pad = 24.dp) {
                     CircularProgressIndicator(color = Color.White)
                     Spacer(Modifier.height(20.dp))
                     Text(message, color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)

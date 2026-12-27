@@ -127,6 +127,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         DevLog.init(this)
         store = Store(this)
+        // One listener for the whole process: network changes reach the core.
+        Core.watchNetwork(this)
         unlocked = !store.appLock
         // A pairing code can also arrive in the launch intent (tests, sharing).
         intent.getStringExtra("pairCode")?.let { scanned = it }

@@ -80,8 +80,12 @@ impl Encoder {
         }
         a.extend(["-b:v".into(), b.clone(), "-maxrate".into(), b.clone()]);
         a.extend(["-bufsize".into(), format!("{}k", bitrate_kbps / 2)]);
-        // A full picture at least every 2 seconds of real time, so a dropped
-        // frame never leaves the phone broken for long.
+        // A full picture every 600 frames, and the force_key_frames expression
+        // counts frame time (frames over fps), not real time: `-r` before `-i`
+        // stamps frames at a fixed rate. A moving screen at 30 fps gets one
+        // every 2 s; a still screen sends about one frame a second, so it can
+        // take minutes. `send_video` gives up on the stream when a skipped
+        // frame gets no full picture within a second, which covers that gap.
         a.extend(["-g", "600", "-force_key_frames", "expr:gte(t,n_forced*2)"].map(String::from));
         let bsf = match self.codec {
             Codec::H264 => "dump_extra=freq=keyframe,h264_metadata=aud=insert",

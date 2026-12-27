@@ -1,5 +1,11 @@
 package app.homeport
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+
 /** Bridge to the Rust core (networking, pairing, encryption). */
 object Core {
     init {
@@ -35,6 +41,10 @@ object Core {
 
     /** Whether the PC answers within timeoutMs. */
     @JvmStatic external fun reachable(handle: Long, hostId: String, timeoutMs: Int): Boolean
+
+    /** The phone's network changed (wifi to mobile data and back): tell the
+     * core so live and future connections find the best path again at once. */
+    @JvmStatic external fun networkChanged(handle: Long)
 
     /** Sends wake packets on the network this phone is on. Returns packets sent (0: none). */
     @JvmStatic external fun wakeLocal(macs: String, broadcasts: String): Int
@@ -103,13 +113,38 @@ object Core {
         if (handle == 0L) handle = create(store.secretKey())
         return handle
     }
+
+    /** One listener for the whole app process: every time the phone's default
+     * network appears, goes or changes, tell the core so live and future
+     * connections (sessions, files, the PC list) find the best path again at
+     * once. Without this a wifi to mobile data switch breaks the connection,
+     * because iroh cannot see the change by itself on Android. */
+    private val netWatched = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun watchNetwork(context: Context) {
+        if (!netWatched.compareAndSet(false, true)) return
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = networkGoneOrChanged()
+            override fun onLost(network: Network) = networkGoneOrChanged()
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = networkGoneOrChanged()
+            override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) = networkGoneOrChanged()
+        })
+    }
+
+    private fun networkGoneOrChanged() {
+        val h = handle
+        if (h != 0L) runCatching { networkChanged(h) }
+    }
 }
 
 sealed class Event {
     data class Frame(val keyframe: Boolean, val ptsUs: Long, val data: ByteArray, val offset: Int) : Event()
     data class VideoFormat(val hevc: Boolean, val width: Int, val height: Int, val fps: Int) : Event()
     data class Notice(val text: String) : Event()
-    data class Closed(val reason: String) : Event()
+    /** The session ended. `lost`: the connection itself broke, so the app may
+     * try again by itself; false when the PC ended it on purpose. */
+    data class Closed(val reason: String, val lost: Boolean) : Event()
     data class Latency(val rttMs: Int) : Event()
     data class Connected(val hostName: String) : Event()
     data class Clipboard(val text: String) : Event()
@@ -174,7 +209,7 @@ sealed class Event {
             1 -> Frame(b[1].toInt() != 0, u64(b, 2), b, 10)
             2 -> VideoFormat(b[1].toInt() == 1, u32(b, 2), u32(b, 6), u32(b, 10))
             3 -> Notice(String(b, 1, b.size - 1))
-            4 -> Closed(String(b, 1, b.size - 1))
+            4 -> Closed(String(b, 2, b.size - 2), b[1].toInt() != 0)
             5 -> Latency(u32(b, 1))
             6 -> Connected(String(b, 1, b.size - 1))
             7 -> Clipboard(String(b, 1, b.size - 1))

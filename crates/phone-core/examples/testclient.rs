@@ -205,7 +205,7 @@ fn main() -> anyhow::Result<()> {
                         keys += keyframe as u32;
                         bytes += data.len();
                     }
-                    Some(Event::Closed(r)) => {
+                    Some(Event::Closed(r, _lost)) => {
                         println!("closed: {r}");
                         break;
                     }

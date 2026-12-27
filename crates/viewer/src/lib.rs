@@ -366,7 +366,7 @@ impl Viewer {
                             woke();
                         }
                         Event::WakeInfo { macs } => *lock(&wake) = Some(macs),
-                        Event::Closed(reason) => {
+                        Event::Closed(reason, _lost) => {
                             *lock(&status) = Status::Ended { reason };
                             woke();
                             break;

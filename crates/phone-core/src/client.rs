@@ -58,7 +58,9 @@ pub enum Event {
     /// A file finished. When `ok`, `detail` is where an incoming file was
     /// stored, or the name the PC saved an outgoing one under; otherwise the reason.
     TransferDone { id: u32, incoming: bool, name: String, ok: bool, detail: String },
-    Closed(String),
+    /// The session ended. `lost`: the connection itself broke (the phone may
+    /// try again by itself); false when the PC ended it on purpose.
+    Closed(String, bool),
     /// Where the PC's pointer tip is (0–1 across the picture). Only the latest
     /// one waits for the app, so a busy app never falls behind on these.
     Cursor { x: f32, y: f32, visible: bool },
@@ -407,6 +409,15 @@ impl Client {
         })
     }
 
+    /// The phone's network changed (wifi to mobile data and back): tell the
+    /// endpoint so it looks for the best path again at once. Without this a
+    /// session dies when the network switches, because Android's sockets are
+    /// bound to the old network and iroh cannot see the change by itself.
+    pub fn network_change(&self) {
+        let ep = self.endpoint.clone();
+        self.rt.spawn(async move { ep.network_change().await });
+    }
+
     pub fn connect(&self, host_id: &str, opts: ConnectOptions) -> Result<Session> {
         let host = EndpointId::from_str(host_id).context("bad PC id")?;
         let (ev_tx, ev_rx) = mpsc::channel::<Event>(32);
@@ -463,7 +474,8 @@ impl Client {
         let latest = cursor.clone();
         let rconn = conn.clone();
         let reader = self.rt.spawn(async move {
-            let reason = loop {
+            // (reason, lost): lost says the connection itself broke, so the app may try again.
+            let (reason, lost) = loop {
                 match proto::read_msg_lenient::<_, HostMsg>(&mut ctl_recv).await {
                     // Something from a newer PC: skip it.
                     Err(e) if e.is::<proto::UnknownMsg>() => continue,
@@ -479,7 +491,7 @@ impl Client {
                             }
                             HostMsg::Notice { text } => Event::Notice(text),
                             HostMsg::Clipboard { text } => Event::Clipboard(text),
-                            HostMsg::Bye { reason } => break reason,
+                            HostMsg::Bye { reason } => break (reason, false),
                             HostMsg::Cursor { x, y, visible } => {
                                 latest.put(Event::Cursor { x, y, visible });
                                 continue;
@@ -521,24 +533,24 @@ impl Client {
                             HostMsg::ClipboardState { on } => Event::ClipboardState { on },
                         };
                         if tx.send(ev).await.is_err() {
-                            break String::new();
+                            break (String::new(), false);
                         }
                     }
-                    Ok(None) => break "The PC ended the session.".into(),
+                    Ok(None) => break ("The PC ended the session.".into(), false),
                     Err(e) => {
                         break match rconn.close_reason() {
                             Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"not paired" => {
-                                "This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".into()
+                                ("This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".into(), false)
                             }
                             _ => {
                                 tracing::info!("connection lost: {e:#}");
-                                "The connection to the PC was lost. It may be asleep, off, or out of reach.".into()
+                                ("The connection to the PC was lost. It may be asleep, off, or out of reach.".into(), true)
                             }
                         };
                     }
                 }
             };
-            let _ = tx.send(Event::Closed(reason)).await;
+            let _ = tx.send(Event::Closed(reason, lost)).await;
         });
 
         // Files from the PC arrive on new two-way streams.
@@ -557,6 +569,7 @@ impl Client {
         // Video: each new one-way stream from the PC replaces the previous one.
         let tx = ev_tx.clone();
         let vconn = conn.clone();
+        let ask = in_tx.clone();
         let video = self.rt.spawn(async move {
             let mut current: Option<tokio::task::JoinHandle<()>> = None;
             while let Ok(mut stream) = vconn.accept_uni().await {
@@ -564,17 +577,27 @@ impl Client {
                     old.abort();
                 }
                 let tx = tx.clone();
+                let ask = ask.clone();
                 current = Some(tokio::spawn(async move {
                     let mut need_key = true;
+                    // While skipping frames because the app is behind, ask the PC
+                    // for a full picture, at most once every 2 s. Without this the
+                    // phone would sit on a broken picture until the PC's next
+                    // keyframe, which a still screen may not send for minutes.
+                    let mut last_ask: Option<Instant> = None;
                     while let Ok(Some((h, data))) = proto::read_frame(&mut stream).await {
                         if need_key && !h.keyframe {
+                            if last_ask.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                                last_ask = Some(Instant::now());
+                                let _ = ask.send(ClientMsg::RequestKeyframe);
+                            }
                             continue;
                         }
                         need_key = false;
                         let ev = Event::Frame { pts_us: h.pts_us, keyframe: h.keyframe, data };
                         match tx.try_send(ev) {
                             Ok(()) => {}
-                            // The app is behind: skip to the next full picture.
+                            // The app is behind: skip to the next full picture and ask for one.
                             Err(mpsc::error::TrySendError::Full(_)) => need_key = true,
                             Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }

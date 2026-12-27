@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 
@@ -51,20 +52,31 @@ class Decoder(private val surface: Surface) {
         throw lastError ?: IllegalStateException("No video decoder available for $mime")
     }
 
-    /** Queues one compressed frame and shows any finished pictures. */
-    fun decode(data: ByteArray, offset: Int, ptsUs: Long, keyframe: Boolean) {
-        val c = codec ?: return
+    /** Queues one compressed frame and shows any finished pictures. Returns
+     * false when the frame is lost: the decoder had no room for it after
+     * [ROOM_WAIT_MS] of trying. From then on the caller feeds nothing but full
+     * pictures (the last good one stays on screen) and asks the PC for one. */
+    fun decode(data: ByteArray, offset: Int, ptsUs: Long, keyframe: Boolean): Boolean {
+        val c = codec ?: return true
         try {
-            val i = c.dequeueInputBuffer(20_000)
-            if (i >= 0) {
-                val buf = c.getInputBuffer(i)!!
-                buf.clear()
-                buf.put(data, offset, data.size - offset)
-                c.queueInputBuffer(i, 0, data.size - offset, ptsUs, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            val end = SystemClock.uptimeMillis() + ROOM_WAIT_MS
+            var i = c.dequeueInputBuffer(FIRST_TRY_US)
+            while (i < 0) {
+                // Finished pictures free the room the frame needs: take them out and try again.
+                drain()
+                val left = end - SystemClock.uptimeMillis()
+                if (left <= 0) return false
+                i = c.dequeueInputBuffer(minOf(FIRST_TRY_US, left))
             }
+            val buf = c.getInputBuffer(i)!!
+            buf.clear()
+            buf.put(data, offset, data.size - offset)
+            c.queueInputBuffer(i, 0, data.size - offset, ptsUs, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             drain()
+            return true
         } catch (e: IllegalStateException) {
             Log.w(TAG, "decoder error", e)
+            return false
         }
     }
 
@@ -86,6 +98,12 @@ class Decoder(private val surface: Surface) {
 
     companion object {
         private const val TAG = "Homeport"
+
+        /** One try for room in the decoder, in microseconds. */
+        private const val FIRST_TRY_US = 20_000L
+
+        /** How long in all to wait for room before calling a frame lost, in ms. */
+        private const val ROOM_WAIT_MS = 300L
 
         private data class Attempt(val name: String?, val tuned: Boolean, val lowLatency: Boolean)
 
