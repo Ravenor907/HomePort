@@ -1,3 +1,23 @@
+## HomePort 0.21
+
+**New**
+- Send files from the device that has them. On the PC: open Homeport, "Send files…", and they land in the phone's Downloads. On the phone: "Send files" under the PC on the home page, no session needed.
+- Files travel on a connection of their own: they carry on when you leave the session, survive a short break in the line, and can be cancelled.
+- A lost connection comes back by itself for two minutes, then "Try again" shows. Going from wifi to mobile data carries on.
+- On a slow line the PC lowers the picture's rate to what the line carries, so moving pictures stay much smoother, and raises it again afterwards.
+- Typing upright: Ctrl, Alt, Super and the arrows have a row of their own.
+
+**Fixed**
+- Closing the session screen could crash the app.
+- Copy never stops a program in a terminal any more, and the phone says why when copying or pasting can't work.
+- Touch mode: a slow tap clicks, and two fingers scroll upright too.
+- A key under your finger isn't pressed when the keyboard opens by itself.
+- No broken picture after a bad line.
+
+**Install**
+- PC: `Homeport-0.21.flatpak`
+- Phone: `Homeport-0.21.apk`
+
 ## HomePort 0.20
 
 **New**
