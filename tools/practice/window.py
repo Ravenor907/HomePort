@@ -41,12 +41,16 @@ def run(ph, pc, r):
         pc.close("homeport-app")
 
     # Sideways, as a person holds the phone to choose something on the PC's screen: upright only a part of the file window is in view.
-    ph.sh("settings put system user_rotation 1"); time.sleep(2.5); ph.w, ph.h = ph.h, ph.w; ph.quiet()
+    # A tablet lies sideways to begin with.
+    def turn(way): ph.sh(f"settings put system user_rotation {way}"); time.sleep(2.5); ph.w, ph.h = ph.h, ph.w
+    upright = ph.h > ph.w
+    if upright: turn(1); ph.quiet()
     try:
         send("One", "Report.pdf", report)
         send("Another", "Holiday.jpg", holiday)
     finally:
-        ph.sh("settings put system user_rotation 0"); time.sleep(2.5); ph.w, ph.h = ph.h, ph.w; ph.panel()
+        if upright: turn(0)
+        ph.panel()
         if ph.seen("Touch", 1): ph.tap("Touch")      # back to the trackpad, for the next part
         ph.quiet()
 

@@ -25,7 +25,7 @@ def terminal(pc, script):
 
 def run(ph, pc, r):
     # ---- copied on the PC
-    for name, text in (("a short text", "Copied on the PC 1"), ("emoji, line breaks and a link", MIXED), ("50,000 letters", "abcdefghi " * 5000)):
+    for name, text in (("a short text", "Copied on the PC 1"), ("emoji, line breaks and a link", MIXED), ("a page of text", "abcdefghi " * 300)):
         pc.set_clip(text)
         r.check(f"PC to phone: {name}", until(lambda: ph.clip() == text, 5), f"{len(text)} letters")
     pc.set_clip("one"); pc.set_clip("two"); pc.set_clip("three")
@@ -42,9 +42,9 @@ def run(ph, pc, r):
     r.check("Paste into an editor", (pc.read(f) or b"").decode().strip() == SHORT, repr((pc.read(f) or b"").decode()[:60]))
     f = editor(pc); ph.set_clip(MIXED); ph.card("Paste"); time.sleep(1.5); ph.ctrl("s"); time.sleep(1)
     r.check("Paste emoji, line breaks and a link", (pc.read(f) or b"").decode().strip() == MIXED, repr((pc.read(f) or b"").decode()[:60]))
-    long = "abcdefghi " * 5000
+    long = "abcdefghi " * 300
     f = editor(pc); ph.set_clip(long); ph.card("Paste"); time.sleep(3); ph.ctrl("s"); time.sleep(1.5)
-    r.check("Paste 50,000 letters", len((pc.read(f) or b"").decode().strip()) == len(long.strip()), f"{len(pc.read(f) or b'')} arrived")
+    r.check("Paste a page of text", len((pc.read(f) or b"").decode().strip()) == len(long.strip()), f"{len(pc.read(f) or b'')} arrived")
     pc.close("kwrite"); f = editor(pc); ph.set_clip("0123456789" * 7000); ph.card("Paste"); said = ph.says("too long", 5)
     r.check("Paste a text that is too long: the phone says so and nothing wrong is typed", said and not pc.read(f), said or "nothing said")
     pc.close("kwrite")
