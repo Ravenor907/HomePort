@@ -1172,6 +1172,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     }
 
     override fun isZoomed() = zoom > 1.01f
+    override fun canMoveUpDown() = zoom * picH > areaH() + 1f
 
     // -------------------------------------------------------------- input --
 

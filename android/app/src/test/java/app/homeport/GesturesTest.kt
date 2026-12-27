@@ -36,6 +36,9 @@ class GesturesTest {
         }
         override fun isZoomed(): Boolean = zoomed
         fun setZoomed(z: Boolean) { zoomed = z }
+        /** False: enlarged, but no taller than the phone's screen (upright, filled). */
+        var roomUpDown = true
+        override fun canMoveUpDown(): Boolean = zoomed && roomUpDown
         override fun longPressTimer(start: Boolean) { events.add(Lp(start)) }
         override fun touchDown() { events.add(Td) }
         override fun touchesUp(wasDrag: Boolean) { events.add(Tu(wasDrag)) }
@@ -503,6 +506,39 @@ class GesturesTest {
     }
 
     @Test
+    fun `touch slow tap still clicks`() {
+        // People press a small target slowly. Until the long press fires, letting go is a click.
+        for (held in listOf(220L, 260L, 350L, 399L)) {
+            val out = RecOut()
+            val g = touch(out)
+            g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 100f to 100f))
+            g.onTouch(ev(T0, T0 + held, MotionEvent.ACTION_UP, 100f to 100f))
+            assertEquals("a tap of $held ms", listOf(Btn(Core.BTN_LEFT, true), Btn(Core.BTN_LEFT, false)), out.events.buttons())
+        }
+    }
+
+    @Test
+    fun `touch slow tap with a wobble still clicks`() {
+        val out = RecOut()
+        val g = touch(out)
+        g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 100f to 100f))
+        g.onTouch(ev(T0, T0 + 250, MotionEvent.ACTION_MOVE, 110f to 100f))
+        g.onTouch(ev(T0, T0 + 350, MotionEvent.ACTION_UP, 110f to 100f))
+        assertEquals(listOf(Btn(Core.BTN_LEFT, true), Btn(Core.BTN_LEFT, false)), out.events.buttons())
+    }
+
+    @Test
+    fun `touch one finger of a slow two-finger touch does not click`() {
+        val out = RecOut()
+        val g = touch(out)
+        g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 100f to 100f))
+        g.onTouch(ev(T0, T0 + 20, MotionEvent.ACTION_POINTER_DOWN, 100f to 100f, 200f to 100f))
+        g.onTouch(ev(T0, T0 + 600, MotionEvent.ACTION_POINTER_UP, 100f to 100f, 200f to 100f))
+        g.onTouch(ev(T0, T0 + 620, MotionEvent.ACTION_UP, 100f to 100f))
+        assertTrue("a slow two-finger touch must not click", out.events.buttons().isEmpty())
+    }
+
+    @Test
     fun `touch long press that fires after the finger moved does not click`() {
         val out = RecOut()
         val g = touch(out)
@@ -541,6 +577,30 @@ class GesturesTest {
         assertTrue("two fingers while zoomed should pan", z.isNotEmpty())
         assertEquals(1f, z.first().factor, 0.001f)
         assertTrue("a pan while zoomed should not scroll", out.events.scrolls().isEmpty())
+    }
+
+    /** Two fingers in Touch mode, upright: the picture fills the screen from top to bottom and is wider than it. */
+    private fun filledSlide(vararg to: Pair<Float, Float>): RecOut {
+        val out = RecOut(zoomed = true).apply { roomUpDown = false }
+        val g = touch(out)
+        g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 300f to 300f))
+        g.onTouch(ev(T0, T0 + 20, MotionEvent.ACTION_POINTER_DOWN, 300f to 300f, 400f to 300f))
+        to.forEachIndexed { i, (x, y) -> g.onTouch(ev(T0, T0 + 40 + i * 20, MotionEvent.ACTION_MOVE, x to y, x + 100f to y)) }
+        return out
+    }
+
+    @Test
+    fun `touch two fingers up or down scroll the PC when the picture has nowhere to go`() {
+        val out = filledSlide(302f to 250f, 330f to 200f, 360f to 150f)
+        assertEquals("every step scrolls, also when the fingers drift aside", 3, out.events.scrolls().size)
+        assertTrue("the picture stays where it is", out.events.zooms().isEmpty())
+    }
+
+    @Test
+    fun `touch two fingers sideways still move a picture that is wider than the screen`() {
+        val out = filledSlide(250f to 302f, 200f to 330f, 150f to 360f)
+        assertEquals("every step moves the picture, also when the fingers drift down", 3, out.events.zooms().size)
+        assertTrue("moving the picture must not scroll", out.events.scrolls().isEmpty())
     }
 
     // ================= Cancel and stray fingers =================

@@ -119,7 +119,7 @@ def run(ph, pc, r):
     def scroll_page():
         pc.close("kwrite"); pc.tidy(); pc.open("kwrite", "/home/practice/Stuff/long.txt"); until(lambda: pc.window("long"), 8); pc.place("long", 200, 120, 900, 700); time.sleep(1.2)
         w = pc.window("long"); hand.to(w["x"] + 300, w["y"] + 350, 60); pc.shot(f"{ph.out}/a.png"); hand.scroll(900, 4); time.sleep(0.8); pc.shot(f"{ph.out}/b.png")
-        same = open(f"{ph.out}/a.png", "rb").read() == open(f"{ph.out}/b.png", "rb").read(); return not same, "four two-finger slides"
+        n = pc.changed(f"{ph.out}/a.png", f"{ph.out}/b.png", w); return n > .02, f"four two-finger slides, {n:.1%} of the page looks different"
 
     def select_copy():
         f = "Stuff/sel.txt"

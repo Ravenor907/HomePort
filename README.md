@@ -41,7 +41,7 @@ like Google Remote Desktop.
 | Double tap, hold and drag | Drag or select |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
-| Two-finger slide | Scroll (moves the picture only in Touch mode while zoomed in) |
+| Two-finger slide | Scroll (in Touch mode it moves the picture instead, when that is zoomed in and can move that way) |
 | Pinch | Zoom the picture |
 | Touch mode: long press | Right click |
 | ⌨ Keyboard | Phone keyboard (including voice typing), plus Esc, Tab, Ctrl, Alt, Super, arrows, F-keys |

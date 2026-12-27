@@ -18,7 +18,8 @@ import kotlin.math.sqrt
  * (while zoomed in, the picture follows the cursor to keep it in the middle).
  *
  * Touch mode: tap = click where you tap, drag = drag there, long press =
- * right click, two fingers = move the picture when zoomed in, or scroll at 1x.
+ * right click, two fingers = scroll, or move the picture when it is zoomed in
+ * and can move that way.
  */
 class Gestures(context: Context, private val out: Output) {
     interface Output {
@@ -30,6 +31,8 @@ class Gestures(context: Context, private val out: Output) {
         /** Pinch: zoom by factor around a view point; pan by dx/dy. */
         fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float, panY: Float)
         fun isZoomed(): Boolean
+        /** The enlarged picture is taller than its room on the screen, so it can be moved up and down. */
+        fun canMoveUpDown(): Boolean = isZoomed()
         fun longPressTimer(start: Boolean)
         /** The first finger just touched the screen. */
         fun touchDown() {}
@@ -86,7 +89,7 @@ class Gestures(context: Context, private val out: Output) {
     private var twoMode = TwoMode.UNDECIDED
     private var longPressFired = false
 
-    private enum class TwoMode { UNDECIDED, SCROLL, ZOOM }
+    private enum class TwoMode { UNDECIDED, SCROLL, PAN, ZOOM }
 
     // Set via adb in debug builds to trace every touch event:
     //   adb shell setprop log.tag.HPGEST DEBUG
@@ -151,7 +154,11 @@ class Gestures(context: Context, private val out: Output) {
             }
             MotionEvent.ACTION_UP -> {
                 out.longPressTimer(false)
-                val quick = e.eventTime - downTime < tapTimeout * (if (maxPointers > 1) 2 else 1)
+                // In Touch mode one finger clicks until the long press takes over: people press a small target
+                // slowly, and a click that silently doesn't happen looks broken. In Trackpad mode a finger that
+                // rests is only steering, so there a click stays short.
+                val quick = (touchMode && maxPointers == 1) ||
+                    e.eventTime - downTime < tapTimeout * (if (maxPointers > 1) 2 else 1)
                 val wasDrag = dragging
                 if (dragging) {
                     if (dragWaits) pressDrag()   // a very short one: still a drag, only quick
@@ -210,23 +217,28 @@ class Gestures(context: Context, private val out: Output) {
             val pinch = abs(d - twoStartDist)
             val travel = hypot(x - twoLastCx, y - twoLastCy)
             if (pinch > slop * 2) { twoMode = TwoMode.ZOOM; multiMoved = true }
-            else if (travel > slop) { twoMode = TwoMode.SCROLL; multiMoved = true }
+            else if (travel > slop) {
+                // In Touch mode one finger clicks on the PC, so two fingers move an enlarged picture. Up or down
+                // that needs a picture taller than the screen; upright it often just fills it, and then they scroll.
+                // Decided once per slide, so fingers that drift aside don't do both. In Trackpad mode one finger
+                // moves the pointer and the picture follows, so two fingers always scroll.
+                val pan = touchMode && out.isZoomed() && (out.canMoveUpDown() || abs(panX) > abs(panY))
+                twoMode = if (pan) TwoMode.PAN else TwoMode.SCROLL
+                multiMoved = true
+            }
             else return
         }
         if (twoMode == TwoMode.ZOOM) {
             out.zoom(if (twoLastDist > 0) d / twoLastDist else 1f, x, y, panX, panY)
+        } else if (twoMode == TwoMode.PAN) {
+            out.zoom(1f, x, y, panX, panY)
         } else {
-            // In Touch mode while zoomed in, one finger clicks on the PC, so two fingers move the picture;
-            // in Trackpad mode (where one finger moves the pointer and the picture follows) and at 1x, two fingers scroll the PC.
-            if (touchMode && out.isZoomed()) out.zoom(1f, x, y, panX, panY)
-            else {
-                val sx = -panX
-                val sy = if (scrollInverted) panY else -panY
-                val fx = sx * scrollScale * scrollSpeed
-                val fy = sy * scrollScale * scrollSpeed
-                if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT fx=$fx fy=$fy speed=$scrollSpeed")
-                out.scroll(fx, fy)
-            }
+            val sx = -panX
+            val sy = if (scrollInverted) panY else -panY
+            val fx = sx * scrollScale * scrollSpeed
+            val fy = sy * scrollScale * scrollSpeed
+            if (DEBUG_TRACE) android.util.Log.i("HPGEST", "EMIT fx=$fx fy=$fy speed=$scrollSpeed")
+            out.scroll(fx, fy)
         }
         twoLastDist = d; twoLastCx = x; twoLastCy = y
     }

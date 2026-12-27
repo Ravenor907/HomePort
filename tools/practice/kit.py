@@ -45,6 +45,13 @@ class PC:
     def stop_host(self): self.run("pkill", "-x", "homeport")
     def code(self): return sh([self.tool, "code"], 40)[1].strip()
     def shot(self, path): sh([self.tool, "shot", path], 30)
+    @staticmethod
+    def changed(a, b, w):
+        """How much of the window `w` looks different in two pictures (0 to 1). A blinking cursor is next to nothing, a scrolled page is a lot."""
+        from PIL import Image, ImageChops
+        box = tuple(round(v) for v in (w["x"] + 20, w["y"] + w["h"] * .3, w["x"] + w["w"] - 30, w["y"] + w["h"] * .9))
+        x, y = (Image.open(p).convert("L").crop(box) for p in (a, b)); d = ImageChops.difference(x, y).point(lambda v: 255 if v > 40 else 0)
+        return d.histogram()[255] / (d.width * d.height)
 
     def open(self, *cmd): subprocess.run([self.tool, "open", *cmd], env=ENV, timeout=30)
     def close(self, name): self.run("pkill", "-9", "-x", name)   # -9: no "save first?" question left behind
