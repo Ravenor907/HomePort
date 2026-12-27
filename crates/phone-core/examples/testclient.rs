@@ -5,10 +5,11 @@
 //!   testclient keys <pc-id> 29+110 30 ...      press keys (Linux key codes, + holds them together), one per half second;
 //!                                              click@X,Y and double@X,Y (0-1 across the picture) use the mouse
 //!   testclient listen <pc-id> <secs>           a session that fetches files itself: prints what the PC says about files
-//!   testclient listen-old <pc-id> <secs>       the same as a phone before 0.21 (files come over the session)
+//!   testclient listen-old <pc-id> <secs> [cancel]  the same as a phone before 0.21 (files come over the session; cancel: stop the first one)
 //!   testclient pick <pc-id>                    a session that asks for the PC's file picker
-//!   testclient fetch <pc-id> <dir> [cancel]    fetch the files waiting on the PC (cancel: stop the first one mid-way)
+//!   testclient fetch <pc-id> <dir> [cancel|one]  fetch the files waiting on the PC (cancel: stop the first one mid-way; one: leave after the first)
 //!   testclient upload <pc-id> <file> [cancel]  send a file without a session (cancel: stop it mid-way)
+//!   testclient upload-two <pc-id> <file> <file>  send two files and cancel the second while it waits its turn
 //!   testclient helper-status <helper-id>       a wake helper's status and log
 //!   testclient wake <helper-id> <pc-name> <mac,mac>  ask a wake helper to wake a PC
 //!   testclient wake-local <mac,mac> [bcast,bcast]   send wake packets from here
@@ -85,9 +86,15 @@ fn main() -> anyhow::Result<()> {
                 s.pick_files();
             }
             let secs = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(8);
+            let mut cancel = args.get(3).is_some_and(|a| a == "cancel");
             let t = Instant::now();
             while t.elapsed() < Duration::from_secs(secs) {
                 match s.next_event(Duration::from_millis(200)) {
+                    Some(Event::Transfer { id, name, done, .. }) if cancel && done > 0 => {
+                        println!("moving {name}");
+                        s.cancel(id);
+                        cancel = false;
+                    }
                     Some(Event::FilesWaiting { count }) => println!("waiting {count}"),
                     Some(Event::TransferDone { name, ok, detail, .. }) => println!("session file {name} ok={ok} {detail}"),
                     Some(Event::Closed(r)) => {
@@ -129,7 +136,7 @@ fn main() -> anyhow::Result<()> {
                             std::fs::rename(&detail, dir.join(&name))?;
                         }
                         println!("{} {name}: {detail}", if ok { "done" } else { "failed" });
-                        if what == "upload" {
+                        if what == "upload" || args.get(3).is_some_and(|a| a == "one") {
                             break;
                         }
                     }
@@ -142,6 +149,23 @@ fn main() -> anyhow::Result<()> {
                         println!("nothing for 60 s");
                         break;
                     }
+                }
+            }
+            s.disconnect();
+        }
+        Some("upload-two") => {
+            let s = c.connect_files(&args[1])?;
+            let mut ids = vec![];
+            for f in &args[2..4] {
+                let name = std::path::Path::new(f).file_name().unwrap().to_string_lossy().into_owned();
+                ids.push(s.send_file(std::fs::File::open(f)?, &name, 0));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            s.cancel(ids[1]);
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(5) {
+                if let Some(Event::TransferDone { name, ok, detail, .. }) = s.next_event(Duration::from_millis(200)) {
+                    println!("{} {name}: {detail} after {} ms", if ok { "done" } else { "failed" }, t.elapsed().as_millis());
                 }
             }
             s.disconnect();
