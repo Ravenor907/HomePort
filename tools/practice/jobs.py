@@ -128,6 +128,14 @@ def run(ph, pc, r):
         ph.set_clip("old"); hand.to(w["x"] + 110, w["y"] + 260, 12); hand.double(); ph.card("Copy")
         ok = until(lambda: ph.clip() == "PleaseCopyThisWord", 5); return ok, repr(ph.clip()[:40])
 
+    def early_tap():
+        """The keyboard opens by itself just as the finger comes down for something else: the keys that pop up under it must not take that tap."""
+        w = pc.window("sel"); ph.quiet(); hand.to(w["x"] + 110, w["y"] + 260, 12); hand.tap()
+        if not ph.seen("Tab", 6): return False, "the keyboard didn't open by itself"
+        x1, y1, x2, y2 = ph.still("Tab"); ph.quiet(); time.sleep(1); x, y = hand.spot(); m = pc.mark()
+        hand.do(f"50:{x},{y}", "w1000", f"50:{min(x1 + 30, ph.w - 20)},{(y1 + y2) // 2}"); time.sleep(1); t = pc.since(m)
+        return "code: 15, pressed: true" not in t and ph.seen("Hide", 2), "Tab was pressed" if "code: 15, pressed: true" in t else ""
+
     def close_window():
         ph.card("More"); ph.tap("Close window"); return until(lambda: not pc.window("sel"), 5), ""
 
@@ -140,6 +148,6 @@ def run(ph, pc, r):
                      ("Type a message and save it: Ctrl+S", ctrl_s), ("Undo: Ctrl+Z", undo), ("Move a window by its title bar", move_window), ("Drag a file into a folder", move_file),
                      ("Switch between two windows", switch_window), ("Right click: the menu opens", right_click),
                      ("Scroll a long page", scroll_page), ("Select a word and copy it to the phone", select_copy),
-                     ("Close a window from the menu", close_window), ("Hear the PC, and the PC is quiet", sound)):
+                     ("A tap just as the keyboard opens by itself presses no key", early_tap), ("Close a window from the menu", close_window), ("Hear the PC, and the PC is quiet", sound)):
         job(name, fn)
     with open(f"{ph.out}/jobs.json", "w") as f: json.dump(score, f, indent=1)

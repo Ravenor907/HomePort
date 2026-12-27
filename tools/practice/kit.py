@@ -259,8 +259,17 @@ class Phone:
         if self.seen("Got it", 1): self.tap("Got it")
         if not self.seen("Controls", 10): raise Stop(f"no Controls handle after connecting: {self.texts()[:15]}")
 
+    def still(self, what):
+        """Waits until something no longer moves: the keyboard may just be opening by itself and push it up."""
+        a = None
+        for _ in range(8):
+            n = self.find(what); b = self.box(n) if n is not None else None
+            if b and a == b: return b
+            a = b
     def panel(self):
-        if self.find("End Session (hold)") is None: self.tap("Controls"); self.seen("End Session (hold)", 3)
+        if self.find("End Session (hold)") is not None: return
+        self.still("Controls")
+        self.tap("Controls"); self.seen("End Session (hold)", 3)
     def card(self, what): self.panel(); self.tap(what)
     def close_panel(self):
         if self.find("End Session (hold)") is not None: self.tap("Close"); time.sleep(0.5)

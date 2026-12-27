@@ -105,6 +105,8 @@ private const val END_HOLD_MS = 1000
 private const val LEFT_BUTTON = 272
 /** The automatic keyboard opens only after no finger has touched the screen for this long. */
 private const val KB_REST_MS = 700L
+/** Keys that opened by themselves take no taps for this long: sliding in, and the time a person needs to notice. */
+private const val KEYS_SETTLE_MS = 700L
 /** Nothing from the PC for this long while live: show the "No signal" pill (a Latency event comes every second). */
 private const val NO_SIGNAL_MS = 4_000L
 /** A lost connection is tried again by itself for this long, then the "Try again" screen shows. */
@@ -314,7 +316,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             imeFrame = if (below > 120 * resources.displayMetrics.density) below else 0
             updateIme()
         }
-        keysView.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) retarget() }
+        keysView.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> noteKeysTop(); if (b - t != ob - ot) retarget() }
         video.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {
                 synchronized(decLock) {
@@ -367,10 +369,20 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (ime == 0 && imeSeen && keysVisible) root.post { setKeyboard(false) } else retarget()
     }
 
+    /** From when (uptime ms) the keys take taps: right after they opened by themselves, a tap was meant for what was there before. */
+    private var keysFrom = 0L
+
+    /** Where the keys bar begins, for what has to stay above it (the handle and the controls); no limit while it is closed. */
+    private var keysTopPx by mutableFloatStateOf(Float.MAX_VALUE)
+    private fun noteKeysTop() {
+        keysTopPx = if (keysView.visibility == View.VISIBLE && keysView.height > 0) (root.height - imeBottom - keysView.height).toFloat() else Float.MAX_VALUE
+    }
+
     /** Opens or closes the phone keyboard and keys bar; the picture pans to the cursor while typing. */
     private fun setKeyboard(on: Boolean, auto: Boolean = false) {
         if (on == keysVisible && on == typing) return
         kbAuto = on && auto
+        keysFrom = if (kbAuto) SystemClock.uptimeMillis() + KEYS_SETTLE_MS else 0L
         keysVisible = on
         DevLog.i("panel", "Keyboard visible=$on")
         if (on) {
@@ -404,6 +416,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val needOverlay = phase != Phase.Live || showQuality || showHelp
         overlayView.visibility = if (needOverlay) View.VISIBLE else View.GONE
         keysView.visibility = if (keysVisible && phase == Phase.Live) View.VISIBLE else View.GONE
+        noteKeysTop()
     }
 
 
@@ -1546,6 +1559,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 handleYPx = (handleYFraction * maxY).coerceIn(0f, maxY)
             }
         }
+        // While typing the handle and the controls stay above the keys, and go back to their place afterwards.
+        val roomPx = min(containerHeightPx, keysTopPx)
         Box(Modifier.fillMaxSize().onSizeChanged { containerHeightPx = it.height.toFloat() }) {
             AnimatedVisibility(panelOpen, enter = fadeIn(), exit = fadeOut()) {
                 Box(
@@ -1558,7 +1573,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             val gap = with(LocalDensity.current) { 8.dp.toPx() }
             val cardY = if (containerHeightPx > 0f)
                 (handleYPx + handleHeightPx / 2 - cardHeightPx / 2)
-                    .coerceIn(gap, (containerHeightPx - cardHeightPx - gap).coerceAtLeast(gap))
+                    .coerceIn(gap, (roomPx - cardHeightPx - gap).coerceAtLeast(gap))
             else 0f
             AnimatedVisibility(
                 visible = panelOpen,
@@ -1587,7 +1602,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)
-                            .offset { IntOffset(0, handleYPx.roundToInt()) }
+                            .offset { IntOffset(0, min(handleYPx, roomPx - handleHeightPx).coerceAtLeast(0f).roundToInt()) }
                             .width(36.dp).height(44.dp)
                             .semantics { contentDescription = "Controls"; role = Role.Button }
                             .pointerInput(Unit) {
@@ -1614,8 +1629,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                                         if (!dragging && abs(totalDy) > viewConfiguration.touchSlop) dragging = true
                                         if (dragging) {
                                             change.consume()
-                                            if (containerHeightPx > handleHeightPx)
-                                                handleYPx = (handleYPx + dy).coerceIn(0f, containerHeightPx - handleHeightPx)
+                                            val lowest = min(containerHeightPx, keysTopPx) - handleHeightPx
+                                            if (lowest > 0f) handleYPx = (min(handleYPx, lowest) + dy).coerceIn(0f, lowest)
                                         }
                                     }
                                 }
@@ -2192,7 +2207,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         Box(
             modifier.clip(RoundedCornerShape(10.dp))
                 .background(if (on) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF))
-                .clickable(onClick = onClick)
+                .clickable { if (SystemClock.uptimeMillis() >= keysFrom) onClick() }
                 .padding(horizontal = side, vertical = if (slim) 5.dp else 10.dp),
             contentAlignment = Alignment.Center,
         ) {
