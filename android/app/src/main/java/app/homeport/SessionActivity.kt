@@ -195,10 +195,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var ctrl by mutableStateOf(false)
     private var alt by mutableStateOf(false)
     private var meta by mutableStateOf(false)
-    /** Files on their way, by transfer id. */
+    /** Files on their way, by transfer id (over the session; older PCs). */
     private val transfers = mutableStateMapOf<Int, Event.Transfer>()
+    /** Files on their way over the service's own connections (TransferBoard). */
+    private var boardItems by mutableStateOf<List<BoardItem>>(emptyList())
+    private val boardWatch: () -> Unit = { ui.post { boardItems = TransferBoard.list() } }
     /** The file picker is open: leaving for it must not end the session. */
     private var picking = false
+    /** The person went to the file picker: coming back with no session reconnects by itself. */
+    private var leftForPicker = false
+    /** The PC can open its file picker for us (Get File); PCs before 0.21 do not. */
+    private var pcPicksFiles by mutableStateOf(false)
     private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -206,21 +213,47 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (granted) startMic() else toast("Microphone permission was not given.")
     }
 
+    /** Android 13+ asks once whether files may show a notification; whatever the answer, sending goes on. */
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { pick() }
+
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         picking = false
-        val s = session
-        if (s == 0L || uris.isEmpty()) return@registerForActivityResult
-        val app = applicationContext
-        thread {
-            val files = uris.map { Files.open(app, it) }
-            runOnUiThread {
-                if (files.any { it == null }) toast("Couldn't open a file to send.")
-                for (f in files.filterNotNull()) {
-                    // Only hand files to the session they were picked for.
-                    if (session == s) Core.sendFile(s, f.fd, f.name, f.size) else Files.discard(f)
-                }
-            }
+        if (uris.isEmpty()) return@registerForActivityResult
+        val id = intent.getStringExtra("id")
+        if (id == null) return@registerForActivityResult
+        // The files go to the service: they finish even when the session ended meanwhile.
+        TransferService.send(applicationContext, id, pcName, uris)
+    }
+
+    /** Send File: the notification permission first (once), then the picker. */
+    private fun sendFiles() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            picking = true
+            askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            return
         }
+        pick()
+    }
+
+    private fun pick() {
+        picking = true
+        leftForPicker = true
+        pickFiles.launch(arrayOf("*/*"))
+    }
+
+    /** Get File: the PC opens its picker and sends what is chosen here (PCs from 0.21 on). */
+    private fun getFiles() {
+        val s = session
+        if (s == 0L || phase != Phase.Live) {
+            toast("Connect to the PC first.")
+            return
+        }
+        DevLog.i("panel", "Get File")
+        Core.pickFiles(s)
+        toast("Choose a file on the PC's screen.")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -296,10 +329,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     decoder?.release()
                     decoder = Decoder(h.surface)
                 }
-                // A new surface needs the decoder set up again and a full picture.
+                // A new surface needs the decoder set up again and a full picture. Only with a
+                // session: bringing the picture back after the session ended is a dead black screen.
+                if (session == 0L) return
                 format?.let {
                     applyFormat(it)
-                    if (session != 0L) Core.requestKeyframe(session)
+                    Core.requestKeyframe(session)
                 }
             }
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
@@ -452,9 +487,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     is Event.ClipboardState -> runOnUiThread { clipboardState(ev.on) }
                     is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
                     is Event.TransferDone -> runOnUiThread { transferDone(ev) }
-                    // The app does not fetch files itself yet, so this should not arrive;
-                    // logged so a PC that sends it anyway is visible in the dev log.
-                    is Event.FilesWaiting -> DevLog.i("session", "files waiting on the PC: ${ev.count}")
+                    // The PC has files waiting for this phone: the service fetches them on a
+                    // connection of its own, so they arrive even after the session ends.
+                    // If the app counts as background (the file picker is up), the start can be
+                    // refused; the files wait on the PC and the next round picks them up.
+                    is Event.FilesWaiting -> runCatching { TransferService.fetch(applicationContext, id, pcName) }
+                        .onFailure { DevLog.w("files", "could not start the fetch: ${it.message}") }
                     is Event.Cursor -> runOnUiThread { if (attempt == my) pcCursor(ev) }
                     is Event.CursorShape -> {
                         val b = Bitmap.createBitmap(ev.argb, ev.width, ev.height, Bitmap.Config.ARGB_8888)
@@ -476,6 +514,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                         if (attempt == my) {
                             shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
                             canMic = (ev.bits and Core.FEATURE_MIC) != 0
+                            pcPicksFiles = (ev.bits and Core.FEATURE_PICK_FILES) != 0
                             maybeAutoStartMic()
                         }
                     }
@@ -599,10 +638,33 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         updateSpeed()
     }
 
+    override fun onResume() {
+        super.onResume()
+        TransferBoard.appInFront = true
+        TransferBoard.observe(boardWatch)
+        boardItems = TransferBoard.list()
+        // Back from the file picker with no session (it ended while the picker was up):
+        // connect again by itself, so the person does not have to.
+        if (leftForPicker) {
+            leftForPicker = false
+            if (phase == Phase.Ended && !isFinishing && !isDestroyed) {
+                DevLog.i("session", "back from the picker without a session: connecting again")
+                connect()
+            }
+        }
+    }
+
+    override fun onPause() {
+        TransferBoard.appInFront = false
+        TransferBoard.stopObserving(boardWatch)
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         // Leaving the app ends the session, so the PC is never left open
         // (except for the file picker or the microphone permission prompt, which come straight back).
+        // Files on their way do not stop: the service carries them on its own connections.
         if (!isChangingConfigurations && !picking && !askingMicPermission) finish()
     }
 
@@ -688,24 +750,20 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         ui.postDelayed(copyTimeout, 1500)
     }
 
-    private fun sendFiles() {
-        picking = true
-        pickFiles.launch(arrayOf("*/*"))
-    }
-
+    /** One file over the session finished (PCs before 0.21 still send this way). */
     private fun transferDone(ev: Event.TransferDone) {
         transfers.remove(ev.id)
         val app = applicationContext
         when {
-            !ev.ok && ev.incoming -> toast("Couldn't receive ${ev.name}: ${ev.detail}")
-            !ev.ok -> toast("Couldn't send ${ev.name}: ${ev.detail}")
+            // The same words the service uses, so a cancel or a full phone reads the same either way.
+            !ev.ok -> toast(TransferWords.failure(ev.name, ev.incoming, ev.detail))
             ev.incoming -> thread {
                 val r = runCatching { Files.saveToDownloads(app, ev.detail, ev.name) }
                 runOnUiThread {
-                    toast(r.fold({ "Saved ${ev.name} in $it." }, { "Couldn't save ${ev.name}: ${it.message}" }))
+                    toast(r.fold({ TransferWords.saved(ev.name) }, { "Couldn't save ${ev.name}: ${it.message}" }))
                 }
             }
-            else -> toast("Sent ${ev.name} to $pcName.")
+            else -> toast(TransferWords.sent(ev.name))
         }
     }
 
@@ -1479,7 +1537,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                transfers.values.minByOrNull { it.id }?.let { TransferPill(it, transfers.size - 1) }
+                TransferPill()
             }
         }
     }
@@ -1533,8 +1591,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     OptionButton(Icons.Default.ContentCopy, "Copy", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
                     OptionButton(Icons.Default.ContentPaste, "Paste", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
+                    // Only PCs from 0.21 on can open their picker for the phone.
+                    if (pcPicksFiles) {
+                        OptionButton(Icons.Default.Download, "Get File", Modifier.weight(1f)) { panelOpen = false; getFiles() }
+                    }
                     OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); fit() }
                     Box(Modifier.weight(1f)) {
                         OptionButton(Icons.Default.MoreHoriz, "More", Modifier.fillMaxWidth()) { shortcutMenu = true }
@@ -1854,7 +1916,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         ) {
             Icon(icon, label, tint = tint.copy(alpha = alpha), modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(3.dp))
-            Text(label, color = tint.copy(alpha = alpha * 0.9f), fontSize = 10.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+            // Two lines, so five buttons stay readable on the narrowest phone and with big text.
+            Text(label, color = tint.copy(alpha = alpha * 0.9f), fontSize = 10.sp, maxLines = 2, softWrap = true, textAlign = TextAlign.Center)
         }
     }
 
@@ -1871,20 +1934,46 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         else -> Icons.Default.Bolt
     }
 
+    /**
+     * Files on their way: the service's own and the session's (older PCs), as one pill
+     * with a real Cancel button, 48 dp high to touch.
+     */
     @Composable
-    private fun TransferPill(t: Event.Transfer, more: Int) {
-        val pct = if (t.total > 0) (t.done * 100 / t.total).toInt() else 0
+    private fun TransferPill() {
+        val svc = boardItems
+        val ses = transfers.values.sortedBy { it.id }
+        if (svc.isEmpty() && ses.isEmpty()) return
+        val board = svc.firstOrNull()
+        val sesT = if (board == null) ses.first() else null
+        val name = board?.name ?: sesT!!.name
+        val done = board?.done ?: sesT!!.done
+        val total = board?.total ?: sesT!!.total
+        val incoming = board?.incoming ?: sesT!!.incoming
+        val pct = if (total > 0) (done * 100 / total).toInt() else 0
+        val more = svc.size + ses.size - 1
         Row(
             Modifier.padding(top = 6.dp).widthIn(max = 360.dp).clip(RoundedCornerShape(16.dp)).background(glass)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(if (t.incoming) Icons.Default.Download else Icons.Default.Upload, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(if (incoming) Icons.Default.Download else Icons.Default.Upload, null, tint = Color.White, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                "${t.name} · $pct%" + if (more > 0) " (+$more)" else "",
+                "$name · $pct%" + if (more > 0) " (+$more)" else "",
                 color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
+            Box(
+                Modifier.height(48.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        DevLog.i("panel", "Cancel file: $name")
+                        if (board != null) TransferService.cancel(this@SessionActivity, board.key)
+                        else if (sesT != null) Core.cancelTransfer(session, sesT.id)
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Cancel", color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 10.dp))
+            }
         }
     }
 

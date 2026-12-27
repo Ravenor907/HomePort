@@ -151,6 +151,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         InstallReceiver.inFront = true
+        TransferBoard.appInFront = true
         if (!unlocked) askUnlock() else confirmWake()
         // A confirmation Android asked for while Homeport was in the background.
         InstallReceiver.waitingConfirm?.let { InstallReceiver.waitingConfirm = null; runCatching { startActivity(it) } }
@@ -162,6 +163,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         InstallReceiver.inFront = false
+        TransferBoard.appInFront = false
     }
 
     override fun onDestroy() {

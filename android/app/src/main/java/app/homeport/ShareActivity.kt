@@ -78,51 +78,50 @@ class ShareActivity : AppCompatActivity() {
 
     private fun send(pc: Pc) {
         store.markUsed(pc.id)
-        val total = uris.size
-        state = State.Sending(pc.name, "", 0, 1, total)
-        val app = applicationContext
-        val list = uris
-        thread {
-            val result = runCatching {
-                val files = list.mapNotNull { Files.open(app, it) }
-                val unreadable = list.size - files.size
-                val client = Core.client(store)
-                // Go straight to the PC's last known address; the lookup only fills gaps.
-                if (pc.addrs.isNotEmpty()) runCatching { Core.seedAddrs(client, pc.id, pc.addrs) }
-                val s = Core.connectFiles(client, pc.id)
-                val failed = mutableListOf<String>()
-                try {
-                    files.forEach { Core.sendFile(s, it.fd, it.name, it.size) }
-                    var finished = 0
-                    while (finished < files.size) {
-                        val ev = Core.nextEvent(s, 1000)?.let { Event.parse(it) } ?: continue
-                        when (ev) {
-                            is Event.Transfer -> {
-                                val pct = if (ev.total > 0) (ev.done * 100 / ev.total).toInt() else 0
-                                runOnUiThread { state = State.Sending(pc.name, ev.name, pct, finished + 1, total) }
-                            }
-                            is Event.TransferDone -> {
-                                finished++
-                                if (!ev.ok) failed += "${ev.name}: ${ev.detail}"
-                            }
-                            else -> {}
+        state = State.Sending(pc.name, "", 0, 1, uris.size)
+        // The files go to the service on a connection of its own: they finish even when
+        // this screen is left (see TransferService).
+        TransferBoard.takeFinished()   // nothing old may colour what follows
+        TransferService.send(applicationContext, pc.id, pc.name, uris)
+        watch(pc)
+    }
+
+    /**
+     * The screen follows the service's board while files move; when every file has had
+     * its word, the screen says how it went. A screen left open for a minute with no
+     * sign of life means the files never went on their way.
+     */
+    private fun watch(pc: Pc) {
+        thread(name = "hp-share-watch") {
+            val all = mutableListOf<Pair<String, Boolean>>()
+            val t0 = System.currentTimeMillis()
+            while (!isFinishing && !isDestroyed && state is State.Sending) {
+                val items = TransferBoard.list().filter { it.pcId == pc.id && !it.incoming }
+                if (items.isNotEmpty()) {
+                    val it = items.first()
+                    val pct = if (it.total > 0) (it.done * 100 / it.total).toInt() else 0
+                    runOnUiThread {
+                        val st = state
+                        if (st is State.Sending && (st.name != it.name || st.pct != pct)) {
+                            state = st.copy(name = it.name, pct = pct)
                         }
                     }
-                } finally {
-                    Core.disconnect(s)
                 }
-                if (unreadable > 0) failed += "$unreadable couldn't be opened on the phone"
-                files.size - failed.size + unreadable to failed
+                all += TransferBoard.takeFinished()
+                if (all.size >= uris.size) break
+                if (System.currentTimeMillis() - t0 > 90_000 && items.isEmpty()) {
+                    state = State.Failed("The files didn't go on their way. Check Homeport on the PC and try again.")
+                    return@thread
+                }
+                Thread.sleep(500)
             }
-            runOnUiThread {
-                state = result.fold(
-                    { (sent, failed) ->
-                        val what = if (sent == 1) "1 file" else "$sent files"
-                        if (failed.isEmpty()) State.Done("Sent $what to ${pc.name}. Look in Downloads/Homeport on the PC.")
-                        else State.Failed("Sent $what to ${pc.name}. These didn't go:\n" + failed.joinToString("\n"))
-                    },
-                    { State.Failed(it.message ?: "Couldn't reach ${pc.name}.") },
-                )
+            if (isFinishing || isDestroyed) return@thread
+            val failed = all.filter { !it.second }.map { it.first }
+            state = if (failed.isEmpty()) {
+                val what = if (uris.size == 1) "1 file" else "${uris.size} files"
+                State.Done("Sent $what to ${pc.name}. Look in Downloads/Homeport on the PC.")
+            } else {
+                State.Failed("These didn't go:\n" + failed.joinToString("\n"))
             }
         }
     }
@@ -160,6 +159,8 @@ class ShareActivity : AppCompatActivity() {
                         if (st.name.isNotEmpty()) {
                             Text("File ${st.index} of ${st.total}: ${st.name}", textAlign = TextAlign.Center)
                         }
+                        Spacer(Modifier.height(16.dp))
+                        Text("You can leave this screen, the files go on.", textAlign = TextAlign.Center)
                     }
                     is State.Done -> Message(Icons.Default.CheckCircle, st.text, "Done") { finish() }
                     is State.Failed -> Message(Icons.Default.ErrorOutline, st.text, "Close") { finish() }

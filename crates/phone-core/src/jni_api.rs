@@ -29,11 +29,6 @@ unsafe fn session<'a>(s: jlong) -> Option<&'a Session> {
     unsafe { (s as *const Session).as_ref() }
 }
 
-/// Whether the phone app fetches files on its own connection ([`ConnectOptions::fetches_files`]).
-/// Kept false for now, so the app behaves as before and files come over the session;
-/// the phone's own fetching screens come later.
-const APP_FETCHES_FILES: bool = false;
-
 /// Starts the developer log (`<dir>/core.log`). Does nothing the second time.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_initLog<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, dir: JString<'l>) {
@@ -191,7 +186,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         draws_cursor: true,
         audio: true,
         mute_pc: mute_pc != 0,
-        fetches_files: APP_FETCHES_FILES,
+        fetches_files: true,
     };
     match c.connect(&host_id, opts) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,
