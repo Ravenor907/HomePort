@@ -107,8 +107,10 @@ private const val KB_REST_MS = 700L
 private const val NO_SIGNAL_MS = 4_000L
 /** A lost connection is tried again by itself for this long, then the "Try again" screen shows. */
 private const val RECONNECT_MS = 120_000L
-/** One reconnect try gets at most this long, so a hanging connect holds up nothing. */
-private const val RECONNECT_TRY_MS = 8_000L
+/** One reconnect try gets at most this long, so a hanging one doesn't hold up the next. */
+private const val RECONNECT_TRY_MS = 8_000
+/** A connect somebody asked for may take longer: the PC may be far away or slow to answer. */
+private const val CONNECT_TRY_MS = 30_000
 /** Waits between reconnect tries grow to at most this. */
 private const val RECONNECT_WAIT_MS = 3_000L
 
@@ -129,6 +131,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     @Volatile private var session = 0L
     /** Each connection attempt gets a number; an old attempt's thread stops when it changes. */
     @Volatile private var attempt = 0
+    private val attemptLock = Any()
     private var decoder: Decoder? = null
     /** All decoder calls hold this: the session thread decodes, the UI thread creates and frees. */
     private val decLock = Any()
@@ -404,9 +407,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
 
     // ------------------------------------------------------------- network --
 
+    /** Counted on the reconnect thread too, so no number may be given out twice: an old attempt would go on. */
+    private fun nextAttempt() = synchronized(attemptLock) { ++attempt }
+
     private fun connect() {
         val id = intent.getStringExtra("id") ?: return finish()
-        val my = ++attempt
+        val my = nextAttempt()
         reconnectGen++ // a manual connect cancels any reconnect loop
         // A new connection may be to a PC that draws its own pointer.
         pointer.clear()
@@ -437,7 +443,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         }
         thread(name = "homeport-session") {
             val s = try {
-                openSession(id, my)
+                openSession(id, my, CONNECT_TRY_MS)
             } catch (e: Exception) {
                 DevLog.w("session", "connect failed: ${e.message}")
                 runOnUiThread { if (attempt == my) end(e.message ?: "Couldn't reach the PC.") }
@@ -465,7 +471,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
      * remembers where it is so the next connect skips the lookup. Throws when
      * the PC could not be reached. */
     @Throws(Exception::class)
-    private fun openSession(id: String, my: Int): Long {
+    private fun openSession(id: String, my: Int, withinMs: Int): Long {
         val client = Core.client(store)
         // Go straight to the PC's last known address; the lookup only fills gaps.
         val known = store.pcs().firstOrNull { it.id == id }?.addrs.orEmpty()
@@ -475,7 +481,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         val maxH = min(dm.widthPixels, dm.heightPixels)
         val s = Core.connect(
             client, id, deviceName(this@SessionActivity), maxW, maxH, store.kbps, store.fps,
-            Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc,
+            Decoder.hasHardwareHevc(), cacheDir.absolutePath, store.mutePc, withinMs,
         )
         if (attempt != my) {
             Core.disconnect(s)
@@ -487,26 +493,12 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         return s
     }
 
-    /** One capped connect attempt for the reconnect loop: a session handle, or
-     * 0 when the PC could not be reached or the try took longer than
-     * [RECONNECT_TRY_MS]. A try that hangs is abandoned; its thread notices the
-     * attempt number changed and disconnects whatever it got. */
-    private fun cappedConnect(id: String, my: Int): Long {
-        val latch = java.util.concurrent.CountDownLatch(1)
-        val out = java.util.concurrent.atomic.AtomicLong(0)
-        thread {
-            out.set(runCatching { openSession(id, my) }.getOrDefault(0L))
-            latch.countDown()
-        }
-        return if (latch.await(RECONNECT_TRY_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) out.get() else 0L
-    }
-
     /** After a lost connection: try again by itself for two minutes. One try
      * gets at most [RECONNECT_TRY_MS], waits between tries grow to
      * [RECONNECT_WAIT_MS], and when the tries run out the "Try again" screen
      * shows as before. Leaving the screen or connecting again cancels the loop
      * through the generation counter. */
-    private fun reconnect() {
+    private fun reconnect(reason: String) {
         val gen = ++reconnectGen
         val id = intent.getStringExtra("id") ?: return
         thread(name = "homeport-reconnect") {
@@ -518,8 +510,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     if (left <= 0) break
                     Thread.sleep(minOf(waitMs, left))
                 }
-                val my = ++attempt
-                val s = cappedConnect(id, my)
+                val my = nextAttempt()
+                val s = runCatching { openSession(id, my, RECONNECT_TRY_MS) }.getOrDefault(0L)
                 if (s == 0L) {
                     waitMs = if (waitMs == 0L) 500L else minOf(waitMs * 2, RECONNECT_WAIT_MS)
                     continue
@@ -552,7 +544,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
             // Out of tries (or stopped): the "Try again" screen, as before.
             runOnUiThread {
                 if (reconnectGen == gen && phase == Phase.Reconnecting) {
-                    end("Connection lost. Reconnecting to $pcName… did not work.")
+                    end(reason)
                 }
             }
         }
@@ -570,13 +562,20 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun lostConnection(reason: String) {
         DevLog.i("session", "phase=Reconnecting reason=$reason")
         clearSession()
+        exitTyping()   // the view from before the keyboard is the one to come back to
+        // What the PC says about itself right after connecting counts as news again. Above all a
+        // text box that had focus all along must not open the keyboard.
+        textFocusSeen = false; pcTextFocus = false
+        clipOff = false; copyWaiting = false
+        ui.removeCallbacks(copyTimeout)
+        cancelKeyboardAsk(null)
         frameGate.reset()
         noSignal = false
         noSignalShown = false
         phase = Phase.Reconnecting
         message = "Connection lost. Reconnecting to $pcName…"
         updateLayers()
-        reconnect()
+        reconnect(reason)
     }
 
     /** Reads the session's events until it ends or a newer attempt takes over,
@@ -604,10 +603,11 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     // skip those, keep the last good picture on screen, and ask
                     // the PC for a full one, at most once every 2 s.
                     if (frameGate.accept(ev.keyframe)) {
-                        val lost = synchronized(decLock) {
+                        // Without a decoder (no surface yet) nothing is lost: a new one gets a full picture anyway.
+                        val fed = synchronized(decLock) {
                             decoder?.decode(ev.data, ev.offset, ev.ptsUs, ev.keyframe) ?: true
                         }
-                        if (lost && frameGate.lost()) DevLog.w("decoder", "a frame was lost: waiting for the next full picture")
+                        if (!fed && frameGate.lost()) DevLog.w("decoder", "a frame was lost: waiting for the next full picture")
                     }
                     val now = SystemClock.elapsedRealtime()
                     if (frameGate.askDue(now)) {
@@ -739,7 +739,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         session = 0
         stopAudio()
         if (s != 0L) thread { Core.disconnect(s) }
-        camAnim?.cancel(); typing = false; savedCam = null
         ui.removeCallbacks(typedClear); typedText = ""
         transfers.clear()
         autoMicTried = false
@@ -748,6 +747,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private fun end(reason: String) {
         DevLog.i("session", "phase=Ended reason=$reason")
         clearSession()
+        camAnim?.cancel(); typing = false; savedCam = null
         phase = Phase.Ended
         placePointer()
         message = reason
@@ -966,7 +966,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     override fun onDestroy() {
         debugReceiver?.let { unregisterReceiver(it) }
         prefWatch?.let { store.prefs.unregisterOnSharedPreferenceChangeListener(it) }
-        attempt++
+        nextAttempt()
         reconnectGen++ // leaving the screen stops any reconnect loop
         DevLog.i("session", "disconnect (screen closed)")
         stopMic(notifyPc = true)

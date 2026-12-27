@@ -419,11 +419,17 @@ impl Client {
     }
 
     pub fn connect(&self, host_id: &str, opts: ConnectOptions) -> Result<Session> {
+        self.connect_within(host_id, opts, Duration::from_secs(30))
+    }
+
+    /// The same, giving up after `limit`. A try given up on is really over: one left
+    /// hanging would get through later and take the PC away from the session that did.
+    pub fn connect_within(&self, host_id: &str, opts: ConnectOptions, limit: Duration) -> Result<Session> {
         let host = EndpointId::from_str(host_id).context("bad PC id")?;
         let (ev_tx, ev_rx) = mpsc::channel::<Event>(32);
         let (in_tx, mut in_rx) = mpsc::unbounded_channel::<ClientMsg>();
         let conn = self.rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_SESSION))
+            tokio::time::timeout(limit, self.endpoint.connect(host, proto::ALPN_SESSION))
                 .await
                 .context("couldn't reach the PC (is it on, and is Homeport running?)")?
                 .context("the PC refused the connection")

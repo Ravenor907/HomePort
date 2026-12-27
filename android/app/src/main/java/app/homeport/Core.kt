@@ -54,6 +54,8 @@ object Core {
         maxWidth: Int, maxHeight: Int, kbps: Int, fps: Int, hevc: Boolean, cacheDir: String,
         /** Mute the PC's own speakers while its sound plays here. */
         mutePc: Boolean,
+        /** Give up after this long. */
+        withinMs: Int,
     ): Long
 
     /** A connection only for sending files (Share menu); use sendFile, nextEvent and disconnect on it. */

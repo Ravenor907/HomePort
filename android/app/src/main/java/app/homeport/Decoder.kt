@@ -66,7 +66,7 @@ class Decoder(private val surface: Surface) {
                 drain()
                 val left = end - SystemClock.uptimeMillis()
                 if (left <= 0) return false
-                i = c.dequeueInputBuffer(minOf(FIRST_TRY_US, left))
+                i = c.dequeueInputBuffer(minOf(FIRST_TRY_US, left * 1000))
             }
             val buf = c.getInputBuffer(i)!!
             buf.clear()

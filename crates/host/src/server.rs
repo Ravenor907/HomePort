@@ -1335,7 +1335,8 @@ async fn send_video(stream: &mut iroh::endpoint::SendStream, mut rx: mpsc::Recei
         };
         // If more frames are already waiting, the link is slow: keep only the newest.
         let mut skipped = false;
-        while let Ok(next) = rx.try_recv() {
+        // A full picture is never passed over: everything after it builds on it.
+        while !f.keyframe && let Ok(next) = rx.try_recv() {
             skipped = true;
             f = next;
         }
