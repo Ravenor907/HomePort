@@ -75,9 +75,11 @@ unmutes them the next time it starts.
   The PC side uses KDE's clipboard service (the Clipboard item in the tray).
 - **Paste on the PC:** "Send" → "Paste phone clipboard" in the phone's toolbar
   puts the phone's copied text on the PC's clipboard and presses Ctrl+V.
-- **Phone → PC:** "Send" → "File…" in the phone's toolbar, or share from any app and
-  pick Homeport (no remote session needed). Files land in `Downloads/Homeport`
-  on the PC.
+- The device that has the file sends it. Files keep going when you leave the
+  app or lock the phone, and every file can be cancelled on either side.
+- **Phone → PC:** "Send files" under the PC in the phone app (no remote session
+  needed), "Send File" in the controls while connected, or share from any app and
+  pick Homeport. Files land in `Downloads/Homeport` on the PC.
 - **PC → phone:** "Send files…" on Home or in the tray menu while a phone is
   connected. Files land in `Download/Homeport` on the phone.
 - Only paired phones can send files, names are cleaned (no folders), and a

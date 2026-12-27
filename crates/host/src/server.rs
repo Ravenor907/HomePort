@@ -572,10 +572,6 @@ impl Server {
             let shortcuts = if test_pattern { proto::Shortcut::ALL.to_vec() } else { desktop.shortcuts() };
             let shortcuts = shortcuts.into_iter().map(proto::Shortcut::number).collect();
             let game_mode = desktop == crate::shortcuts::Desktop::GameMode;
-            // Picking files needs the real desktop, so not in Game Mode or the test picture.
-            if !game_mode && !test_pattern {
-                bits |= proto::features::PICK_FILES;
-            }
             proto::write_msg(&mut ctl_send, &HostMsg::Features { bits, shortcuts, game_mode }).await?;
             if let Some((screens, current)) = screens.filter(|s| s.0.len() > 1) {
                 proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
@@ -744,7 +740,9 @@ impl Server {
                     Ok(()) = async {
                         if focus_rx_on { focus_rx.changed().await } else { std::future::pending().await }
                     } => {
-                        let active = *focus_rx.borrow_and_update();
+                        // Homeport's own file window puts the cursor in its name box by itself:
+                        // a phone keyboard over the list of files would only be in the way.
+                        let active = *focus_rx.borrow_and_update() && !self.picker_open.load(std::sync::atomic::Ordering::Relaxed);
                         tracing::debug!(active, "text focus: sent to {}", device.name);
                         proto::write_msg(&mut ctl_send, &HostMsg::TextFocus { active }).await?;
                     }
@@ -994,11 +992,6 @@ impl Server {
                                 } else if proto::lock(&mic).take().is_some() {
                                     tracing::info!("phone microphone off ({})", device.name);
                                 }
-                            }
-                            ClientMsg::PickFiles => {
-                                // One picker at a time, whoever asks; what is chosen
-                                // goes to the phone that asked.
-                                self.pick_and_send();
                             }
                         }
                     }
@@ -1399,9 +1392,8 @@ impl Server {
     }
 
     /// Opens the PC's file picker, at most once. The phone the files are for is
-    /// captured now, so what is chosen goes to the phone that asked even if
-    /// another phone connects or the session ends meanwhile. Used by both a phone
-    /// that asks (PickFiles) and the PC's own window (SendFiles without paths).
+    /// captured now, so what is chosen goes to it even if another phone connects
+    /// or the session ends meanwhile.
     pub fn pick_and_send(self: &Arc<Server>) {
         use std::sync::atomic::Ordering;
         if self.picker_open.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_err() {

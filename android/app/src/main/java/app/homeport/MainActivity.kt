@@ -125,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        sendTo = savedInstanceState?.getString("sendTo")
         DevLog.init(this)
         store = Store(this)
         // One listener for the whole process: network changes reach the core.
@@ -148,6 +149,18 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         intent.getStringExtra("wake")?.let { pendingWake = it }
         intent.getStringExtra("pairCode")?.let { scanned = it }
+    }
+
+    /** The PC whose "Send files" was tapped, while the person chooses. */
+    private var sendTo: String? = null
+    private val filePicker = FilePicker(this) { uris ->
+        val pc = store.pcs().firstOrNull { it.id == sendTo } ?: return@FilePicker
+        TransferService.send(applicationContext, pc.id, pc.name, uris)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("sendTo", sendTo)
     }
 
     override fun onResume() {
@@ -736,6 +749,15 @@ class MainActivity : AppCompatActivity() {
                         DropdownMenuItem(text = { Text("Remove") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null) }, onClick = { menu = false; onRemove() })
                     }
                 }
+            }
+            // Works without connecting: the files go straight into the PC's Downloads.
+            if (online) FilledTonalButton(
+                onClick = { sendTo = pc.id; filePicker.open() },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp).fillMaxWidth(),
+            ) {
+                Icon(Icons.Default.UploadFile, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Send files")
             }
         }
         result?.let { (title, text) ->
@@ -1372,7 +1394,7 @@ val GESTURES: List<Triple<ImageVector, String, String>> = listOf(
 private val CLIP_FILES = listOf(
     "Copy and paste" to "Text you copy on the PC goes straight to the phone's clipboard. Text you copy on the phone goes to the PC when you connect.",
     "Paste on the PC" to "Open the controls (the handle on the right edge) and tap \"Paste\": what you copied on the phone is pasted where the PC's cursor is. (In a terminal, use the PC's own paste instead.)",
-    "Send files to the PC" to "Open the controls and tap \"Send File\", or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
+    "Send files to the PC" to "Open the controls and tap \"Send File\". Without connecting: tap \"Send files\" under the PC, or share from any app and pick Homeport. They land in the Homeport folder inside the PC's Downloads.",
     "Get files from the PC" to "While connected, choose \"Send files\" in Homeport on the PC or its tray icon. They land in the Homeport folder inside the phone's Downloads.",
 )
 

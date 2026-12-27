@@ -48,6 +48,8 @@ pub async fn pick() -> Result<Vec<PathBuf>> {
         .title("Send to your phone")
         .accept_label("Send")
         .multiple(true)
+        // Without this KDE starts at the top of the disk.
+        .current_folder::<PathBuf>(std::env::home_dir())?
         .send()
         .await?
         .response();

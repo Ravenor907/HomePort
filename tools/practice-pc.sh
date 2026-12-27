@@ -62,6 +62,10 @@ build)
   box "cargo build --release -q -p homeport-host -p homeport-app -p homeport-im" || exit 1
   box "cargo build --release -q -p homeport-phone-core --example testclient" || exit 1
   install -m755 "$BUILD"/target/release/{homeport,homeport-app,homeport-im,examples/testclient} "$BIN/" || exit 1
+  # The window (homeport-app) is linked to the build box's video libraries, which this PC has in another version or not at all.
+  rm -rf "$BIN/lib"; mkdir -p "$BIN/lib"
+  box "ldd '$BIN/homeport-app'" | awk '$2 == "=>" && $3 ~ /^\// && !/pulse/ {print $1, $3}' | while read -r n f; do [ -e "/usr/lib/$n" ] || echo "$f"; done > "$BUILD/libs"
+  box "xargs -r -a '$BUILD/libs' cp -L -t '$BIN/lib'" || exit 1
   [ "${2:-}" = pc ] && { echo "Built the PC programs into $BIN"; exit 0; }
   rm -rf "$BUILD/src/android"; tar -C "$ROOT" --exclude=build --exclude=.gradle --exclude=jniLibs -cf - android | tar -C "$BUILD/src" -xf -
   J=$BUILD/src/android/app/src/main/jniLibs

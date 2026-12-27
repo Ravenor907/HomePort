@@ -7,7 +7,6 @@
 //!                                              drag@X,Y,DX,DY,MS clicks, waits MS, then presses and drags (MS 0: no click first)
 //!   testclient listen <pc-id> <secs>           a session that fetches files itself: prints what the PC says about files
 //!   testclient listen-old <pc-id> <secs> [cancel]  the same as a phone before 0.21 (files come over the session; cancel: stop the first one)
-//!   testclient pick <pc-id>                    a session that asks for the PC's file picker
 //!   testclient fetch <pc-id> <dir> [cancel|one]  fetch the files waiting on the PC (cancel: stop the first one mid-way; one: leave after the first)
 //!   testclient upload <pc-id> <file> [cancel]  send a file without a session (cancel: stop it mid-way)
 //!   testclient upload-two <pc-id> <file> <file>  send two files and cancel the second while it waits its turn
@@ -99,13 +98,9 @@ fn main() -> anyhow::Result<()> {
             }
             s.disconnect();
         }
-        Some(what @ ("listen" | "listen-old" | "pick")) => {
+        Some(what @ ("listen" | "listen-old")) => {
             let dir = std::env::temp_dir().join("homeport-testclient");
             let s = c.connect(&args[1], files_session(dir, what != "listen-old"))?;
-            if what == "pick" {
-                std::thread::sleep(Duration::from_secs(1)); // the PC says what it can do first
-                s.pick_files();
-            }
             let secs = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(8);
             let mut cancel = args.get(3).is_some_and(|a| a == "cancel");
             let t = Instant::now();

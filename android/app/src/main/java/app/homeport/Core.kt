@@ -65,9 +65,6 @@ object Core {
      *  so a file goes on even after the remote-control session ends. PCs from 0.21 on. */
     @JvmStatic external fun fetchFiles(handle: Long, hostId: String, cacheDir: String): Long
 
-    /** Asks the PC to open its file picker and send what is chosen to this phone. Only for PCs that
-     *  list FEATURE_PICK_FILES. */
-    @JvmStatic external fun pickFiles(session: Long)
 
     /** Cancels a file transfer by its id (see Event.Transfer). Does nothing when it is already over. */
     @JvmStatic external fun cancelTransfer(session: Long, id: Int)
@@ -104,8 +101,6 @@ object Core {
     @JvmStatic external fun sendMic(session: Long, packet: ByteArray)
 
     const val FEATURE_MIC = 8
-    /** The PC can open its file picker and send what is chosen here (ClientMsg::PickFiles). */
-    const val FEATURE_PICK_FILES = 16
 
     /** The most clipboard text that fits in one message (UTF-8 bytes), same as the Rust core. */
     const val MAX_CLIPBOARD = 60 * 1024

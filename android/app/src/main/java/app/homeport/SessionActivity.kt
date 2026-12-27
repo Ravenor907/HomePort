@@ -230,8 +230,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     private var picking = false
     /** The person went to the file picker: coming back with no session reconnects by itself. */
     private var leftForPicker = false
-    /** The PC can open its file picker for us (Get File); PCs before 0.21 do not. */
-    private var pcPicksFiles by mutableStateOf(false)
     private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -239,45 +237,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         if (granted) startMic() else toast("Microphone permission was not given.")
     }
 
-    /** Android 13+ asks once whether files may show a notification; whatever the answer, sending goes on. */
-    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { pick() }
-
-    private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    private val filePicker = FilePicker(this) { uris ->
         picking = false
-        val id = intent.getStringExtra("id") ?: return@registerForActivityResult
         // The files go to the service: they finish even when the session ended meanwhile.
-        TransferService.send(applicationContext, id, pcName, uris)
+        intent.getStringExtra("id")?.let { TransferService.send(applicationContext, it, pcName, uris) }
     }
 
-    /** Send File: the notification permission first (once), then the picker. */
     private fun sendFiles() {
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            picking = true
-            askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        pick()
-    }
-
-    private fun pick() {
         picking = true
         leftForPicker = true
-        pickFiles.launch(arrayOf("*/*"))
-    }
-
-    /** Get File: the PC opens its picker and sends what is chosen here (PCs from 0.21 on). */
-    private fun getFiles() {
-        val s = session
-        if (s == 0L || phase != Phase.Live) {
-            toast("Connect to the PC first.")
-            return
-        }
-        DevLog.i("panel", "Get File")
-        Core.pickFiles(s)
-        toast("Choose a file on the PC's screen.")
+        filePicker.open()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -706,7 +675,6 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     if (attempt == my) {
                         shortcuts = ev.shortcuts.filter { it in Core.SHORTCUTS.indices }.distinct()
                         canMic = (ev.bits and Core.FEATURE_MIC) != 0
-                        pcPicksFiles = (ev.bits and Core.FEATURE_PICK_FILES) != 0
                         maybeAutoStartMic()
                     }
                 }
@@ -1797,12 +1765,8 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     OptionButton(Icons.Default.ContentCopy, "Copy", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Copy"); panelOpen = false; copyClipboard() }
                     OptionButton(Icons.Default.ContentPaste, "Paste", Modifier.weight(1f), tint = GoodGreen) { DevLog.i("panel", "Paste"); panelOpen = false; pasteClipboard() }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OptionButton(Icons.Default.UploadFile, "Send File", Modifier.weight(1f)) { DevLog.i("panel", "Send File"); panelOpen = false; sendFiles() }
-                    // Only PCs from 0.21 on can open their picker for the phone.
-                    if (pcPicksFiles) {
-                        OptionButton(Icons.Default.Download, "Get File", Modifier.weight(1f)) { panelOpen = false; getFiles() }
-                    }
                     OptionButton(Icons.Default.FitScreen, "Fit", Modifier.weight(1f)) { DevLog.i("panel", "Fit"); fit() }
                     Box(Modifier.weight(1f)) {
                         OptionButton(Icons.Default.MoreHoriz, "More", Modifier.fillMaxWidth()) { shortcutMenu = true }
@@ -2122,7 +2086,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         ) {
             Icon(icon, label, tint = tint.copy(alpha = alpha), modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(3.dp))
-            // Grows with the phone's text size only as far as five buttons in a row have room for.
+            // Grows with the phone's text size only as far as the buttons have room for.
             val size = with(LocalDensity.current) { minOf(10.sp.toDp(), 11.5.dp).toSp() }
             Text(label, color = tint.copy(alpha = alpha * 0.9f), fontSize = size, lineHeight = size * 1.2f, maxLines = 2, textAlign = TextAlign.Center)
         }

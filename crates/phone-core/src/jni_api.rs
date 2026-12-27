@@ -246,15 +246,6 @@ pub extern "system" fn Java_app_homeport_Core_fetchFiles<'l>(
     }
 }
 
-/// Asks the PC to open its file picker and send what is chosen to this phone.
-/// Only sent to PCs that list FEATURE_PICK_FILES.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_homeport_Core_pickFiles<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
-    if let Some(s) = unsafe { session(s) } {
-        s.pick_files();
-    }
-}
-
 /// Cancels a file transfer by its id (see Event.Transfer), incoming or outgoing.
 /// The side that cancels is told "Cancelled"; does nothing when it is already over.
 #[unsafe(no_mangle)]

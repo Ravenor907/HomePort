@@ -1195,11 +1195,6 @@ impl Session {
         }
     }
 
-    /// Asks the PC to open its file picker and send what is chosen to this phone.
-    pub fn pick_files(&self) {
-        self.send(ClientMsg::PickFiles);
-    }
-
     pub fn disconnect(self) {
         self.send(ClientMsg::Bye);
         // Fetching stops first: a phone that is leaving must not keep taking and

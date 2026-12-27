@@ -282,10 +282,6 @@ pub enum ClientMsg {
     MicStart { sample_rate: u32, channels: u8 },
     /// Stop passing the phone's microphone to the PC. Added in 0.16.
     MicStop,
-    /// The phone asks the PC to open its file picker and send what is chosen
-    /// back to this phone. Only sent to PCs with [`features::PICK_FILES`].
-    /// Added in 0.21.
-    PickFiles,
 }
 
 /// Shortcuts the phone or another PC can ask for from a menu, for keys that are
@@ -410,10 +406,6 @@ pub mod features {
     pub const TEXT_FOCUS: u32 = 4;
     /// The PC takes [`super::ClientMsg::MicStart`], [`super::ClientMsg::MicStop`] and [`super::DATAGRAM_MIC`]. Added in 0.16.
     pub const MIC: u32 = 8;
-    /// The PC takes [`super::ClientMsg::PickFiles`]: it can open its file picker
-    /// and send what is chosen to the phone that asked. Only set when that can
-    /// work (not in Game Mode, not with the test picture). Added in 0.21.
-    pub const PICK_FILES: u32 = 16;
 }
 
 /// One of the PC's screens.
@@ -1347,20 +1339,15 @@ mod tests {
 
     #[test]
     fn fetch_wire_format() {
-        // The new variants stay at the end of their enums, so an older side sees
-        // their numbers as unknown and skips them instead of misreading them.
-        let mic_stop = postcard::to_stdvec(&ClientMsg::MicStop).unwrap();
-        let pick = postcard::to_stdvec(&ClientMsg::PickFiles).unwrap();
-        assert_eq!(pick[0], mic_stop[0] + 1, "PickFiles must stay right after MicStop");
-        assert_eq!(pick.len(), 1);
+        // The new variant stays at the end of its enum, so an older phone sees
+        // its number as unknown and skips it instead of misreading it.
         let clip = postcard::to_stdvec(&HostMsg::ClipboardState { on: false }).unwrap();
         let waiting = postcard::to_stdvec(&HostMsg::FilesWaiting { count: 2 }).unwrap();
         assert_eq!(waiting[0], clip[0] + 1, "FilesWaiting must stay right after ClipboardState");
         // postcard writes the count as a varint right after the variant byte.
         assert_eq!(&waiting[1..], &postcard::to_stdvec(&2u32).unwrap()[..]);
-        // The new bits don't clash with the ones before them.
+        // The new bit doesn't clash with the ones before it.
         assert_eq!(caps::FETCH & (caps::WAKE_INFO | caps::MUTE_PC_SPEAKERS | caps::HOST_FEATURES | caps::TEXT_FOCUS | caps::CLIPBOARD_STATE), 0);
-        assert_eq!(features::PICK_FILES & (features::GAMEPADS | features::SCREENS | features::TEXT_FOCUS | features::MIC), 0);
     }
 
     #[tokio::test]
@@ -1401,18 +1388,16 @@ mod tests {
         assert!(e.is::<UnknownMsg>());
         let OldHost::Welcome { host_name } = read_msg_lenient::<_, OldHost>(&mut b).await.unwrap().unwrap();
         assert_eq!(host_name, "pc");
-        // The variants added in 0.21 are understood now and round-trip. A number
+        // The variant added in 0.21 is understood now and round-trips. A number
         // past the last known one is still an unknown message that is skipped, so
         // an older side never misreads a newer message as something else.
         let (mut a, mut b) = tokio::io::duplex(1 << 16);
-        write_msg(&mut a, &ClientMsg::PickFiles).await.unwrap();
         write_msg(&mut a, &HostMsg::FilesWaiting { count: 3 }).await.unwrap();
-        let mut unknown = postcard::to_stdvec(&ClientMsg::PickFiles).unwrap();
+        let mut unknown = postcard::to_stdvec(&ClientMsg::MicStop).unwrap();
         unknown[0] = 200;
         a.write_all(&(unknown.len() as u32).to_le_bytes()).await.unwrap();
         a.write_all(&unknown).await.unwrap();
         drop(a);
-        assert_eq!(read_client_msg_lenient(&mut b).await.unwrap(), Some(ClientMsg::PickFiles));
         assert_eq!(read_msg_lenient::<_, HostMsg>(&mut b).await.unwrap(), Some(HostMsg::FilesWaiting { count: 3 }));
         assert!(read_client_msg_lenient(&mut b).await.unwrap_err().is::<UnknownMsg>());
     }

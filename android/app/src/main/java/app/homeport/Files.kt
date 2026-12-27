@@ -1,7 +1,9 @@
 package app.homeport
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,10 +13,31 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import android.webkit.MimeTypeMap
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import java.io.File
 
 /** A file ready for the Rust core: an open descriptor it takes over, plus its name and size. */
 class Outgoing(val fd: Int, val name: String, val size: Long)
+
+/**
+ * Choosing files to send: asks once whether Homeport may show how they are doing
+ * (whatever the answer, sending goes on), then opens the phone's own file picker.
+ * To be made together with its screen, not later.
+ */
+class FilePicker(private val screen: ComponentActivity, picked: (List<Uri>) -> Unit) {
+    private val choose = screen.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked(it) }
+    private val askNotify = screen.registerForActivityResult(ActivityResultContracts.RequestPermission()) { choose.launch(ANY) }
+
+    fun open() {
+        val ask = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(screen, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (ask) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else choose.launch(ANY)
+    }
+
+    private companion object { val ANY = arrayOf("*/*") }
+}
 
 object Files {
     /** Opens a picked or shared file for sending, or null if it can't be read. */

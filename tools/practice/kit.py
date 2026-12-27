@@ -295,12 +295,18 @@ class Phone:
 
 
 def read_spot(pic, text):
-    """Where `text` stands in a picture (read with tesseract): the middle of its first word, or None. For what the screen reader can't see: the PC's menus, and a notification that never stops moving."""
-    rows = csv.DictReader(io.StringIO(sh(["tesseract", pic, "-", "--psm", "11", "tsv"], 60)[1]), delimiter="\t", quoting=csv.QUOTE_NONE)
-    words = [w for w in rows if (w["text"] or "").strip()]; want = text.split()
-    for a in range(len(words)):
-        got = words[a:a + len(want)]
-        if [w["text"] for w in got] == want: return int(got[0]["left"]) + int(got[0]["width"]) // 2, int(got[0]["top"]) + int(got[0]["height"]) // 2
+    """Where `text` stands in a picture (read with tesseract): the middle of its first word, or None. For what the screen reader can't see: the PC's windows, and a notification that never stops moving."""
+    from PIL import Image, ImageOps
+    want, big = text.split(), pic + ".big.png"
+    for light in (False, True):      # dark letters first, then light ones on a coloured button
+        im = Image.open(pic).convert("L"); im = ImageOps.invert(im).point(lambda v: 0 if v < 60 else 255) if light else im
+        im.resize((im.width * 2, im.height * 2)).save(big)
+        rows = csv.DictReader(io.StringIO(sh(["tesseract", big, "-", "--psm", "11", "tsv"], 90)[1]), delimiter="\t", quoting=csv.QUOTE_NONE)
+        words = [w for w in rows if (w["text"] or "").strip()]; os.remove(big)
+        for a in range(len(words)):
+            got = words[a:a + len(want)]
+            if [w["text"].rstrip(".…") for w in got] == [w.rstrip(".…") for w in want]:
+                return tuple((int(got[0][s]) + int(got[0][d]) // 2) // 2 for s, d in (("left", "width"), ("top", "height")))
     return None
 
 
