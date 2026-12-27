@@ -130,23 +130,17 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
         }
         Request::SendFiles { paths } => {
             anyhow::ensure!(server.has_session(), "No phone is connected.");
+            if paths.is_empty() {
+                // The PC's own window: the same picker, one at a time, as a phone
+                // that asks. What is chosen goes to the phone connected.
+                server.pick_and_send();
+                return Ok(Reply::Ok);
+            }
             let server = server.clone();
-            // Picking and sending can take a while: reply now, report in the activity list.
+            // Sending can take a while: reply now, report in the activity list.
+            let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
             tokio::spawn(async move {
-                let paths = if paths.is_empty() {
-                    match crate::files::pick().await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            server.event(format!("Couldn't open the file picker: {e:#}"));
-                            return;
-                        }
-                    }
-                } else {
-                    paths.into_iter().map(std::path::PathBuf::from).collect()
-                };
-                if !paths.is_empty()
-                    && let Err(e) = server.send_files(paths).await
-                {
+                if let Err(e) = server.send_files(paths).await {
                     server.event(format!("Couldn't send files: {e:#}"));
                 }
             });

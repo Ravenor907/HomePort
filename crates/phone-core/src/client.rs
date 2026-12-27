@@ -671,12 +671,14 @@ impl Client {
         let files = {
             let (fconn, tx, ids, cancels) = (conn.clone(), ev_tx.clone(), next_id.clone(), cancels.clone());
             self.rt.spawn(async move {
+                // Each file's receiving task, so the end can wait for them all.
+                let mut receiving = tokio::task::JoinSet::new();
                 // Why the connection ended: empty when the PC was simply done.
                 let closed = loop {
                     match fconn.accept_bi().await {
                         Ok((s, r)) => {
                             let id = ids.fetch_add(1, Ordering::Relaxed);
-                            tokio::spawn(receive_file(id, s, r, cache_dir.clone(), tx.clone(), cancels.clone()));
+                            receiving.spawn(receive_file(id, s, r, cache_dir.clone(), tx.clone(), cancels.clone()));
                         }
                         Err(e) => {
                             // The PC is done (it closed with code 0), it doesn't know
@@ -693,6 +695,9 @@ impl Client {
                         }
                     }
                 };
+                // The end comes only after every file has been said (TransferDone),
+                // so a file in flight when the PC died is heard of before the end.
+                while receiving.join_next().await.is_some() {}
                 let _ = tx.send(Event::Closed(closed)).await;
             })
         };
@@ -853,6 +858,10 @@ async fn store_file(recv: &mut RecvStream, dir: &PathBuf, path: &PathBuf, size: 
                     }
                     return Ok(FileOutcome::Failed(anyhow::anyhow!("the PC reset the stream")));
                 }
+                // The connection broke mid-way: plain words, not the library's.
+                Err(ReadError::ConnectionLost(_)) => {
+                    return Ok(FileOutcome::Failed(anyhow::anyhow!("The connection to the PC was lost.")));
+                }
                 Err(e) => return Ok(FileOutcome::Failed(anyhow::anyhow!("{e}"))),
             }
         }
@@ -876,39 +885,65 @@ async fn send_one(
     progress: &mut Progress,
 ) -> FileOutcome {
     use tokio::io::AsyncReadExt;
-    if proto::write_msg(send, &FileOffer { name: name.to_string(), size }).await.is_err() {
-        return FileOutcome::Failed(anyhow::anyhow!("the PC couldn't be reached"));
-    }
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut done = 0u64;
-    while done < size {
-        let want = ((size - done).min(buf.len() as u64)) as usize;
-        let n = match data.read(&mut buf[..want]).await {
-            Ok(0) => break, // the file ended early
-            Ok(n) => n,
-            Err(e) => return FileOutcome::Failed(anyhow::anyhow!("{e}")),
-        };
-        match send.write_all(&buf[..n]).await {
-            Ok(()) => {}
-            // The PC stopped the stream: with the agreed code it cancelled.
-            Err(WriteError::Stopped(code)) => {
-                if code == proto::CANCEL_CODE.into() {
-                    return FileOutcome::CancelledByPeer;
+    // Offer and bytes. A cancel by the PC ends it at once; anything that cuts
+    // sending short may still get a reason from the PC's reply, so don't give up
+    // on the first failure.
+    enum Cut { CancelledByPeer, Failed(anyhow::Error) }
+    let sent: Result<(), Cut> = async {
+        proto::write_msg(send, &FileOffer { name: name.to_string(), size })
+            .await
+            .map_err(|e| Cut::Failed(anyhow::anyhow!("{e}")))?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut done = 0u64;
+        while done < size {
+            let want = ((size - done).min(buf.len() as u64)) as usize;
+            let n = match data.read(&mut buf[..want]).await {
+                Ok(0) => return Err(Cut::Failed(anyhow::anyhow!("the file ended early"))),
+                Ok(n) => n,
+                Err(e) => return Err(Cut::Failed(anyhow::anyhow!("{e}"))),
+            };
+            match send.write_all(&buf[..n]).await {
+                Ok(()) => {}
+                // The PC stopped the stream: with the agreed code it cancelled.
+                Err(WriteError::Stopped(code)) if code == proto::CANCEL_CODE.into() => {
+                    return Err(Cut::CancelledByPeer);
                 }
-                return FileOutcome::Failed(anyhow::anyhow!("the PC stopped the stream"));
+                Err(WriteError::Stopped(_)) => return Err(Cut::Failed(anyhow::anyhow!("the PC stopped the stream"))),
+                // The connection broke mid-way: plain words, not the library's.
+                Err(WriteError::ConnectionLost(_)) => {
+                    return Err(Cut::Failed(anyhow::anyhow!("The connection to the PC was lost.")));
+                }
+                Err(e) => return Err(Cut::Failed(anyhow::anyhow!("{e}"))),
             }
-            Err(e) => return FileOutcome::Failed(anyhow::anyhow!("{e}")),
+            done += n as u64;
+            progress.update(done);
         }
-        done += n as u64;
-        progress.update(done);
+        send.finish().map_err(|e| Cut::Failed(anyhow::anyhow!("{e}")))?;
+        Ok(())
     }
-    let _ = send.finish();
-    // The reply explains a refusal even when sending was cut short.
-    let reply = tokio::time::timeout(Duration::from_secs(600), proto::read_msg::<_, FileReply>(recv)).await;
+    .await;
+
+    // A cancel needs no reply: the PC said it by stopping the stream.
+    if let Err(Cut::CancelledByPeer) = sent {
+        return FileOutcome::CancelledByPeer;
+    }
+
+    // The reply explains a refusal even when sending was cut short, so wait for
+    // it: a long wait when the send went fine, only a few seconds when cut short.
+    let wait = if sent.is_ok() { 600 } else { 3 };
+    let reply = tokio::time::timeout(Duration::from_secs(wait), proto::read_msg::<_, FileReply>(recv)).await;
     match reply {
-        Ok(Ok(Some(FileReply::Saved { name }))) => FileOutcome::Done(name),
+        Ok(Ok(Some(FileReply::Saved { name }))) => match sent {
+            Ok(()) => FileOutcome::Done(name),
+            Err(Cut::Failed(e)) => FileOutcome::Failed(e),
+            Err(Cut::CancelledByPeer) => FileOutcome::CancelledByPeer,
+        },
         Ok(Ok(Some(FileReply::Refused { reason }))) => FileOutcome::Failed(anyhow::anyhow!("{reason}")),
-        _ => FileOutcome::Failed(anyhow::anyhow!("the other side didn't confirm the file")),
+        _ => match sent {
+            Ok(()) => FileOutcome::Failed(anyhow::anyhow!("the other side didn't confirm the file")),
+            Err(Cut::Failed(e)) => FileOutcome::Failed(e),
+            Err(Cut::CancelledByPeer) => FileOutcome::CancelledByPeer,
+        },
     }
 }
 
@@ -1064,7 +1099,20 @@ impl Session {
             }
             let mut progress = Progress::new(&tx, id, false, &name, size);
             progress.update(0);
-            let _turn = turn.lock().await;
+            // Wait for the turn, but a cancel ends it at once even while waiting,
+            // so a file cancelled before its turn never reaches the PC.
+            let turn_fut = turn.lock();
+            tokio::pin!(turn_fut);
+            let _turn = tokio::select! {
+                g = &mut turn_fut => g,
+                _ = crx.recv() => {
+                    if let Ok(mut c) = cancels.lock() {
+                        c.remove(&id);
+                    }
+                    let _ = tx.send(Event::TransferDone { id, incoming: false, name, ok: false, detail: "Cancelled".to_string() }).await;
+                    return;
+                }
+            };
             let mut f = tokio::fs::File::from_std(file);
             // Offer and bytes on a fresh stream, but stop at once if the app
             // cancels or the PC stops the stream.
@@ -1115,14 +1163,17 @@ impl Session {
 
     pub fn disconnect(self) {
         self.send(ClientMsg::Bye);
+        // Stop the background receiving first: a phone that is leaving must not
+        // keep taking and confirming files the PC is still sending. The PC then
+        // sees those files cut short and puts them back for the next fetch.
+        for t in &self.tasks {
+            t.abort();
+        }
         let conn = self.conn.clone();
         self.handle.block_on(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
             conn.close(0u32.into(), b"bye");
         });
-        for t in &self.tasks {
-            t.abort();
-        }
     }
 }
 
