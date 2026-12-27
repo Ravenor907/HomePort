@@ -6,9 +6,8 @@ use homeport_proto::{
     self as proto, ActionReply, ActionRequest, ClientMsg, Codec, FileOffer, FileReply, HelperStatus, HostMsg, InputEvent,
     PairRequest, PairResponse, PairingCode, PcAction, WakeReply, WakeRequest,
 };
-use iroh::endpoint::{Connection, ReadError, RecvStream, SendStream, WriteError};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, SecretKey};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -16,7 +15,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 pub struct Client {
     rt: Runtime,
@@ -426,6 +425,17 @@ impl Client {
         self.rt.spawn(async move { ep.network_change().await });
     }
 
+    /// Connects to the PC for one purpose (`alpn`), giving up after `limit`.
+    fn reach(&self, host_id: &str, alpn: &[u8], limit: Duration) -> Result<Connection> {
+        let host = EndpointId::from_str(host_id).context("bad PC id")?;
+        self.rt.block_on(async {
+            tokio::time::timeout(limit, self.endpoint.connect(host, alpn))
+                .await
+                .context("couldn't reach the PC (is it on, and is Homeport running?)")?
+                .context("the PC refused the connection")
+        })
+    }
+
     pub fn connect(&self, host_id: &str, opts: ConnectOptions) -> Result<Session> {
         self.connect_within(host_id, opts, Duration::from_secs(30))
     }
@@ -433,15 +443,9 @@ impl Client {
     /// The same, giving up after `limit`. A try given up on is really over: one left
     /// hanging would get through later and take the PC away from the session that did.
     pub fn connect_within(&self, host_id: &str, opts: ConnectOptions, limit: Duration) -> Result<Session> {
-        let host = EndpointId::from_str(host_id).context("bad PC id")?;
+        let conn = self.reach(host_id, proto::ALPN_SESSION, limit)?;
         let (ev_tx, ev_rx) = mpsc::channel::<Event>(32);
         let (in_tx, mut in_rx) = mpsc::unbounded_channel::<ClientMsg>();
-        let conn = self.rt.block_on(async {
-            tokio::time::timeout(limit, self.endpoint.connect(host, proto::ALPN_SESSION))
-                .await
-                .context("couldn't reach the PC (is it on, and is Homeport running?)")?
-                .context("the PC refused the connection")
-        })?;
         let (mut ctl_send, mut ctl_recv) = self.rt.block_on(conn.open_bi())?;
         self.rt.block_on(proto::write_msg(
             &mut ctl_send,
@@ -554,15 +558,8 @@ impl Client {
                     }
                     Ok(None) => break ("The PC ended the session.".into(), false),
                     Err(e) => {
-                        break match rconn.close_reason() {
-                            Some(iroh::endpoint::ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"not paired" => {
-                                ("This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".into(), false)
-                            }
-                            _ => {
-                                tracing::info!("connection lost: {e:#}");
-                                ("The connection to the PC was lost. It may be asleep, off, or out of reach.".into(), true)
-                            }
-                        };
+                        tracing::info!("connection over: {e:#}");
+                        break why_closed(rconn.close_reason().as_ref());
                     }
                 }
             };
@@ -571,14 +568,14 @@ impl Client {
 
         // Files from the PC arrive on new two-way streams.
         let next_id = Arc::new(AtomicU32::new(1));
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
+        let cancel = broadcast::Sender::new(8);
         let files = {
-            let (fconn, tx, ids, cancels) = (conn.clone(), ev_tx.clone(), next_id.clone(), cancels.clone());
+            let (fconn, tx, ids, cancel) = (conn.clone(), ev_tx.clone(), next_id.clone(), cancel.clone());
             let dir = opts.cache_dir.join("incoming");
             self.rt.spawn(async move {
                 while let Ok((s, r)) = fconn.accept_bi().await {
                     let id = ids.fetch_add(1, Ordering::Relaxed);
-                    tokio::spawn(receive_file(id, s, r, dir.clone(), tx.clone(), cancels.clone()));
+                    tokio::spawn(receive_file(id, s, r, dir.clone(), tx.clone(), cancel.subscribe()));
                 }
             })
         };
@@ -649,7 +646,7 @@ impl Client {
             conn,
             next_id,
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
-            cancels,
+            cancel,
             tasks: vec![writer, reader, video, files, sound],
             fetching: None,
             host_can,
@@ -657,121 +654,69 @@ impl Client {
         })
     }
 
-    /// Connects only to send files (the Share menu): no picture, no control.
+    /// Connects only to send files: no picture, no control.
     pub fn connect_files(&self, host_id: &str) -> Result<Session> {
-        let host = EndpointId::from_str(host_id).context("bad PC id")?;
-        let conn = self.rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_FILES))
-                .await
-                .context("couldn't reach the PC (is it on, and is Homeport running?)")?
-                .context("the PC refused the connection")
-        })?;
-        let (ev_tx, ev_rx) = mpsc::channel::<Event>(32);
-        let (in_tx, _) = mpsc::unbounded_channel::<ClientMsg>();
-        Ok(Session {
-            handle: self.rt.handle().clone(),
-            events: Mutex::new(ev_rx),
-            ev_tx,
-            cursor: Arc::new(LatestCursor::default()),
-            audio: Arc::new(AudioQueue::default()),
-            input: in_tx,
-            conn,
-            next_id: Arc::new(AtomicU32::new(1)),
-            send_turn: Arc::new(tokio::sync::Mutex::new(())),
-            cancels: Arc::new(Mutex::new(HashMap::new())),
-            tasks: vec![],
-            fetching: None,
-            host_can: Default::default(),
-            started: Instant::now(),
-        })
+        Ok(self.files_session(self.reach(host_id, proto::ALPN_FILES, Duration::from_secs(30))?, None))
     }
 
-    /// Connects on the PC's own file-fetch connection ([`proto::ALPN_FETCH`]) and
-    /// stores the files waiting for this phone, one after another. The same
-    /// [`Event::Transfer`] and [`Event::TransferDone`] events arrive as over a
-    /// session; at the end comes [`Event::Closed`], empty when the PC was simply
-    /// done, or plain words if the connection was lost.
-    pub fn fetch_files(&self, host_id: &str, cache_dir: PathBuf) -> Result<Session> {
-        let host = EndpointId::from_str(host_id).context("bad PC id")?;
-        let conn = self.rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, proto::ALPN_FETCH))
-                .await
-                .context("couldn't reach the PC (is it on, and is Homeport running?)")?
-                .context("the PC refused the connection")
-        })?;
+    /// Connects only to fetch the files waiting for this phone ([`proto::ALPN_FETCH`]) and stores
+    /// them in `dir`. The same events arrive as over a session; at the end comes
+    /// [`Event::Closed`], empty when the PC was simply done.
+    pub fn fetch_files(&self, host_id: &str, dir: PathBuf) -> Result<Session> {
+        Ok(self.files_session(self.reach(host_id, proto::ALPN_FETCH, Duration::from_secs(30))?, Some(dir)))
+    }
+
+    /// A session that carries files only; with `fetch_into` it stores what the PC sends.
+    fn files_session(&self, conn: Connection, fetch_into: Option<PathBuf>) -> Session {
         let (ev_tx, ev_rx) = mpsc::channel::<Event>(32);
-        let (in_tx, _) = mpsc::unbounded_channel::<ClientMsg>();
         let next_id = Arc::new(AtomicU32::new(1));
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        // The PC opens a new two-way stream per waiting file; store each one.
-        let files = {
-            let (fconn, tx, ids, cancels) = (conn.clone(), ev_tx.clone(), next_id.clone(), cancels.clone());
+        let cancel = broadcast::Sender::new(8);
+        let fetching = fetch_into.map(|dir| {
+            let (conn, tx, ids, cancel) = (conn.clone(), ev_tx.clone(), next_id.clone(), cancel.clone());
             self.rt.spawn(async move {
-                // Each file's receiving task, so the end can wait for them all.
                 let mut receiving = tokio::task::JoinSet::new();
-                // Why the connection ended (empty when the PC was simply done), and whether it broke.
                 let (closed, lost) = loop {
-                    match fconn.accept_bi().await {
+                    match conn.accept_bi().await {
                         Ok((s, r)) => {
                             let id = ids.fetch_add(1, Ordering::Relaxed);
-                            receiving.spawn(receive_file(id, s, r, cache_dir.clone(), tx.clone(), cancels.clone()));
+                            receiving.spawn(receive_file(id, s, r, dir.clone(), tx.clone(), cancel.subscribe()));
                         }
-                        Err(e) => {
-                            // The PC is done (it closed with code 0), it doesn't know
-                            // this phone, or the connection was lost.
-                            break match &e {
-                                iroh::endpoint::ConnectionError::ApplicationClosed(c) if &c.reason[..] == b"done" => {
-                                    (String::new(), false)
-                                }
-                                iroh::endpoint::ConnectionError::ApplicationClosed(c) if &c.reason[..] == b"not paired" => {
-                                    ("This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".to_string(), false)
-                                }
-                                _ => ("The connection to the PC was lost. It may be asleep, off, or out of reach.".to_string(), true),
-                            };
-                        }
+                        Err(e) => break why_closed(Some(&e)),
                     }
                 };
-                // The end comes only after every file has been said (TransferDone),
-                // so a file in flight when the PC died is heard of before the end.
+                // A file in flight when the PC died is heard of before the end.
                 while receiving.join_next().await.is_some() {}
                 let _ = tx.send(Event::Closed(closed, lost)).await;
             })
-        };
-        Ok(Session {
+        });
+        Session {
             handle: self.rt.handle().clone(),
             events: Mutex::new(ev_rx),
             ev_tx,
             cursor: Arc::new(LatestCursor::default()),
             audio: Arc::new(AudioQueue::default()),
-            input: in_tx,
+            input: mpsc::unbounded_channel().0,
             conn,
             next_id,
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
-            cancels,
+            cancel,
             tasks: vec![],
-            fetching: Some(files),
+            fetching,
             host_can: Default::default(),
             started: Instant::now(),
-        })
+        }
     }
 }
 
-/// Live transfers the app can cancel, by transfer id. Each holds the sender end
-/// of that transfer's cancel signal; the transfer task holds the receiver.
-type Cancels = Arc<Mutex<HashMap<u32, mpsc::UnboundedSender<()>>>>;
-
-/// How a file transfer ended.
-enum FileOutcome {
-    /// Finished; holds where a received file was stored, or the name an outgoing
-    /// one was saved under.
-    Done(String),
-    /// The app cancelled it ([`Session::cancel`]).
-    CancelledLocally,
-    /// The other side cancelled it: the stream was reset or stopped with the
-    /// agreed [`proto::CANCEL_CODE`].
-    CancelledByPeer,
-    /// Failed some other way.
-    Failed(anyhow::Error),
+/// Why a connection ended, in words for the person, and whether it broke (the app may try again).
+fn why_closed(e: Option<&ConnectionError>) -> (String, bool) {
+    match e {
+        Some(ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"done" => (String::new(), false),
+        Some(ConnectionError::ApplicationClosed(c)) if &c.reason[..] == b"not paired" => {
+            ("This PC doesn't know this phone (it isn't paired, or it was removed on the PC). Pair it again.".into(), false)
+        }
+        _ => ("The connection to the PC was lost. It may be asleep, off, or out of reach.".into(), true),
+    }
 }
 
 /// Reports a transfer's progress a few times a second.
@@ -800,188 +745,47 @@ impl Progress {
 }
 
 /// Stores one file from the PC in `dir` (the app then moves it to Downloads).
-/// The app can cancel it by its id with [`Session::cancel`]; the PC can cancel it
-/// by resetting the stream with [`proto::CANCEL_CODE`]. Either way nothing is left
-/// half-finished and the PC moves on to the next file.
 async fn receive_file(
     id: u32,
     mut send: SendStream,
     mut recv: RecvStream,
     dir: PathBuf,
     tx: mpsc::Sender<Event>,
-    cancels: Cancels,
+    cancel: broadcast::Receiver<u32>,
 ) {
-    let (ctx, mut crx) = mpsc::unbounded_channel::<()>();
-    if let Ok(mut c) = cancels.lock() {
-        c.insert(id, ctx);
-    }
     let offer = match tokio::time::timeout(Duration::from_secs(20), proto::read_msg::<_, FileOffer>(&mut recv)).await {
         Ok(Ok(Some(o))) => o,
-        _ => {
-            if let Ok(mut c) = cancels.lock() {
-                c.remove(&id);
-            }
-            return;
-        }
+        _ => return,
     };
     let name = proto::clean_file_name(&offer.name);
     let path = dir.join(id.to_string());
     let mut progress = Progress::new(&tx, id, true, &name, offer.size);
     progress.update(0);
-
-    // Copy the bytes, but stop at once if the app cancels or the PC resets.
-    let outcome = tokio::select! {
-        o = store_file(&mut recv, &dir, &path, offer.size, &mut progress) => o,
-        _ = crx.recv() => FileOutcome::CancelledLocally,
+    let store = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        let mut f = tokio::fs::File::create(&path).await?;
+        proto::copy_exact(&mut recv, &mut f, offer.size, |d| progress.update(d)).await?;
+        f.sync_all().await?;
+        Ok(())
     };
-    if let Ok(mut c) = cancels.lock() {
-        c.remove(&id);
-    }
-
-    let (ok, detail) = match outcome {
-        FileOutcome::Done(p) => {
-            let _ = proto::write_msg(&mut send, &FileReply::Saved { name: name.clone() }).await;
-            let _ = send.finish();
-            (true, p)
-        }
-        // The app cancelled: tell the PC to stop sending, so it learns too.
-        FileOutcome::CancelledLocally => {
+    let r = tokio::select! {
+        r = store => r.map_err(|e| proto::why_stopped(e, proto::CANCELLED_ON_PC)),
+        _ = proto::cancelled(cancel, id) => Err(proto::CANCELLED.to_string()),
+    };
+    let reply = match &r {
+        Ok(()) => FileReply::Saved { name: name.clone() },
+        Err(why) => {
             let _ = tokio::fs::remove_file(&path).await;
-            let _ = recv.stop(proto::CANCEL_CODE.into());
-            let _ = proto::write_msg(&mut send, &FileReply::Refused { reason: "Cancelled".into() }).await;
-            let _ = send.finish();
-            (false, "Cancelled".to_string())
+            FileReply::Refused { reason: proto::refusal("phone", why) }
         }
-        // The PC cancelled: it reset the stream with the agreed code.
-        FileOutcome::CancelledByPeer => {
-            let _ = tokio::fs::remove_file(&path).await;
-            let _ = recv.stop(proto::CANCEL_CODE.into());
-            let _ = proto::write_msg(&mut send, &FileReply::Refused { reason: "Cancelled on the PC".into() }).await;
-            let _ = send.finish();
-            (false, "Cancelled on the PC".to_string())
-        }
-        FileOutcome::Failed(e) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            let _ = proto::write_msg(&mut send, &FileReply::Refused { reason: format!("The phone couldn't save {name}: {e:#}") }).await;
-            let _ = send.finish();
-            (false, format!("{e:#}"))
-        }
+    };
+    let _ = proto::write_msg(&mut send, &reply).await;
+    let _ = send.finish();
+    let (ok, detail) = match r {
+        Ok(()) => (true, path.to_string_lossy().into_owned()),
+        Err(why) => (false, why),
     };
     let _ = tx.send(Event::TransferDone { id, incoming: true, name, ok, detail }).await;
-}
-
-/// Reads `size` bytes from the PC into `path`, reporting progress. A reset by the
-/// PC with the agreed code means the PC cancelled, not that the connection was lost.
-async fn store_file(recv: &mut RecvStream, dir: &PathBuf, path: &PathBuf, size: u64, progress: &mut Progress) -> FileOutcome {
-    use tokio::io::AsyncWriteExt;
-    let copy = async {
-        tokio::fs::create_dir_all(dir).await?;
-        let mut f = tokio::fs::File::create(path).await?;
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut done = 0u64;
-        while done < size {
-            let want = ((size - done).min(buf.len() as u64)) as usize;
-            match recv.read(&mut buf[..want]).await {
-                Ok(Some(n)) => {
-                    f.write_all(&buf[..n]).await?;
-                    done += n as u64;
-                    progress.update(done);
-                }
-                // The PC stopped before the file was complete.
-                Ok(None) => return Err(anyhow::anyhow!("the PC stopped sending early")),
-                Err(ReadError::Reset(code)) => {
-                    if code == proto::CANCEL_CODE.into() {
-                        return Ok(FileOutcome::CancelledByPeer);
-                    }
-                    return Ok(FileOutcome::Failed(anyhow::anyhow!("the PC reset the stream")));
-                }
-                // The connection broke mid-way: plain words, not the library's.
-                Err(ReadError::ConnectionLost(_)) => {
-                    return Ok(FileOutcome::Failed(anyhow::anyhow!("The connection to the PC was lost.")));
-                }
-                Err(e) => return Ok(FileOutcome::Failed(anyhow::anyhow!("{e}"))),
-            }
-        }
-        f.sync_all().await?;
-        Ok(FileOutcome::Done(path.to_string_lossy().into_owned()))
-    };
-    match copy.await {
-        Ok(o) => o,
-        Err(e) => FileOutcome::Failed(e),
-    }
-}
-
-/// Sends one file to the PC: the offer, the bytes, then the reply that confirms it.
-/// A stop by the PC with the agreed code means the PC cancelled, not a lost connection.
-async fn send_one(
-    send: &mut SendStream,
-    recv: &mut RecvStream,
-    data: &mut tokio::fs::File,
-    name: &str,
-    size: u64,
-    progress: &mut Progress,
-) -> FileOutcome {
-    use tokio::io::AsyncReadExt;
-    // Offer and bytes. A cancel by the PC ends it at once; anything that cuts
-    // sending short may still get a reason from the PC's reply, so don't give up
-    // on the first failure.
-    enum Cut { CancelledByPeer, Failed(anyhow::Error) }
-    let sent: Result<(), Cut> = async {
-        proto::write_msg(send, &FileOffer { name: name.to_string(), size })
-            .await
-            .map_err(|e| Cut::Failed(anyhow::anyhow!("{e}")))?;
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut done = 0u64;
-        while done < size {
-            let want = ((size - done).min(buf.len() as u64)) as usize;
-            let n = match data.read(&mut buf[..want]).await {
-                Ok(0) => return Err(Cut::Failed(anyhow::anyhow!("the file ended early"))),
-                Ok(n) => n,
-                Err(e) => return Err(Cut::Failed(anyhow::anyhow!("{e}"))),
-            };
-            match send.write_all(&buf[..n]).await {
-                Ok(()) => {}
-                // The PC stopped the stream: with the agreed code it cancelled.
-                Err(WriteError::Stopped(code)) if code == proto::CANCEL_CODE.into() => {
-                    return Err(Cut::CancelledByPeer);
-                }
-                Err(WriteError::Stopped(_)) => return Err(Cut::Failed(anyhow::anyhow!("the PC stopped the stream"))),
-                // The connection broke mid-way: plain words, not the library's.
-                Err(WriteError::ConnectionLost(_)) => {
-                    return Err(Cut::Failed(anyhow::anyhow!("The connection to the PC was lost.")));
-                }
-                Err(e) => return Err(Cut::Failed(anyhow::anyhow!("{e}"))),
-            }
-            done += n as u64;
-            progress.update(done);
-        }
-        send.finish().map_err(|e| Cut::Failed(anyhow::anyhow!("{e}")))?;
-        Ok(())
-    }
-    .await;
-
-    // A cancel needs no reply: the PC said it by stopping the stream.
-    if let Err(Cut::CancelledByPeer) = sent {
-        return FileOutcome::CancelledByPeer;
-    }
-
-    // The reply explains a refusal even when sending was cut short, so wait for
-    // it: a long wait when the send went fine, only a few seconds when cut short.
-    let wait = if sent.is_ok() { 600 } else { 3 };
-    let reply = tokio::time::timeout(Duration::from_secs(wait), proto::read_msg::<_, FileReply>(recv)).await;
-    match reply {
-        Ok(Ok(Some(FileReply::Saved { name }))) => match sent {
-            Ok(()) => FileOutcome::Done(name),
-            Err(Cut::Failed(e)) => FileOutcome::Failed(e),
-            Err(Cut::CancelledByPeer) => FileOutcome::CancelledByPeer,
-        },
-        Ok(Ok(Some(FileReply::Refused { reason }))) => FileOutcome::Failed(anyhow::anyhow!("{reason}")),
-        _ => match sent {
-            Ok(()) => FileOutcome::Failed(anyhow::anyhow!("the other side didn't confirm the file")),
-            Err(Cut::Failed(e)) => FileOutcome::Failed(e),
-            Err(Cut::CancelledByPeer) => FileOutcome::CancelledByPeer,
-        },
-    }
 }
 
 impl Drop for Client {
@@ -1012,8 +816,8 @@ pub struct Session {
     next_id: Arc<AtomicU32>,
     /// Outgoing files go one at a time, in the order they were chosen.
     send_turn: Arc<tokio::sync::Mutex<()>>,
-    /// Live transfers the app can cancel, by id (see [`Session::cancel`]).
-    cancels: Cancels,
+    /// Carries the id of a file to stop (see [`Session::cancel`]).
+    cancel: broadcast::Sender<u32>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// The task that stores files, on a connection only for fetching them.
     fetching: Option<tokio::task::JoinHandle<()>>,
@@ -1125,74 +929,42 @@ impl Session {
     /// The app can cancel it by its id with [`Session::cancel`].
     pub fn send_file(&self, file: std::fs::File, name: &str, size: u64) -> u32 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (conn, tx, turn, cancels) = (self.conn.clone(), self.ev_tx.clone(), self.send_turn.clone(), self.cancels.clone());
+        let (conn, tx, turn, cancel) = (self.conn.clone(), self.ev_tx.clone(), self.send_turn.clone(), self.cancel.subscribe());
         let name = proto::clean_file_name(name);
         let size = match file.metadata() {
             Ok(m) if m.is_file() => m.len(),
             _ => size,
         };
         self.handle.spawn(async move {
-            let (ctx, mut crx) = mpsc::unbounded_channel::<()>();
-            if let Ok(mut c) = cancels.lock() {
-                c.insert(id, ctx);
-            }
             let mut progress = Progress::new(&tx, id, false, &name, size);
             progress.update(0);
-            // Wait for the turn, but a cancel ends it at once even while waiting,
-            // so a file cancelled before its turn never reaches the PC.
-            let turn_fut = turn.lock();
-            tokio::pin!(turn_fut);
-            let _turn = tokio::select! {
-                g = &mut turn_fut => g,
-                _ = crx.recv() => {
-                    if let Ok(mut c) = cancels.lock() {
-                        c.remove(&id);
+            let mut stream = None;
+            let send = async {
+                let _turn = turn.lock().await;
+                let (s, r) = stream.insert(conn.open_bi().await.map_err(|_| anyhow::anyhow!(proto::LOST))?);
+                let mut f = tokio::fs::File::from_std(file);
+                proto::send_file(s, r, |s: &mut SendStream| Ok(s.finish()?), &name, size, &mut f, |d| progress.update(d)).await
+            };
+            let r = tokio::select! {
+                r = send => r.map_err(|e| format!("{e:#}")),
+                _ = proto::cancelled(cancel, id) => {
+                    // Tells the PC that it was cancelled, not cut off.
+                    if let Some((s, _)) = &mut stream {
+                        let _ = s.reset(0u32.into());
                     }
-                    let _ = tx.send(Event::TransferDone { id, incoming: false, name, ok: false, detail: "Cancelled".to_string() }).await;
-                    return;
+                    Err(proto::CANCELLED.to_string())
                 }
             };
-            let mut f = tokio::fs::File::from_std(file);
-            // Offer and bytes on a fresh stream, but stop at once if the app
-            // cancels or the PC stops the stream.
-            let outcome = async {
-                let (mut s, mut r) = match conn.open_bi().await {
-                    Ok(sr) => sr,
-                    Err(e) => return FileOutcome::Failed(anyhow::anyhow!("{e}")),
-                };
-                tokio::select! {
-                    o = send_one(&mut s, &mut r, &mut f, &name, size, &mut progress) => o,
-                    _ = crx.recv() => {
-                        // The app cancelled: end our side and tell the PC to stop.
-                        let _ = s.reset(proto::CANCEL_CODE.into());
-                        let _ = r.stop(proto::CANCEL_CODE.into());
-                        FileOutcome::CancelledLocally
-                    }
-                }
-            }
-            .await;
-            if let Ok(mut c) = cancels.lock() {
-                c.remove(&id);
-            }
-            let (ok, detail) = match outcome {
-                FileOutcome::Done(saved) => (true, saved),
-                FileOutcome::CancelledLocally => (false, "Cancelled".to_string()),
-                FileOutcome::CancelledByPeer => (false, "Cancelled on the PC".to_string()),
-                FileOutcome::Failed(e) => (false, format!("{e:#}")),
-            };
+            let ok = r.is_ok();
+            let detail = r.unwrap_or_else(|why| why);
             let _ = tx.send(Event::TransferDone { id, incoming: false, name, ok, detail }).await;
         });
         id
     }
 
-    /// Cancels a file transfer by its id, incoming or outgoing. The side that
-    /// cancels is told "Cancelled"; the other side learns where it stopped.
-    /// Does nothing when the transfer is already over.
+    /// Cancels a file by its id, whichever way it goes. Does nothing when it is already over.
     pub fn cancel(&self, id: u32) {
-        let tx = self.cancels.lock().ok().and_then(|c| c.get(&id).cloned());
-        if let Some(tx) = tx {
-            let _ = tx.send(());
-        }
+        let _ = self.cancel.send(id);
     }
 
     pub fn disconnect(self) {

@@ -56,15 +56,4 @@ class FrameGateTest {
         val fresh = FrameGate()
         assertFalse(fresh.askDue(nowMs = 99_000))
     }
-
-    @Test
-    fun `reset forgets the wait and the last ask`() {
-        val gate = FrameGate()
-        gate.lost()
-        gate.asked(5_000)
-        gate.reset()
-        assertFalse(gate.waiting)
-        assertFalse(gate.askDue(nowMs = 5_000))
-        assertTrue(gate.accept(keyframe = false))
-    }
 }

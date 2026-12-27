@@ -2,22 +2,20 @@ package app.homeport
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The queue's bookkeeping, the board and the words, all without a phone. */
+/** The board and the words, without a phone. */
 class TransferTest {
 
     // ------------------------------------------------------------- the words --
 
     @Test
     fun `the words a person hears name the file and the PC`() {
-        assertEquals("Sent photo.jpg to Work PC.", TransferWords.sent("photo.jpg", "Work PC"))
-        assertEquals("Sent 12 files to Work PC.", TransferWords.sent(12, "Work PC"))
-        assertEquals("Saved photo.jpg in Downloads/Homeport.", TransferWords.saved("photo.jpg", "Downloads/Homeport"))
-        assertEquals("Saved 3 files in Downloads/Homeport.", TransferWords.saved(3, "Downloads/Homeport"))
-        assertEquals("Cancelled photo.jpg.", TransferWords.cancelled("photo.jpg"))
+        assertEquals("Sent photo.jpg to Work PC.", TransferWords.sent(listOf("photo.jpg"), "Work PC"))
+        assertEquals("Sent 2 files to Work PC.", TransferWords.sent(listOf("a", "b"), "Work PC"))
+        assertEquals("Saved photo.jpg in Downloads/Homeport.", TransferWords.saved(listOf("photo.jpg"), "Downloads/Homeport"))
+        assertEquals("Saved 3 files in Downloads/Homeport.", TransferWords.saved(listOf("a", "b", "c"), "Downloads/Homeport"))
         assertEquals("Cancelled. 1 of 50 files were sent.", TransferWords.cancelled(1, 50))
     }
 
@@ -48,129 +46,21 @@ class TransferTest {
         assertFalse(TransferWords.isLost("the PC refused the connection"))
     }
 
-    // ------------------------------------------------------------- the batch --
-
-    @Test
-    fun `a batch is over when every file had its turn, sent or not`() {
-        val b = Batch(5)
-        b.sent("a"); b.failed("Couldn't send b."); b.skipped()
-        assertFalse(b.over)
-        assertEquals(3, b.finished)
-        b.failed("Couldn't send 2 files.", 2)
-        assertTrue(b.over)
-        assertEquals(1, b.sent)
-        assertEquals(listOf("Couldn't send b.", "Couldn't send 2 files."), b.failures)
-        assertEquals("a", b.onlyName)
-        assertNull("two went: no single name", Batch(2).apply { sent("a"); sent("b") }.onlyName)
-    }
-
-    // ------------------------------------------------------------- the queue --
-
-    @Test
-    fun `one send worker per PC, however many files arrive`() {
-        val q = TransferQueue<String>()
-        assertTrue(q.sendAdded("pc1", listOf("a")))
-        assertFalse("a second file must not start a second worker", q.sendAdded("pc1", listOf("b")))
-        assertEquals("a", q.sendNext("pc1"))
-        assertEquals("b", q.sendNext("pc1"))
-        assertNull(q.sendNext("pc1"))
-        assertFalse(q.sendDone("pc1"))
-        assertTrue(q.idle())
-    }
-
-    @Test
-    fun `files that arrive while a worker winds down get a fresh one`() {
-        val q = TransferQueue<String>()
-        assertTrue(q.sendAdded("pc1", listOf("a")))
-        assertEquals("a", q.sendNext("pc1"))
-        assertNull("the worker sees nothing left", q.sendNext("pc1"))
-        // The file lands after the last take but before the worker is done: the worker
-        // is still on its seat, so no second one starts; the seat passes on when it is done.
-        assertFalse(q.sendAdded("pc1", listOf("b")))
-        assertTrue("a fresh worker must take over", q.sendDone("pc1"))
-        assertEquals("b", q.sendNext("pc1"))
-        assertFalse(q.sendDone("pc1"))
-        assertTrue(q.idle())
-    }
-
-    @Test
-    fun `a file arriving after the worker is done starts its own worker`() {
-        val q = TransferQueue<String>()
-        assertTrue(q.sendAdded("pc1", listOf("a")))
-        assertEquals("a", q.sendNext("pc1"))
-        assertFalse(q.sendDone("pc1"))
-        assertTrue(q.idle())
-        assertTrue(q.sendAdded("pc1", listOf("b")))
-        assertEquals("b", q.sendNext("pc1"))
-        assertFalse(q.sendDone("pc1"))
-        assertTrue(q.idle())
-    }
-
-    @Test
-    fun `PCs do not get in each other's way`() {
-        val q = TransferQueue<String>()
-        assertTrue(q.sendAdded("pc1", listOf("a")))
-        assertTrue("another PC gets its own worker", q.sendAdded("pc2", listOf("b")))
-        assertFalse(q.idle())
-        assertEquals("a", q.sendNext("pc1"))
-        assertEquals("b", q.sendNext("pc2"))
-        q.sendDone("pc1")
-        assertFalse("pc2's worker is still on its seat", q.idle())
-        q.sendDone("pc2")
-        assertTrue(q.idle())
-    }
-
-    @Test
-    fun `an unreachable PC gives its waiting files back`() {
-        val q = TransferQueue<String>()
-        q.sendAdded("pc1", listOf("a", "b", "c"))
-        assertEquals("a", q.sendNext("pc1"))
-        assertEquals(2, q.waiting())
-        assertEquals(listOf("b", "c"), q.sendDrop("pc1"))
-        assertEquals(0, q.waiting())
-        assertFalse(q.sendDone("pc1"))
-        assertTrue(q.idle())
-    }
-
-    @Test
-    fun `one fetch worker per PC, and files asked for meanwhile get a round`() {
-        val q = TransferQueue<String>()
-        assertTrue(q.fetchAdded("pc1"))
-        assertFalse("a second ask must not start a second worker", q.fetchAdded("pc1"))
-        assertTrue("the ask that landed mid-round must be answered", q.fetchDone("pc1"))
-        assertFalse("the fresh worker is still on its seat", q.idle())
-        assertFalse(q.fetchDone("pc1"))
-        assertTrue(q.idle())
-    }
-
-    @Test
-    fun `a fetch arriving while a fetch worker winds down gets a round of its own`() {
-        val q = TransferQueue<String>()
-        assertTrue(q.fetchAdded("pc1"))        // worker up
-        assertFalse(q.fetchAdded("pc1"))       // asked: the worker is up, no second one
-        assertTrue(q.fetchDone("pc1"))         // the ask gets a fresh worker
-        assertFalse("the fresh worker holds the seat", q.fetchAdded("pc1"))
-        assertTrue(q.fetchDone("pc1"))         // that ask gets a fresh worker too
-        assertFalse(q.fetchDone("pc1"))
-        assertTrue(q.idle())
-    }
-
     // -------------------------------------------------------------- the board --
 
-    private fun item(key: String, done: Long = 0, total: Long = 100) =
-        BoardItem(key, "Work PC", "photo.jpg", false, done, total, 7L, key.hashCode())
+    private fun item(id: Int, session: Long = 7L) = BoardItem("Work PC", "photo.jpg", false, 0, 100, session, id)
+    private fun ids() = TransferBoard.list().map { it.id }
 
     @Test
     fun `the board holds what is on its way and updates it`() {
-        TransferBoard.put(item("k1", 0, 100))
-        TransferBoard.put(item("k2", 0, 50))
-        assertEquals(2, TransferBoard.list().size)
-        TransferBoard.progress("k1", 40, 100)
-        assertEquals(40L, TransferBoard.get("k1")!!.done)
-        TransferBoard.remove("k1")
-        assertNull(TransferBoard.get("k1"))
-        assertEquals(1, TransferBoard.list().size)
-        TransferBoard.remove("k2")
+        TransferBoard.put(item(1))
+        TransferBoard.put(item(2))
+        TransferBoard.put(item(1).copy(done = 40))
+        assertEquals("the same file moves on, it is not a new one", listOf(1, 2), ids())
+        assertEquals(40, TransferBoard.list()[0].percent)
+        TransferBoard.remove(7L, 1)
+        assertEquals(listOf(2), ids())
+        TransferBoard.remove(7L, 2)
         assertTrue(TransferBoard.list().isEmpty())
     }
 
@@ -179,23 +69,23 @@ class TransferTest {
         var told = 0
         val watch: () -> Unit = { told++ }
         TransferBoard.observe(watch)
-        TransferBoard.put(item("w1"))
-        TransferBoard.progress("w1", 10, 100)
-        TransferBoard.remove("w1")
+        TransferBoard.put(item(1))
+        TransferBoard.put(item(1).copy(done = 10))
+        TransferBoard.remove(7L, 1)
         TransferBoard.stopObserving(watch)
-        TransferBoard.put(item("w2"))
+        TransferBoard.put(item(2))
         assertEquals("only the three changes while watching", 3, told)
-        TransferBoard.remove("w2")
+        TransferBoard.remove(7L, 2)
     }
 
     @Test
     fun `a connection that closes takes its files off the board, and only those`() {
-        TransferBoard.put(item("c1"))
-        TransferBoard.put(item("c2").copy(session = 8L))
-        TransferBoard.removeAll(7L)
-        assertEquals(listOf("c2"), TransferBoard.list().map { it.key })
-        TransferBoard.cancel("c1")   // gone from the board: does nothing, and never reaches a closed connection
-        TransferBoard.removeAll(8L)
+        TransferBoard.put(item(1))
+        TransferBoard.put(item(1, session = 8L))
+        TransferBoard.remove(7L)
+        assertEquals(listOf(8L), TransferBoard.list().map { it.session })
+        TransferBoard.cancel(7L, 1)   // gone from the board: does nothing, and never reaches a closed connection
+        TransferBoard.remove(8L)
         assertTrue(TransferBoard.list().isEmpty())
     }
 }

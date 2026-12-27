@@ -38,38 +38,46 @@ trait Klipper {
 }
 
 pub struct Clipboard {
-    /// Whether the clipboard works right now (Klipper is there and accepts text).
-    on: Arc<AtomicBool>,
-    /// The text last sent or received, so a change isn't echoed back.
-    last: Arc<Mutex<String>>,
-    /// Sends state changes from `set` failures into the session's event stream.
-    tx: mpsc::Sender<ClipEvent>,
+    shared: Arc<Shared>,
     watcher: tokio::task::JoinHandle<()>,
 }
 
+struct Shared {
+    klipper: KlipperProxy<'static>,
+    /// Whether the clipboard works right now (Klipper is there and answers).
+    on: AtomicBool,
+    /// The text last sent or received, so a change isn't echoed back.
+    last: Mutex<String>,
+    tx: mpsc::Sender<ClipEvent>,
+}
+
 impl Clipboard {
-    /// Starts watching the clipboard. Events arrive on the returned channel.
-    ///
-    /// The watcher's first word is the starting state, read here, so `is_on` is
-    /// right as soon as this returns. What is already on the clipboard is not sent.
+    /// Starts watching the clipboard. Events arrive on the returned channel; what
+    /// is already on the clipboard is not sent.
     pub async fn start() -> Result<(Self, mpsc::Receiver<ClipEvent>)> {
         let conn = zbus::Connection::session().await?;
-        let (tx, rx) = mpsc::channel(8);
-        let on = Arc::new(AtomicBool::new(false));
-        let last = Arc::new(Mutex::new(String::new()));
-        let (o, l, t) = (on.clone(), last.clone(), tx.clone());
-        let mut rx = rx;
-        let watcher = tokio::spawn(async move { watch(conn, t, o, l).await });
-        // The watcher always says its starting state first; reading it here keeps
-        // is_on accurate. It is not passed on: the session sends it from is_on.
-        // A desktop that hangs must not hold up the phone: then the state follows later.
+        let (tx, mut rx) = mpsc::channel(8);
+        let shared = Arc::new(Shared {
+            klipper: KlipperProxy::new(&conn).await?,
+            on: AtomicBool::new(false),
+            last: Mutex::default(),
+            tx,
+        });
+        let s = shared.clone();
+        let watcher = tokio::spawn(async move {
+            if let Err(e) = s.watch(&conn).await {
+                tracing::info!("Clipboard sharing is off: {e:#}");
+            }
+        });
+        // The watcher's first word is the starting state. It is not passed on: the session
+        // sends it from is_on. A desktop that hangs must not hold up the phone: then it follows later.
         let _ = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await;
-        Ok((Self { on, last, tx, watcher }, rx))
+        Ok((Self { shared, watcher }, rx))
     }
 
     /// Whether the PC's clipboard works right now.
     pub fn is_on(&self) -> bool {
-        self.on.load(Ordering::Relaxed)
+        self.shared.on.load(Ordering::Relaxed)
     }
 
     /// Puts text from the phone on the PC's clipboard. Failing means the
@@ -78,27 +86,13 @@ impl Clipboard {
         if !worth_sending(text) {
             return Ok(());
         }
-        *self.last.lock().unwrap() = text.to_string();
-        let conn = zbus::Connection::session().await?;
-        let proxy = KlipperProxy::new(&conn)
-            .await
-            .context("KDE's clipboard isn't running")?;
-        match proxy.set_clipboard_contents(text).await {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                self.off();
-                Err(e).context("couldn't put the text on the PC's clipboard")
-            }
+        *self.shared.last.lock().unwrap() = text.to_string();
+        let r = self.shared.klipper.set_clipboard_contents(text).await;
+        // Never waits: the session itself calls this, and it is the one that empties the channel.
+        if r.is_err() && self.shared.turned(false) {
+            let _ = self.shared.tx.try_send(ClipEvent::State(false));
         }
-    }
-
-    /// Marks the clipboard as not working and tells the session, once. Never waits:
-    /// the session itself calls this, and it is the one that empties the channel.
-    fn off(&self) {
-        if self.on.swap(false, Ordering::Relaxed) {
-            tracing::info!("Clipboard sharing is off: the PC's clipboard stopped working");
-            let _ = self.tx.try_send(ClipEvent::State(false));
-        }
+        r.context("couldn't put the text on the PC's clipboard")
     }
 }
 
@@ -108,150 +102,70 @@ impl Drop for Clipboard {
     }
 }
 
-/// Watches Klipper's name on the bus and follows its clipboard. No polling: the
-/// bus says when the name appears or goes away. Says the starting state first.
-async fn watch(conn: zbus::Connection, tx: mpsc::Sender<ClipEvent>, on: Arc<AtomicBool>, last: Arc<Mutex<String>>) {
-    let dbus = match zbus::fdo::DBusProxy::new(&conn).await {
-        Ok(d) => d,
-        Err(e) => {
-            tracing::info!("Clipboard sharing is off: no session bus ({e:#})");
-            on.store(false, Ordering::Relaxed);
-            let _ = tx.send(ClipEvent::State(false)).await;
-            return;
-        }
-    };
-    // Only the changes of Klipper's own name interest us.
-    let mut owners = match dbus
-        .receive_name_owner_changed_with_args(&[(0, "org.kde.klipper")])
-        .await
-    {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::info!("Clipboard sharing is off: can't watch the clipboard service ({e:#})");
-            on.store(false, Ordering::Relaxed);
-            let _ = tx.send(ClipEvent::State(false)).await;
-            return;
-        }
-    };
-    // What is already there when this starts does not get sent.
-    let mut attached: Option<Attached> = None;
-    if let Ok(owner) = dbus.get_name_owner("org.kde.klipper".try_into().unwrap()).await
-        && !owner.as_str().is_empty()
-    {
-        attached = attach(&conn, &last).await.ok();
-    }
-    // Say the starting state once, so the session knows it right away.
-    let now_on = attached.is_some();
-    on.store(now_on, Ordering::Relaxed);
-    if !now_on {
-        tracing::info!("Clipboard sharing is off: the PC's clipboard service isn't running");
-    }
-    let _ = tx.send(ClipEvent::State(now_on)).await;
-    loop {
-        // While Klipper is there, follow its clipboard; when its name goes, let go.
-        // The select only reports what happened; the state changes are applied
-        // after it, so nothing is borrowed across the handlers.
-        enum Happened {
-            /// A clipboard change signal arrived.
-            Clip,
-            /// The change stream ended: Klipper is gone.
-            ClipGone,
-            /// Klipper's name changed (None: the bus itself went away).
-            Owner(Option<zbus::fdo::NameOwnerChanged>),
-        }
-        let happened = if let Some(a) = attached.as_mut() {
+impl Shared {
+    /// Follows the clipboard, and Klipper itself coming and going. No polling: the bus says both.
+    async fn watch(&self, conn: &zbus::Connection) -> Result<()> {
+        let bus = zbus::fdo::DBusProxy::new(conn).await?;
+        let mut owners = bus.receive_name_owner_changed_with_args(&[(0, "org.kde.klipper")]).await?;
+        let mut changes = self.klipper.receive_clipboard_history_updated().await?;
+        self.turned(self.note_current().await);
+        let _ = self.tx.send(ClipEvent::State(self.on.load(Ordering::Relaxed))).await;
+        loop {
             tokio::select! {
-                c = a.changes.next() => {
-                    if c.is_some() { Happened::Clip } else { Happened::ClipGone }
-                }
-                o = owners.next() => Happened::Owner(o),
-            }
-        } else {
-            match owners.next().await {
-                Some(o) => Happened::Owner(Some(o)),
-                // The bus went away: nothing left to watch.
-                None => return,
-            }
-        };
-        match happened {
-            Happened::Clip => {
-                // Re-borrow now that the select is done.
-                let a = attached.as_mut().unwrap();
-                // One failed read changes nothing: if the service is gone, its name goes too.
-                if let Ok(t) = a.proxy.get_clipboard_contents().await {
-                    // It answers, so it works (again, after a failed `set`).
-                    set_state(&on, &tx, true).await;
-                    forward(&t, &last, &tx).await;
-                }
-            }
-            Happened::ClipGone => {
-                attached = None;
-                set_state(&on, &tx, false).await;
-            }
-            Happened::Owner(change) => {
-                let Some(change) = change else { return };
-                let owned = change.args().map(|a| a.new_owner().is_some()).unwrap_or(false);
-                if owned {
-                    // Klipper is back: what it holds now is not sent, only later changes.
-                    // Its name is there a moment before it answers, so try for a few seconds.
-                    for _ in 0..10 {
-                        attached = attach(&conn, &last).await.ok();
-                        if attached.is_some() {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(500)).await;
+                Some(_) = changes.next() => {
+                    // One failed read changes nothing: if the service is gone, its name goes too.
+                    if let Ok(text) = self.klipper.get_clipboard_contents().await {
+                        self.state(true).await;
+                        self.forward(text).await;
                     }
-                    set_state(&on, &tx, attached.is_some()).await;
-                } else if attached.take().is_some() {
-                    set_state(&on, &tx, false).await;
                 }
+                Some(change) = owners.next() => {
+                    let mut works = false;
+                    if change.args()?.new_owner().is_some() {
+                        // Its name is there a moment before it answers, so try for a few seconds.
+                        for _ in 0..10 {
+                            works = self.note_current().await;
+                            if works { break }
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                    }
+                    self.state(works).await;
+                }
+                else => anyhow::bail!("the session bus is gone"),
             }
         }
     }
-}
 
-/// The Klipper proxy plus its change stream, while the service is there.
-struct Attached {
-    proxy: KlipperProxy<'static>,
-    changes: clipboardHistoryUpdatedStream,
-}
-
-/// Connects to Klipper and reads what is already on the clipboard, so it isn't
-/// sent as a change.
-async fn attach(conn: &zbus::Connection, last: &Arc<Mutex<String>>) -> Result<Attached> {
-    let proxy = KlipperProxy::new(conn).await?;
-    let current = proxy.get_clipboard_contents().await.context("KDE's clipboard isn't running")?;
-    *last.lock().unwrap() = current;
-    let changes = proxy.receive_clipboard_history_updated().await?;
-    Ok(Attached { proxy, changes })
-}
-
-/// Sends one clipboard change, or says it was too long for the phone.
-async fn forward(text: &str, last: &Arc<Mutex<String>>, tx: &mpsc::Sender<ClipEvent>) {
-    if text.trim().is_empty() {
-        return;
+    /// Remembers what is on the clipboard now, so it isn't sent as new. False: Klipper doesn't answer.
+    async fn note_current(&self) -> bool {
+        let Ok(text) = self.klipper.get_clipboard_contents().await else { return false };
+        *self.last.lock().unwrap() = text;
+        true
     }
-    if text.len() > MAX_CLIPBOARD {
-        let _ = tx.send(ClipEvent::TooLong).await;
-        return;
-    }
-    {
-        let mut last = last.lock().unwrap();
-        if *last == text {
-            return;
-        }
-        *last = text.to_string();
-    }
-    let _ = tx.send(ClipEvent::Text(text.to_string())).await;
-}
 
-/// Tells the session the clipboard state changed, and logs it going off.
-async fn set_state(on: &Arc<AtomicBool>, tx: &mpsc::Sender<ClipEvent>, now: bool) {
-    if on.swap(now, Ordering::Relaxed) != now {
-        if !now {
+    /// Notes whether the clipboard works; true when that is news.
+    fn turned(&self, on: bool) -> bool {
+        let news = self.on.swap(on, Ordering::Relaxed) != on;
+        if news && !on {
             tracing::info!("Clipboard sharing is off: the PC's clipboard service isn't running");
         }
-        let _ = tx.send(ClipEvent::State(now)).await;
+        news
+    }
+
+    async fn state(&self, on: bool) {
+        if self.turned(on) {
+            let _ = self.tx.send(ClipEvent::State(on)).await;
+        }
+    }
+
+    /// Sends text copied on the PC to the session, or says it is too long for the phone.
+    async fn forward(&self, text: String) {
+        if text.len() > MAX_CLIPBOARD {
+            let _ = self.tx.send(ClipEvent::TooLong).await;
+        } else if worth_sending(&text) && *self.last.lock().unwrap() != text {
+            *self.last.lock().unwrap() = text.clone();
+            let _ = self.tx.send(ClipEvent::Text(text)).await;
+        }
     }
 }
 

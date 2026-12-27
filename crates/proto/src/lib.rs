@@ -724,11 +724,11 @@ pub enum ActionReply {
 // sender → receiver: a [`FileOffer`], then exactly `size` bytes, then the end
 // of the stream; receiver → sender: one [`FileReply`] once the file is stored.
 
-/// Error code a side uses when it cancels a file stream on purpose: it resets
-/// its send stream and stops its receive stream with this code. The other side
-/// reads it back and knows the end was a deliberate cancel, not a lost
-/// connection. Any other end of a file stream is treated as a lost connection.
-pub const CANCEL_CODE: u32 = 1;
+/// Why a file didn't make it, in the words both sides use: cancelled on the phone,
+/// cancelled on the PC, or the connection broke. Anything else is said as it is.
+pub const CANCELLED: &str = "Cancelled";
+pub const CANCELLED_ON_PC: &str = "Cancelled on the PC";
+pub const LOST: &str = "the connection was lost";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FileOffer {
@@ -786,7 +786,8 @@ where
 
 /// Sends one file on a fresh stream (offer, bytes, then waits for the reply).
 /// `finish` ends the sending side once all bytes are written.
-/// Returns the name the other side saved it under.
+/// Returns the name the other side saved it under. The error is why not, in words;
+/// [`LOST`] when the other side is gone.
 pub async fn send_file<S, R, D, F, E>(
     send: &mut S,
     recv: &mut R,
@@ -809,18 +810,47 @@ where
         finish(send)
     }
     .await;
-    // The reply explains a refusal even when sending was cut short.
+    // The reply explains a refusal or a cancel even when sending was cut short.
     let wait = if sent.is_ok() { 600 } else { 3 };
     let reply = tokio::time::timeout(std::time::Duration::from_secs(wait), read_msg::<_, FileReply>(recv)).await;
-    match reply {
-        Ok(Ok(Some(FileReply::Saved { name }))) => {
-            sent?;
-            Ok(name)
-        }
-        Ok(Ok(Some(FileReply::Refused { reason }))) => anyhow::bail!(reason),
-        _ => {
-            sent?;
-            anyhow::bail!("the other side didn't confirm the file")
+    match (reply, sent) {
+        (Ok(Ok(Some(FileReply::Refused { reason }))), _) => anyhow::bail!(reason),
+        (Ok(Ok(Some(FileReply::Saved { name }))), Ok(())) => Ok(name),
+        // The file itself was the trouble (it got shorter, say), not the stream.
+        (_, Err(e)) if stream_error(&e).is_none() => Err(e),
+        _ => anyhow::bail!(LOST),
+    }
+}
+
+/// The error of a network stream, if that is what stopped a file.
+fn stream_error(e: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    use std::io::ErrorKind::{ConnectionReset, NotConnected};
+    e.downcast_ref::<std::io::Error>().map(|e| e.kind()).filter(|k| matches!(k, ConnectionReset | NotConnected))
+}
+
+/// Why storing a file stopped, in words. A sender resets its stream only to cancel:
+/// `cancelled` is what to call that here ([`CANCELLED`] or [`CANCELLED_ON_PC`]).
+pub fn why_stopped(e: anyhow::Error, cancelled: &str) -> String {
+    match stream_error(&e) {
+        Some(std::io::ErrorKind::ConnectionReset) => cancelled.into(),
+        Some(_) => LOST.into(),
+        None => format!("{e:#}"),
+    }
+}
+
+/// What the side that stores a file tells the sender when it didn't.
+pub fn refusal(here: &str, why: &str) -> String {
+    if why.starts_with(CANCELLED) { why.into() } else { format!("the {here} couldn't save it: {why}") }
+}
+
+/// Ends when this file's id is called out: somebody cancelled it.
+pub async fn cancelled<T: Clone + PartialEq>(mut calls: tokio::sync::broadcast::Receiver<T>, id: T) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match calls.recv().await {
+            Ok(i) if i == id => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+            _ => {}
         }
     }
 }

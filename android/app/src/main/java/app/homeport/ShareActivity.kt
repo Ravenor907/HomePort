@@ -97,14 +97,15 @@ class ShareActivity : AppCompatActivity() {
         if (state !is State.Sending) return
         if (!b.over) {
             val now = TransferBoard.list().firstOrNull { it.batch === b } ?: return
-            state = State.Sending(to, now.name, now.percent, b.finished + 1, b.total)
+            state = State.Sending(to, now.name, now.percent, b.total - now.more, b.total)
             return
         }
         TransferBoard.stopObserving(follow)
-        val what = if (b.sent == 1) "1 file" else "${b.sent} files"
+        val sent = b.sent.size
+        val what = if (sent == 1) "1 file" else "$sent files"
         state = when {
-            b.failures.isNotEmpty() -> State.Failed((if (b.sent > 0) "Sent $what to $to. These didn't go:\n" else "") + b.failures.joinToString("\n"))
-            b.cancelled -> State.Failed(TransferWords.cancelled(b.sent, b.total))
+            b.troubles.isNotEmpty() -> State.Failed((if (sent > 0) "Sent $what to $to. These didn't go:\n" else "") + b.troubles.joinToString("\n"))
+            b.cancelled -> State.Failed(TransferWords.cancelled(sent, b.total))
             else -> State.Done("Sent $what to $to. Look in Downloads/Homeport on the PC.")
         }
     }

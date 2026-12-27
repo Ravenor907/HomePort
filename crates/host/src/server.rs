@@ -38,14 +38,6 @@ struct Session {
     out: tokio::sync::mpsc::UnboundedSender<proto::HostMsg>,
 }
 
-/// A phone's live fetch: the connection it fetches on now, and a turn the fetch
-/// task holds while it sends, so a newer fetch can wait for the older to put its
-/// file back before moving on.
-struct Fetch {
-    conn: Connection,
-    turn: Arc<tokio::sync::Mutex<()>>,
-}
-
 pub struct Server {
     pub endpoint: Endpoint,
     pub paths: Paths,
@@ -64,9 +56,9 @@ pub struct Server {
     /// Homeport ends. Kept in memory only.
     waiting: std::sync::Mutex<std::collections::HashMap<String, VecDeque<PathBuf>>>,
     /// Each phone's live fetch (by device id); a newer fetch replaces the older.
-    fetches: std::sync::Mutex<std::collections::HashMap<String, Fetch>>,
-    /// Live transfers by id, so the window can cancel one (set to true to stop).
-    cancels: std::sync::Mutex<std::collections::HashMap<u64, tokio::sync::watch::Sender<bool>>>,
+    fetches: std::sync::Mutex<std::collections::HashMap<String, Connection>>,
+    /// Carries the id of a file the window cancels.
+    cancel: tokio::sync::broadcast::Sender<u64>,
     /// The PC's file picker is open at most once, whoever asked.
     picker_open: std::sync::atomic::AtomicBool,
     next_transfer: std::sync::atomic::AtomicU64,
@@ -77,32 +69,6 @@ pub struct Server {
     pub focus: crate::textfocus::Focus,
     /// Held while a PC action runs, so they run one at a time.
     action_turn: Mutex<()>,
-}
-
-/// Somebody to send files to: a phone with the connection it had when the files were asked for.
-struct Receiver {
-    conn: Connection,
-    name: String,
-    id: String,
-    fetches: bool,
-}
-
-/// How sending one file the PC's way went.
-enum Sent {
-    /// The phone saved it.
-    Saved,
-    /// The window cancelled it; the streams were reset with the agreed code.
-    CancelledByPc,
-    /// The phone cancelled it.
-    CancelledByPhone,
-    /// The phone refused it (it is full); the reason says why.
-    Refused(String),
-    /// The file on the PC got shorter than its offer.
-    ShortFile,
-    /// The file couldn't be opened; the reason says why.
-    CantOpen(String),
-    /// The connection was lost, or no stream could be opened.
-    Lost,
 }
 
 #[derive(Default)]
@@ -147,7 +113,7 @@ pub async fn bind(paths: Paths, settings: Settings) -> Result<Arc<Server>> {
         session: std::sync::Mutex::new(None),
         waiting: std::sync::Mutex::new(std::collections::HashMap::new()),
         fetches: std::sync::Mutex::new(std::collections::HashMap::new()),
-        cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
+        cancel: tokio::sync::broadcast::Sender::new(8),
         picker_open: std::sync::atomic::AtomicBool::new(false),
         next_transfer: std::sync::atomic::AtomicU64::new(1),
         live: std::sync::Mutex::new(Live::default()),
@@ -1028,8 +994,8 @@ impl Server {
         }
     }
 
-    /// A paired phone collects the files waiting for it on a connection of its own,
-    /// one after another. A newer fetch from the same phone replaces the older.
+    /// A paired phone collects the files waiting for it on a connection of its own, one
+    /// after another. Closes it when nothing has waited for a second.
     async fn handle_fetch(self: &Arc<Self>, conn: Connection) -> Result<()> {
         let phone = conn.remote_id();
         let Some(device) = PairedList::load(&self.paths)?.find(&phone.to_string()).cloned() else {
@@ -1037,62 +1003,35 @@ impl Server {
             conn.close(1u32.into(), b"not paired");
             return Ok(());
         };
-        let device_id = phone.to_string();
-        let turn = Arc::new(tokio::sync::Mutex::new(()));
-        // A newer fetch replaces the older: close its connection, so the file in
-        // flight ends as lost and goes back to the front, then wait for its turn,
-        // so this fetch never sends while that file is in limbo.
-        let old = self.fetches.lock().unwrap().insert(device_id.clone(), Fetch { conn: conn.clone(), turn: turn.clone() });
-        if let Some(old) = old {
-            old.conn.close(0u32.into(), b"done");
-            drop(old.turn.lock().await);
+        // A newer fetch replaces the older, whose file ends as lost at once and goes back to the front.
+        if let Some(old) = self.fetches.lock().unwrap().insert(device.id.clone(), conn.clone()) {
+            old.close(0u32.into(), b"done");
         }
-        let me = self.clone();
-        let name = device.name.clone();
-        tokio::spawn(async move { me.run_fetch(device_id, name, conn, turn).await });
-        Ok(())
-    }
-
-    /// Sends the files waiting for one phone, then closes the connection when
-    /// nothing has waited for a second. Holds the phone's turn all the way, so a
-    /// newer fetch waits for this one to put a cut-off file back before moving on.
-    async fn run_fetch(self: &Arc<Self>, device_id: String, device_name: String, conn: Connection, turn: Arc<tokio::sync::Mutex<()>>) {
-        let _turn = turn.lock().await;
-        // When the connection is closed (a newer fetch took over), stop at once.
-        let closed = conn.closed();
-        tokio::pin!(closed);
         let mut idle = false;
-        loop {
-            let Some(path) = self.take_next(&device_id) else {
-                // Nothing waiting: give it a second for one to arrive, then close.
+        while conn.close_reason().is_none() {
+            let Some(path) = self.take_next(&device.id) else {
                 if idle {
                     break;
                 }
                 idle = true;
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                    _ = &mut closed => break,
-                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
             idle = false;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-            match self.send_one_file(&conn, &path, &device_name).await {
-                // The connection was lost or a newer fetch took over: the file
-                // goes back to the front, offered again from its start.
-                Sent::Lost => {
-                    self.put_back(&device_id, path);
-                    break;
-                }
-                sent => self.say_sent(&name, &device_name, &sent),
+            let sent = self.send_one_file(&conn, &path, &device.name).await;
+            // Not here yet: it is offered again from its start.
+            if sent.as_ref().is_err_and(|why| why == proto::LOST) {
+                self.put_back(&device.id, path);
+                break;
             }
+            self.say_sent(&path, &device.name, &sent);
         }
-        // Clear this fetch's entry, but only if a newer one hasn't taken over.
         let mut fetches = self.fetches.lock().unwrap();
-        if fetches.get(&device_id).is_some_and(|f| Arc::ptr_eq(&f.turn, &turn)) {
-            fetches.remove(&device_id);
+        if fetches.get(&device.id).is_some_and(|c| c.stable_id() == conn.stable_id()) {
+            fetches.remove(&device.id);
         }
         conn.close(0u32.into(), b"done");
+        Ok(())
     }
 
     /// The next file waiting for a phone.
@@ -1112,24 +1051,22 @@ impl Server {
     }
 
     /// Says in the activity log how sending a file went, and on the desktop when it didn't go.
-    fn say_sent(&self, name: &str, device: &str, sent: &Sent) {
-        let why = match sent {
-            Sent::Saved => return self.event(format!("Sent {name} to {device}.")),
-            Sent::CancelledByPc => return self.event(format!("Cancelled sending {name} to {device}.")),
-            Sent::CancelledByPhone => return self.event(format!("{device} cancelled {name}.")),
-            Sent::Refused(reason) | Sent::CantOpen(reason) => reason.as_str(),
-            Sent::ShortFile => "the file ended early",
-            Sent::Lost => "the connection was lost",
-        };
-        self.event(format!("Couldn't send {name} to {device}: {why}"));
-        self.notify(&format!("Couldn't send {name} to {device}: {why}"));
+    fn say_sent(&self, path: &Path, device: &str, sent: &Result<(), String>) {
+        let name = file_name(path);
+        match sent {
+            Ok(()) => self.event(format!("Sent {name} to {device}.")),
+            Err(why) if why == proto::CANCELLED_ON_PC => self.event(format!("Cancelled sending {name} to {device}.")),
+            Err(why) if why == proto::CANCELLED => self.event(format!("{device} cancelled {name}.")),
+            Err(why) => {
+                self.event(format!("Couldn't send {name} to {device}: {why}"));
+                self.notify(&format!("Couldn't send {name} to {device}: {why}"));
+            }
+        }
     }
 
     /// Cancels a live file transfer by its id. Does nothing when it is already over.
     pub fn cancel_transfer(&self, id: u64) {
-        if let Some(tx) = self.cancels.lock().unwrap().get(&id) {
-            let _ = tx.send(true);
-        }
+        let _ = self.cancel.send(id);
     }
 
     /// Receives one file into Downloads/Homeport, so phone files stay together.
@@ -1152,90 +1089,43 @@ impl Server {
             return Ok(());
         }
         let dir = files::downloads_dir().join("Homeport");
+        let cancel = self.cancel.subscribe();
         let id = self.transfer_start(&name, device, true, offer.size);
         let part = dir.join(format!(".homeport-{id}.part"));
-        // The window can cancel this by its transfer id.
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        self.cancels.lock().unwrap().insert(id, cancel_tx);
-        // Who stopped the file, for a plain line in the log: the PC, the phone,
-        // or neither (a real error).
-        let mut stopped_by = None;
-        let saved = async {
+        let store = async {
             tokio::fs::create_dir_all(&dir).await?;
             let mut f = tokio::fs::File::create(&part).await?;
-            // Read in chunks so a cancel can stop it at once, and never read past
-            // what the phone offered.
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut done = 0u64;
-            let mut cancelled = false;
-            while done < offer.size && !cancelled {
-                let want = ((offer.size - done).min(buf.len() as u64)) as usize;
-                tokio::select! {
-                    _ = cancel_rx.changed() => {
-                        if *cancel_rx.borrow() {
-                            cancelled = true;
-                        }
-                    }
-                    r = recv.read(&mut buf[..want]) => {
-                        match r {
-                            Ok(Some(n)) => {
-                                tokio::io::AsyncWriteExt::write_all(&mut f, &buf[..n]).await?;
-                                done += n as u64;
-                                self.transfer_progress(id, done);
-                            }
-                            Ok(None) => anyhow::bail!("the phone stopped sending early"),
-                            // The phone reset the stream with the agreed code: it
-                            // cancelled, which is not a lost connection.
-                            Err(iroh::endpoint::ReadError::Reset(code)) if code == proto::CANCEL_CODE.into() => {
-                                stopped_by = Some("phone");
-                                anyhow::bail!("cancelled by the phone");
-                            }
-                            Err(e) => return Err(e.into()),
-                        }
-                    }
-                }
-            }
-            if cancelled {
-                // The window cancelled: tell the phone to stop and leave nothing behind.
-                let _ = recv.stop(proto::CANCEL_CODE.into());
-                drop(f);
-                let _ = tokio::fs::remove_file(&part).await;
-                stopped_by = Some("pc");
-                anyhow::bail!("cancelled on the PC");
-            }
+            proto::copy_exact(&mut recv, &mut f, offer.size, |d| self.transfer_progress(id, d)).await?;
             f.sync_all().await?;
             let dest = files::unique_path(&dir, &name);
             tokio::fs::rename(&part, &dest).await?;
-            Ok::<_, anyhow::Error>(dest)
-        }
-        .await;
-        self.cancels.lock().unwrap().remove(&id);
+            Ok(file_name(&dest))
+        };
+        let saved = tokio::select! {
+            r = store => r.map_err(|e| proto::why_stopped(e, proto::CANCELLED)),
+            _ = proto::cancelled(cancel, id) => Err(proto::CANCELLED_ON_PC.to_string()),
+        };
         self.transfer_end(id);
-        match saved {
-            Ok(dest) => {
-                let saved = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-                let downloads = dir.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-                let folder = format!("{}/Homeport", downloads.unwrap_or_else(|| "Downloads".into()));
-                proto::write_msg(&mut send, &FileReply::Saved { name: saved.clone() }).await?;
-                send.finish()?;
+        let reply = match saved {
+            Ok(saved) => {
+                let downloads = dir.parent().map(file_name).unwrap_or_else(|| "Downloads".into());
                 self.event(format!("Received {saved} from {device}."));
-                self.notify(&format!("{device} sent {saved}. It's in {folder}."));
-                Ok(())
+                self.notify(&format!("{device} sent {saved}. It's in {downloads}/Homeport."));
+                FileReply::Saved { name: saved }
             }
-            Err(e) => {
+            Err(why) => {
                 let _ = tokio::fs::remove_file(&part).await;
-                let reason = format!("The PC couldn't save {name}: {e:#}");
-                let _ = proto::write_msg(&mut send, &FileReply::Refused { reason }).await;
-                let _ = send.finish();
-                // A cancel is said plainly, who did it; anything else is an error.
-                match stopped_by {
-                    Some("pc") => self.event(format!("Cancelled {name} from {device}.")),
-                    Some("phone") => self.event(format!("{device} cancelled {name}.")),
-                    _ => self.event(format!("Couldn't receive {name} from {device}: {e:#}")),
-                }
-                Err(e)
+                self.event(match why.as_str() {
+                    proto::CANCELLED_ON_PC => format!("Cancelled {name} from {device}."),
+                    proto::CANCELLED => format!("{device} cancelled {name}."),
+                    _ => format!("Couldn't receive {name} from {device}: {why}"),
+                });
+                FileReply::Refused { reason: proto::refusal("PC", &why) }
             }
-        }
+        };
+        proto::write_msg(&mut send, &reply).await?;
+        send.finish()?;
+        Ok(())
     }
 
     /// True while a phone is connected (files can be sent to it).
@@ -1260,7 +1150,7 @@ impl Server {
         if self.picker_open.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             return; // one picker at a time, whoever asks
         }
-        let to = self.receiver();
+        let to = self.session.lock().unwrap().clone();
         let me = self.clone();
         tokio::spawn(async move {
             let picked = crate::files::pick().await;
@@ -1273,15 +1163,9 @@ impl Server {
         });
     }
 
-    /// The phone that is connected now, as somebody to send files to.
-    fn receiver(&self) -> Option<Receiver> {
-        let s = self.session.lock().unwrap().clone()?;
-        Some(Receiver { conn: s.conn, name: s.name, id: s.id, fetches: s.fetches })
-    }
-
     /// Sends files to the connected phone, one after another.
     pub async fn send_files(&self, paths: Vec<PathBuf>) -> Result<()> {
-        let to = self.receiver().context("No phone is connected.")?;
+        let to = self.session.lock().unwrap().clone().context("No phone is connected.")?;
         self.send_to(&to, paths).await;
         Ok(())
     }
@@ -1289,14 +1173,12 @@ impl Server {
     /// A phone that fetches files itself only has them queued (and is told how many
     /// wait); it collects them on a connection of its own. An older phone gets them
     /// over the session, where a cancelled file doesn't stop the ones after it.
-    async fn send_to(&self, to: &Receiver, paths: Vec<PathBuf>) {
+    async fn send_to(&self, to: &Session, paths: Vec<PathBuf>) {
         if to.fetches {
             let count = {
                 let mut waiting = self.waiting.lock().unwrap();
                 let queue = waiting.entry(to.id.clone()).or_default();
-                for path in paths {
-                    queue.push_back(path);
-                }
+                queue.extend(paths);
                 queue.len() as u32
             };
             // Told over the session, if that phone is still the one connected.
@@ -1308,124 +1190,43 @@ impl Server {
             return;
         }
         for path in paths {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
             let sent = self.send_one_file(&to.conn, &path, &to.name).await;
-            self.say_sent(&name, &to.name, &sent);
-            if matches!(sent, Sent::Lost) {
+            self.say_sent(&path, &to.name, &sent);
+            if sent.is_err_and(|why| why == proto::LOST) {
                 break;
             }
         }
     }
 
-    /// Sends one file the PC's way on a fresh two-way stream: offer, bytes, then
-    /// the reply. The window can cancel it by its transfer id; a closed
-    /// connection (the phone gone, or a newer fetch took over) ends it as lost.
-    /// Returns how it went; the caller says so in the log and decides what
-    /// happens to the file.
-    async fn send_one_file(&self, conn: &Connection, path: &Path, device_name: &str) -> Sent {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-        // Can't open the file: the caller skips it with a line in the log.
-        let (mut f, size) = match tokio::fs::File::open(path).await {
-            Ok(f) => match f.metadata().await {
-                Ok(meta) if meta.is_file() => (f, meta.len()),
-                Ok(_) => return Sent::CantOpen("it isn't a file".into()),
-                Err(e) => return Sent::CantOpen(format!("{e:#}")),
-            },
-            Err(e) => return Sent::CantOpen(format!("{e:#}")),
-        };
-        // Can't open a stream: the connection is gone, nothing is skipped.
-        let (mut send, mut recv) = match conn.open_bi().await {
-            Ok(sr) => sr,
-            Err(e) => {
-                tracing::debug!("stream to {device_name} not opened: {e:#}");
-                return Sent::Lost;
-            }
-        };
-        let id = self.transfer_start(&name, device_name, false, size);
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.cancels.lock().unwrap().insert(id, cancel_tx);
-
-        // The whole transfer (offer, bytes, reply) is one future, so a cancel
-        // ends it at once, even when the phone doesn't answer and a write is
-        // stuck between two pieces. The future is scoped to its own block so it
-        // is dropped before the streams are reset below; only one place may hold
-        // the streams at a time.
-        let outcome = {
-            let transfer = async {
-                proto::write_msg(&mut send, &FileOffer { name: name.clone(), size }).await?;
-                let mut buf = vec![0u8; 64 * 1024];
-                let mut done = 0u64;
-                while done < size {
-                    let want = ((size - done).min(buf.len() as u64)) as usize;
-                    let n = tokio::io::AsyncReadExt::read(&mut f, &mut buf[..want]).await?;
-                    if n == 0 {
-                        return Ok(Sent::ShortFile);
-                    }
-                    match send.write_all(&buf[..n]).await {
-                        Ok(()) => {}
-                        // The phone stopped the stream: with the agreed code it
-                        // cancelled. The caller says so in the log.
-                        Err(iroh::endpoint::WriteError::Stopped(code)) if code == proto::CANCEL_CODE.into() => {
-                            return Ok(Sent::CancelledByPhone);
-                        }
-                        // The phone stopped the stream some other way: it may have
-                        // refused the file (it is full) and said so on the reply.
-                        // Read that reply before giving up on the file.
-                        Err(iroh::endpoint::WriteError::Stopped(_)) => {
-                            let reply = tokio::time::timeout(Duration::from_secs(10), proto::read_msg::<_, FileReply>(&mut recv)).await;
-                            return match reply {
-                                Ok(Ok(Some(FileReply::Refused { reason }))) => Ok(Sent::Refused(reason)),
-                                Ok(Ok(Some(FileReply::Saved { .. }))) => Ok(Sent::Saved),
-                                _ => Err(anyhow::anyhow!("the phone stopped the stream")),
-                            };
-                        }
-                        Err(e) => return Err(e.into()),
-                    }
-                    done += n as u64;
-                    self.transfer_progress(id, done);
-                }
-                let _ = send.finish();
-                // The reply explains a refusal even when sending was cut short.
-                let reply = tokio::time::timeout(Duration::from_secs(600), proto::read_msg::<_, FileReply>(&mut recv)).await;
-                match reply {
-                    Ok(Ok(Some(FileReply::Saved { .. }))) => Ok(Sent::Saved),
-                    Ok(Ok(Some(FileReply::Refused { reason }))) => Ok(Sent::Refused(reason)),
-                    _ => anyhow::bail!("the phone didn't confirm the file"),
-                }
-            };
-            tokio::pin!(transfer);
-            let mut cancel_rx = cancel_rx;
-            loop {
-                tokio::select! {
-                    o = &mut transfer => break Ok(o),
-                    // The window cancelled: end the transfer at once.
-                    _ = cancel_rx.changed() => {
-                        if *cancel_rx.borrow() {
-                            break Err(());
-                        }
-                    }
-                }
-            }
-        };
-        // The transfer future is dropped here, so the streams are free to reset.
-
-        self.cancels.lock().unwrap().remove(&id);
-        self.transfer_end(id);
-        match outcome {
-            Ok(Ok(sent)) => sent,
-            // A lost connection: the caller decides what happens to the file.
-            Ok(Err(e)) => {
-                tracing::debug!("file {name} to {device_name} not sent: {e:#}");
-                Sent::Lost
-            }
-            // The window cancelled: reset with the agreed code so the phone
-            // knows, and stop the receive side too (its reply is not wanted).
-            Err(()) => {
-                let _ = send.reset(proto::CANCEL_CODE.into());
-                let _ = recv.stop(proto::CANCEL_CODE.into());
-                Sent::CancelledByPc
-            }
+    /// Sends one file on a fresh two-way stream; the window can cancel it by its transfer
+    /// id. The error is why it didn't go, in words ([`proto::LOST`]: the phone is gone).
+    async fn send_one_file(&self, conn: &Connection, path: &Path, device: &str) -> Result<(), String> {
+        let mut f = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
+        let meta = f.metadata().await.map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("it isn't a file".into());
         }
+        let name = file_name(path);
+        let cancel = self.cancel.subscribe();
+        let id = self.transfer_start(&name, device, false, meta.len());
+        let mut stream = None;
+        let send = async {
+            let (s, r) = stream.insert(conn.open_bi().await.map_err(|_| anyhow::anyhow!(proto::LOST))?);
+            let finish = |s: &mut iroh::endpoint::SendStream| Ok(s.finish()?);
+            proto::send_file(s, r, finish, &name, meta.len(), &mut f, |d| self.transfer_progress(id, d)).await
+        };
+        let sent = tokio::select! {
+            r = send => r.map(drop).map_err(|e| format!("{e:#}")),
+            _ = proto::cancelled(cancel, id) => {
+                // Tells the phone that it was cancelled, not cut off.
+                if let Some((s, _)) = &mut stream {
+                    let _ = s.reset(0u32.into());
+                }
+                Err(proto::CANCELLED_ON_PC.into())
+            }
+        };
+        self.transfer_end(id);
+        sent
     }
 
     fn transfer_start(&self, name: &str, device: &str, incoming: bool, total: u64) -> u64 {
@@ -1486,6 +1287,11 @@ impl Server {
         }
         on_relay
     }
+}
+
+/// A file's name without its folder, for people.
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into())
 }
 
 struct StreamSettings {

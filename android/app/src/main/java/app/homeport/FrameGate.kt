@@ -46,12 +46,6 @@ class FrameGate {
         lastAsk = nowMs
     }
 
-    /** Forgets everything (a new session or a new decoder). */
-    fun reset() {
-        waiting = false
-        lastAsk = 0L
-    }
-
     companion object {
         const val ASK_EVERY_MS = 2_000L
     }

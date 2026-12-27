@@ -19,131 +19,97 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
 
 /** One file on its way, as the screens and the notification see it. */
 data class BoardItem(
-    /** Unique per file, so Cancel knows which one it means. */
-    val key: String,
     val pcName: String,
     val name: String,
-    /** True when the PC sends (incoming), false when the phone sends. */
+    /** True when the PC sends it. */
     val incoming: Boolean,
     val done: Long,
     val total: Long,
-    /** The connection carrying this file, so it can be cancelled. */
+    /** The connection carrying it and its number there: together they say which file it is. */
     val session: Long,
-    /** The file's transfer id on that connection. */
     val id: Int,
+    /** How many files chosen with it still wait. */
+    val more: Int = 0,
     /** The files it was sent with (null for one from the PC). */
     val batch: Batch? = null,
 ) {
     val percent: Int get() = if (total > 0) (done * 100 / total).toInt() else 0
+    fun same(o: BoardItem) = session == o.session && id == o.id
 }
 
 /** Files sent together: how they are doing, for whoever sent them. */
 class Batch(val total: Int) {
-    private val sentNames = mutableListOf<String>()
-    private val troubles = mutableListOf<String>()
+    val sent = CopyOnWriteArrayList<String>()
+    /** What went wrong, in words for the person. */
+    val troubles = CopyOnWriteArrayList<String>()
     /** Cancel was tapped: what hasn't gone yet stays here. */
     @Volatile var cancelled = false
     /** A screen shows how this goes, so no short messages on top. */
     @Volatile var watched = false
-
-    @Synchronized fun sent(name: String) { sentNames.add(name) }
-    /** One line for [files] files that didn't go. */
-    @Synchronized fun failed(words: String, files: Int = 1) { troubles.add(words); unsaid += files - 1 }
-    /** A file that stayed here because of a cancel: nothing to say about it. */
-    @Synchronized fun skipped() { unsaid++ }
-    private var unsaid = 0
-
-    @get:Synchronized val sent: Int get() = sentNames.size
-    @get:Synchronized val failures: List<String> get() = troubles.toList()
-    @get:Synchronized val finished: Int get() = sentNames.size + troubles.size + unsaid
-    val over: Boolean get() = finished >= total
-    @get:Synchronized val onlyName: String? get() = sentNames.singleOrNull()
+    /** Every file had its turn. */
+    @Volatile var over = false
 }
 
-/**
- * What is on its way: one small object the screens read. No binding, no broadcasts;
- * the workers put, update and remove, and whoever watches gets told.
- */
+/** What is on its way: who carries it puts it here, the screens look and get told when it changes. */
 object TransferBoard {
     private val items = mutableListOf<BoardItem>()
     private val listeners = mutableListOf<() -> Unit>()
 
-    /** True while a Homeport screen is in front: a failure is then said in words, not in a notification. */
+    /** A Homeport screen is in front: no notification needed when something goes wrong. */
     @Volatile var appInFront = false
-
-    /** Files chosen but not started yet, on top of those in [list]. */
-    @Volatile var waiting = 0
-        set(v) { field = v; tell() }
 
     @Synchronized fun observe(l: () -> Unit) { listeners.add(l) }
     @Synchronized fun stopObserving(l: () -> Unit) { listeners.remove(l) }
     @Synchronized fun list(): List<BoardItem> = items.toList()
-    @Synchronized fun get(key: String): BoardItem? = items.firstOrNull { it.key == key }
 
     @Synchronized fun put(item: BoardItem) {
-        val at = items.indexOfFirst { it.key == item.key }
+        val at = items.indexOfFirst { it.same(item) }
         if (at >= 0) items[at] = item else items.add(item)
         tell()
     }
 
-    @Synchronized fun progress(key: String, done: Long, total: Long) {
-        val at = items.indexOfFirst { it.key == key }
-        if (at >= 0) items[at] = items[at].copy(done = done, total = total)
-        tell()
-    }
-
-    @Synchronized fun remove(key: String) {
-        items.removeAll { it.key == key }
-        tell()
-    }
-
-    /** A connection is about to be closed: from here on nobody can cancel over it. */
-    @Synchronized fun removeAll(session: Long) {
-        items.removeAll { it.session == session }
+    /** Takes off a file, or without [id] everything on a connection that is about to be closed. */
+    @Synchronized fun remove(session: Long, id: Int? = null) {
+        items.removeAll { it.session == session && (id == null || it.id == id) }
         tell()
     }
 
     /**
      * Stops a file, and with one the phone sends also those chosen with it that haven't gone yet.
-     * Under the board's lock, because a file leaves the board before its connection is closed.
+     * Only for files still on the board: they leave it before their connection is closed.
      */
-    @Synchronized fun cancel(key: String) {
-        val item = get(key) ?: return
-        DevLog.i("files", "cancel asked: ${item.name}")
+    @Synchronized fun cancel(session: Long, id: Int) {
+        val item = items.firstOrNull { it.session == session && it.id == id } ?: return
         item.batch?.cancelled = true
-        Core.cancelTransfer(item.session, item.id)
+        Core.cancelTransfer(session, id)
     }
 
-    /** Tells whoever watches to look again. */
     @Synchronized fun tell() { listeners.toList().forEach { it() } }
 }
 
 /** The words about files, in one place so the screens, the notification and the tests agree. */
 object TransferWords {
-    private fun files(n: Int) = if (n == 1) "1 file" else "$n files"
+    private fun what(names: List<String>) = names.singleOrNull() ?: "${names.size} files"
 
-    fun sent(name: String, pc: String) = "Sent $name to $pc."
-    fun sent(count: Int, pc: String) = "Sent ${files(count)} to $pc."
-    fun saved(name: String, where: String) = "Saved $name in $where."
-    fun saved(count: Int, where: String) = "Saved ${files(count)} in $where."
-    fun cancelled(name: String) = "Cancelled $name."
+    fun sent(names: List<String>, pc: String) = "Sent ${what(names)} to $pc."
+    fun saved(names: List<String>, where: String) = "Saved ${what(names)} in $where."
     /** Cancelled with more chosen: says how far it got. */
     fun cancelled(sent: Int, total: Int) = "Cancelled. $sent of $total files were sent."
 
-    /**
-     * What to say when a file did not go through, from the core's detail.
-     * No library words and no error numbers reach the person.
-     */
+    /** What to say when a file did not go through, from the core's detail: no library words, no error numbers. */
     fun failure(name: String, incoming: Boolean, detail: String, pc: String): String {
         val d = detail.lowercase()
         val couldnt = if (incoming) "Couldn't save $name" else "Couldn't send $name"
         return when {
-            d.startsWith("cancel") -> cancelled(name)
+            d.startsWith("cancel") -> "Cancelled $name."
             d.contains("no space") || d.contains("enospc") || d.contains("enough space") ->
                 "There isn't enough space on ${if (incoming) "the phone" else pc} for $name."
             d.contains("couldn't reach") -> "$couldnt: $pc can't be reached. Is it on, and is Homeport running?"
@@ -159,10 +125,9 @@ object TransferWords {
 }
 
 /**
- * Sends and fetches files on connections of their own, never on the remote-control
- * session, so a file finishes when the session ends or the app is not in front.
- * One worker per PC and direction, one file after the other; files added meanwhile
- * go along. It stops itself when nothing is left.
+ * Sends and fetches files on connections of their own, so they finish when the session
+ * ends or the app is not in front. One thing after the other in each direction; it stops
+ * itself when nothing is left.
  */
 class TransferService : Service() {
     companion object {
@@ -179,8 +144,11 @@ class TransferService : Service() {
         private const val NOTE_MS = 500L
 
         /** Batches on their way to the service, by number (an intent can't carry the object). */
-        private val batches = java.util.concurrent.ConcurrentHashMap<Int, Batch>()
+        private val batches = ConcurrentHashMap<Int, Batch>()
         private val batchNo = AtomicInteger()
+
+        private fun intent(context: Context, action: String, pcId: String, pcName: String) =
+            Intent(context, TransferService::class.java).setAction(action).putExtra("pcId", pcId).putExtra("pcName", pcName)
 
         /** Hands files to the service: they go on even when the screen that sent them is gone. */
         fun send(context: Context, pcId: String, pcName: String, uris: List<Uri>, watched: Boolean = false): Batch {
@@ -188,14 +156,9 @@ class TransferService : Service() {
             if (uris.isEmpty()) return batch
             val no = batchNo.incrementAndGet()
             batches[no] = batch
-            val clip = ClipData("Homeport files", arrayOf("*/*"), ClipData.Item(uris[0]))
-            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
-            val i = Intent(context, TransferService::class.java)
-                .setAction(ACTION_SEND)
-                .putExtra("pcId", pcId)
-                .putExtra("pcName", pcName)
-                .putExtra("batch", no)
-            i.clipData = clip
+            val i = intent(context, ACTION_SEND, pcId, pcName).putExtra("batch", no)
+            i.clipData = ClipData("Homeport files", arrayOf("*/*"), ClipData.Item(uris[0]))
+                .apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
             try {
                 // The files travel with leave to read them, so the service can open them after the screen is gone.
                 ContextCompat.startForegroundService(context, Intent(i).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -208,22 +171,19 @@ class TransferService : Service() {
         }
 
         /** Files wait on this PC (Event.FilesWaiting): the service fetches them. */
-        fun fetch(context: Context, pcId: String, pcName: String) {
-            val i = Intent(context, TransferService::class.java)
-                .setAction(ACTION_FETCH)
-                .putExtra("pcId", pcId)
-                .putExtra("pcName", pcName)
-            ContextCompat.startForegroundService(context, i)
-        }
+        fun fetch(context: Context, pcId: String, pcName: String) =
+            ContextCompat.startForegroundService(context, intent(context, ACTION_FETCH, pcId, pcName))
     }
 
-    private class Pending(val uri: Uri, val serial: Int, val batch: Batch)
-
     private lateinit var store: Store
-    private val queue = TransferQueue<Pending>()
-    private val serial = AtomicInteger()
+    private val sending = Executors.newSingleThreadExecutor()
+    private val fetching = Executors.newSingleThreadExecutor()
     private val rounds = AtomicInteger()
     private val main = Handler(Looper.getMainLooper())
+    /** What the two still have to do; counted on the main thread only, so nothing new can slip in while it stops. */
+    private var jobs = 0
+    /** Stopping names the last start, so Android keeps the service when another is already on its way. */
+    private var lastStart = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
@@ -233,53 +193,55 @@ class TransferService : Service() {
         Core.watchNetwork(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val m = getSystemService(NotificationManager::class.java)
-            // Quiet while files move; failures while the app is away get a normal one.
+            // Quiet while files move; one that didn't go while the app is away gets a normal one.
             m.createNotificationChannel(NotificationChannel(CHANNEL, "Files on their way", NotificationManager.IMPORTANCE_LOW))
             m.createNotificationChannel(
                 NotificationChannel("$CHANNEL-alerts", "Files that didn't go", NotificationManager.IMPORTANCE_DEFAULT),
             )
         }
-        cleanIncoming()
+        // Left behind by an earlier run that was cut off.
+        File(cacheDir, "incoming").listFiles()?.forEach { it.deleteRecursively() }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val pcId = intent?.getStringExtra("pcId").orEmpty()
+        val pcName = intent?.getStringExtra("pcName").orEmpty()
         when (intent?.action) {
-            ACTION_SEND -> { foreground(); handleSend(intent) }
-            ACTION_FETCH -> { foreground(); handleFetch(intent) }
-            ACTION_CANCEL -> intent.getStringExtra("key")?.let { TransferBoard.cancel(it) }
+            ACTION_SEND -> {
+                val uris = intent.clipData?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }.orEmpty()
+                val batch = batches.remove(intent.getIntExtra("batch", 0)) ?: Batch(uris.size)
+                work(sending) { sendAll(pcId, pcName, uris, batch) }
+            }
+            ACTION_FETCH -> work(fetching) { fetchAll(pcId, pcName) }
+            ACTION_CANCEL -> TransferBoard.cancel(intent.getLongExtra("session", 0), intent.getIntExtra("id", 0))
         }
-        if (queue.idle()) finish()
+        lastStart = startId
+        if (jobs == 0) stopSelf(lastStart)
         return START_NOT_STICKY
+    }
+
+    private fun work(on: ExecutorService, what: () -> Unit) {
+        startForeground(PROGRESS_ID, notification())
+        jobs++
+        on.execute {
+            runCatching(what).onFailure { DevLog.w("files", "stopped: $it") }
+            main.post { if (--jobs == 0) stopSelf(lastStart) }
+        }
     }
 
     /** Android allows this kind of work a few hours a day; when they are used up it must stop at once. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        DevLog.w("files", "Android's time for files is used up")
-        TransferBoard.list().forEach { TransferBoard.cancel(it.key) }
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        TransferBoard.list().forEach { TransferBoard.cancel(it.session, it.id) }
         stopSelf()
     }
 
-    private fun foreground() = startForeground(PROGRESS_ID, progressNotification() ?: preparing())
-
-    private fun handleSend(intent: Intent) {
-        val pcId = intent.getStringExtra("pcId") ?: return
-        val pcName = intent.getStringExtra("pcName") ?: "your PC"
-        val uris = intent.clipData?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }.orEmpty()
-        val batch = batches.remove(intent.getIntExtra("batch", 0)) ?: Batch(uris.size)
-        if (uris.isEmpty()) return
-        val fresh = queue.sendAdded(pcId, uris.map { Pending(it, serial.incrementAndGet(), batch) })
-        TransferBoard.waiting = queue.waiting()
-        if (fresh) sendWorker(pcId, pcName)
-    }
-
-    private fun handleFetch(intent: Intent) {
-        val pcId = intent.getStringExtra("pcId") ?: return
-        val pcName = intent.getStringExtra("pcName") ?: "your PC"
-        // With a worker already on it, the queue makes sure these files get a round of their own.
-        if (queue.fetchAdded(pcId)) fetchWorker(pcId, pcName)
+    override fun onDestroy() {
+        sending.shutdown()
+        fetching.shutdown()
+        wakeLock?.takeIf { it.isHeld }?.release()
+        super.onDestroy()
     }
 
     /** Connects with one of the core's two ways for files. Goes straight to the PC's last known address; the lookup only fills gaps. */
@@ -294,113 +256,65 @@ class TransferService : Service() {
     /** Closes a connection; its files leave the board first, so nobody cancels over a closed one. */
     private fun close(session: Long) {
         if (session == 0L) return
-        TransferBoard.removeAll(session)
-        thread { runCatching { Core.disconnect(session) } }
+        TransferBoard.remove(session)
+        Core.disconnect(session)
     }
 
     // ------------------------------------------------------------- sending --
 
-    private fun sendWorker(pcId: String, pcName: String): Thread = thread(name = "hp-send") {
+    private fun sendAll(pcId: String, pcName: String, uris: List<Uri>, batch: Batch) {
+        fun trouble(name: String, detail: String) {
+            val words = TransferWords.failure(name, false, detail, pcName)
+            batch.troubles.add(words)
+            if (!batch.watched) sayTrouble(words)
+        }
         var session = 0L
-        try {
-            while (true) {
-                val next = queue.sendNext(pcId) ?: break
-                TransferBoard.waiting = queue.waiting()
-                session = sendOne(pcId, pcName, session, next)
-                TransferBoard.tell()   // also when the file never got onto the board
+        for ((i, uri) in uris.withIndex()) {
+            if (batch.cancelled) break
+            val file = Files.open(this, uri)
+            if (file == null) {
+                trouble(uri.lastPathSegment?.substringAfterLast('/') ?: "a file", "it can't be opened on the phone.")
+                continue
             }
-        } catch (e: Exception) {
-            DevLog.w("files", "sending stopped: $e")
-        } finally {
-            close(session)
-            // Files that arrived while this worker was winding down get a fresh one.
-            if (queue.sendDone(pcId)) sendWorker(pcId, pcName) else settle()
-        }
-    }
-
-    /** Sends one file over [session], opened when it is 0. Returns the connection for the next file, 0 when it is gone. */
-    private fun sendOne(pcId: String, pcName: String, session: Long, p: Pending): Long {
-        if (p.batch.cancelled) {
-            p.batch.skipped()
-            sayBatch(p.batch, pcName)
-            return session
-        }
-        val out = Files.open(this, p.uri)
-        if (out == null) {
-            trouble(p.batch, TransferWords.failure(p.uri.lastPathSegment?.substringAfterLast('/') ?: "a file", false, "it can't be opened on the phone.", pcName))
-            sayBatch(p.batch, pcName)
-            return session
-        }
-        val s = if (session != 0L) session else try {
-            open(pcId) { Core.connectFiles(it, pcId) }
-        } catch (e: Exception) {
-            DevLog.w("files", "couldn't connect for sending: ${e.message}")
-            Files.discard(out)
-            // What waits behind it would only wait just as long for nothing: say it once, for all.
-            val rest = queue.sendDrop(pcId)
-            TransferBoard.waiting = queue.waiting()
-            for ((batch, files) in (listOf(p) + rest).groupBy { it.batch }) {
-                val what = if (files.size == 1) (if (batch === p.batch) out.name else "1 file") else "${files.size} files"
-                trouble(batch, TransferWords.failure(what, false, e.message ?: "couldn't reach the PC", pcName), files.size)
+            val more = uris.size - i - 1
+            if (session == 0L) try {
+                session = open(pcId) { Core.connectFiles(it, pcId) }
+            } catch (e: Exception) {
+                Files.discard(file)
+                // The files behind it would only wait just as long for nothing.
+                trouble(if (more == 0) file.name else "${more + 1} files", e.message ?: "couldn't reach the PC")
+                break
             }
-            return 0L
+            val done = sendOne(session, file, BoardItem(pcName, file.name, false, 0, file.size, session, 0, more, batch))
+            if (done.ok) batch.sent.add(file.name)
+            else if (!batch.cancelled || uris.size == 1) trouble(file.name, done.detail)
+            // A broken connection carries no more files: the next one opens a new one.
+            if (!done.ok && TransferWords.isLost(done.detail)) { close(session); session = 0L }
         }
-        val key = "out-${p.serial}"
-        val id = Core.sendFile(s, out.fd, out.name, out.size)
-        TransferBoard.put(BoardItem(key, pcName, out.name, false, 0, out.size, s, id, p.batch))
-        updateNotification(now = true)
-        var done: Event.TransferDone? = null
-        while (done == null) {
-            when (val ev = Core.nextEvent(s, 1000)?.let { Event.parse(it) }) {
-                is Event.Transfer -> if (ev.id == id) {
-                    keepAwake()
-                    TransferBoard.progress(key, ev.done, ev.total)
-                    updateNotification()
-                }
-                is Event.TransferDone -> if (ev.id == id) done = ev
-                else -> {}
-            }
-        }
-        TransferBoard.remove(key)
-        if (done.ok) p.batch.sent(out.name)
-        else if (p.batch.cancelled && p.batch.total > 1) p.batch.skipped()
-        else trouble(p.batch, TransferWords.failure(out.name, false, done.detail, pcName))
-        sayBatch(p.batch, pcName)
-        // A broken connection carries no more files: the next one opens a new one.
-        if (!done.ok && TransferWords.isLost(done.detail)) { close(s); return 0L }
-        return s
-    }
-
-    /** Once every file of a batch has had its turn: what went, in one short message. */
-    private fun sayBatch(b: Batch, pcName: String) {
-        if (!b.over) return
+        close(session)
         val words = when {
-            b.cancelled && b.total > 1 -> TransferWords.cancelled(b.sent, b.total)
-            b.sent == 0 -> return
-            else -> b.onlyName?.let { TransferWords.sent(it, pcName) } ?: TransferWords.sent(b.sent, pcName)
+            batch.cancelled && uris.size > 1 -> TransferWords.cancelled(batch.sent.size, uris.size)
+            batch.sent.isEmpty() -> null
+            else -> TransferWords.sent(batch.sent, pcName)
         }
-        DevLog.i("files", words)
-        if (!b.watched) toast(words)
+        if (words != null && !batch.watched) say(words)
+        batch.over = true
+        TransferBoard.tell()
     }
 
-    /** Something of a batch didn't go. */
-    private fun trouble(b: Batch, words: String, files: Int = 1) {
-        b.failed(words, files)
-        if (b.watched) DevLog.i("files", words) else sayTrouble(words)
-    }
-
-    // ------------------------------------------------------------- fetching --
-
-    private fun fetchWorker(pcId: String, pcName: String): Thread = thread(name = "hp-fetch") {
-        try {
-            fetchAll(pcId, pcName)
-        } catch (e: Exception) {
-            DevLog.w("files", "fetching stopped: $e")
-        } finally {
-            // More files were told of while this worker ran: give them a round.
-            if (queue.fetchDone(pcId)) fetchWorker(pcId, pcName) else settle()
+    /** Sends one file and waits until the PC has it, or says why not. */
+    private fun sendOne(session: Long, file: Outgoing, start: BoardItem): Event.TransferDone {
+        val item = start.copy(id = Core.sendFile(session, file.fd, file.name, file.size))
+        TransferBoard.put(item)
+        note(now = true)
+        while (true) when (val ev = Core.nextEvent(session, 1000)?.let { Event.parse(it) }) {
+            is Event.Transfer -> { TransferBoard.put(item.copy(done = ev.done, total = ev.total)); keepAwake(); note() }
+            is Event.TransferDone -> { TransferBoard.remove(session, item.id); return ev }
+            else -> {}
         }
     }
+
+    // ------------------------------------------------------------ fetching --
 
     /**
      * Fetches until the PC has nothing left. When the connection breaks it tries again
@@ -428,68 +342,41 @@ class TransferService : Service() {
 
     private fun fetchRound(pcId: String, pcName: String, cut: MutableSet<String>): Round {
         val folder = File(cacheDir, "incoming/${rounds.incrementAndGet()}").apply { mkdirs() }
-        val session = try {
-            open(pcId) { Core.fetchFiles(it, pcId, folder.absolutePath) }
-        } catch (e: Exception) {
-            DevLog.w("files", "couldn't connect for fetching: ${e.message}")
-            folder.deleteRecursively()
-            return Round.NONE
-        }
-        val saved = mutableListOf<Pair<String, String>>()   // name and place, not said yet
-        fun saySaved() {
-            if (saved.isEmpty()) return
-            val (name, where) = saved[0]
-            val words = if (saved.size == 1) TransferWords.saved(name, where) else TransferWords.saved(saved.size, where)
-            saved.clear()
-            DevLog.i("files", words)
-            toast(words)
-        }
-        val open = HashSet<Int>()
-        var some = false
+        val saved = mutableListOf<String>()
+        var where = ""
+        var session = 0L
         try {
-            while (true) {
-                val bytes = Core.nextEvent(session, 400)
-                if (bytes == null) {
-                    // A quiet moment between files: say what came. The PC itself ends the round.
-                    if (open.isEmpty()) saySaved()
-                    continue
+            session = open(pcId) { Core.fetchFiles(it, pcId, folder.absolutePath) }
+            while (true) when (val ev = Core.nextEvent(session, 1000)?.let { Event.parse(it) }) {
+                is Event.Transfer -> {
+                    TransferBoard.put(BoardItem(pcName, ev.name, true, ev.done, ev.total, session, ev.id))
+                    keepAwake()
+                    note()
                 }
-                when (val ev = Event.parse(bytes)) {
-                    is Event.Transfer -> {
-                        keepAwake()
-                        val first = open.add(ev.id)
-                        TransferBoard.put(BoardItem("in-$session-${ev.id}", pcName, ev.name, true, ev.done, ev.total, session, ev.id))
-                        updateNotification(now = first)
-                    }
-                    is Event.TransferDone -> {
-                        open.remove(ev.id)
-                        when {
-                            ev.ok -> {
-                                keepAwake()
-                                cut.remove(ev.name)
-                                some = true
-                                runCatching { Files.saveToDownloads(this, ev.detail, ev.name) }
-                                    .onSuccess { saved.add(ev.name to it) }
-                                    .onFailure { sayTrouble(TransferWords.failure(ev.name, true, it.message ?: "Android didn't take it", pcName)) }
-                            }
-                            TransferWords.isLost(ev.detail) -> cut.add(ev.name)
-                            else -> { cut.remove(ev.name); sayTrouble(TransferWords.failure(ev.name, true, ev.detail, pcName)) }
-                        }
-                        TransferBoard.remove("in-$session-${ev.id}")
-                        updateNotification(now = true)
-                    }
-                    is Event.Closed -> return if (ev.reason.isEmpty()) Round.DONE else if (some) Round.SOME else Round.NONE
-                    else -> {}
+                is Event.TransferDone -> {
+                    val problem = if (!ev.ok) ev.detail else try {
+                        where = Files.saveToDownloads(this, ev.detail, ev.name)
+                        saved.add(ev.name)
+                        null
+                    } catch (e: Exception) { e.message ?: "Android didn't take it" }
+                    if (problem != null && TransferWords.isLost(problem)) cut.add(ev.name) else cut.remove(ev.name)
+                    if (problem != null && !TransferWords.isLost(problem)) sayTrouble(TransferWords.failure(ev.name, true, problem, pcName))
+                    TransferBoard.remove(session, ev.id)
                 }
+                is Event.Closed -> return if (ev.reason.isEmpty()) Round.DONE else if (saved.isEmpty()) Round.NONE else Round.SOME
+                else -> {}
             }
+        } catch (e: Exception) {
+            DevLog.w("files", "couldn't fetch: ${e.message}")
+            return Round.NONE
         } finally {
-            saySaved()
+            if (saved.isNotEmpty()) say(TransferWords.saved(saved, where))
             close(session)
             folder.deleteRecursively()
         }
     }
 
-    // ---------------------------------------------------------- shared bits --
+    // -------------------------------------------------------- shared bits --
 
     /** Keeps the phone from dozing off for the next ten seconds; called again as long as something moves. */
     @Synchronized private fun keepAwake() {
@@ -500,10 +387,14 @@ class TransferService : Service() {
         lock.acquire(10_000)
     }
 
-    /** A file didn't go: a short message, and a notification when Homeport isn't in front. */
-    private fun sayTrouble(words: String) {
+    private fun say(words: String) {
         DevLog.i("files", words)
-        toast(words)
+        main.post { Toast.makeText(this, words, Toast.LENGTH_LONG).show() }
+    }
+
+    /** A file didn't go: also a notification when Homeport isn't in front. */
+    private fun sayTrouble(words: String) {
+        say(words)
         if (TransferBoard.appInFront) return
         val n = NotificationCompat.Builder(this, "$CHANNEL-alerts")
             .setSmallIcon(android.R.drawable.stat_sys_warning)
@@ -516,70 +407,40 @@ class TransferService : Service() {
         getSystemService(NotificationManager::class.java).notify(FAIL_ID, n)
     }
 
-    private fun toast(text: String) {
-        main.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
-    }
-
+    /** As from the launcher: brings back what is open instead of starting over. */
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, 0,
-        // As from the launcher: brings back what is open instead of starting over.
-        packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java),
+        this, 0, packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     private var notedAt = 0L
 
-    /** Refreshes the notification, at most twice a second unless [now]. */
-    @Synchronized private fun updateNotification(now: Boolean = false) {
+    /** Brings the notification up to date, at most twice a second unless [now]. */
+    @Synchronized private fun note(now: Boolean = false) {
         val t = SystemClock.elapsedRealtime()
         if (!now && t - notedAt < NOTE_MS) return
         notedAt = t
-        getSystemService(NotificationManager::class.java).notify(PROGRESS_ID, progressNotification() ?: preparing())
+        getSystemService(NotificationManager::class.java).notify(PROGRESS_ID, notification())
     }
 
-    /** The file on its way with a progress bar and Cancel, or null when there is none right now. */
-    private fun progressNotification(): Notification? {
-        val items = TransferBoard.list()
-        val item = items.firstOrNull() ?: return null
-        val more = items.size - 1 + TransferBoard.waiting
+    /** The file on its way with a progress bar and Cancel. */
+    private fun notification(): Notification {
+        val b = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(openApp())
+        val item = TransferBoard.list().firstOrNull() ?: return b.setContentTitle("Homeport files").setProgress(0, 0, true).build()
         val cancel = PendingIntent.getService(
-            this, item.key.hashCode(),
-            Intent(this, TransferService::class.java).setAction(ACTION_CANCEL).putExtra("key", item.key),
+            this, 0,
+            Intent(this, TransferService::class.java).setAction(ACTION_CANCEL).putExtra("session", item.session).putExtra("id", item.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return progress()
-            .setContentTitle(item.name)
-            .setContentText((if (item.incoming) "From ${item.pcName}" else "To ${item.pcName}") + if (more > 0) " (+$more)" else "")
+        return b.setContentTitle(item.name)
+            .setContentText((if (item.incoming) "From ${item.pcName}" else "To ${item.pcName}") + if (item.more > 0) " (+${item.more})" else "")
             .setProgress(100, item.percent, item.total <= 0)
             .addAction(0, "Cancel", cancel)
             .build()
-    }
-
-    private fun preparing(): Notification = progress().setContentTitle("Homeport files").setProgress(0, 0, true).build()
-
-    private fun progress() = NotificationCompat.Builder(this, CHANNEL)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-        .setContentIntent(openApp())
-
-    /** Folders left behind by an earlier run that was cut off. */
-    private fun cleanIncoming() {
-        File(cacheDir, "incoming").listFiles()?.forEach { it.deleteRecursively() }
-    }
-
-    /** A worker is done. New files are taken in on the main thread too, so none can slip in between looking and stopping. */
-    private fun settle() { main.post { if (queue.idle()) finish() } }
-
-    private fun finish() {
-        TransferBoard.waiting = 0
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    override fun onDestroy() {
-        wakeLock?.takeIf { it.isHeld }?.release()
-        super.onDestroy()
     }
 }

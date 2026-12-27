@@ -69,7 +69,7 @@ def under_way(pc, secs=20):
 
 
 def run(ph, pc, r):
-    """All parts, or those named in FILES ("send recv get cancel leave share trouble full")."""
+    """All parts, or those named in FILES ("send recv cancel leave share trouble full")."""
     ph.sh("rm -rf /sdcard/Download/test /sdcard/Download/Homeport")
     photo, movie = make(3_500_000), make(60_000_000, 3)
     def home():
@@ -121,18 +121,6 @@ def run(ph, pc, r):
         pc.ask("send_files", paths=[pc_put(pc, "movie.mkv", big)])
         r.check("PC to phone: 200 MB arrives unchanged", got_ph(ph, "movie.mkv", big, 240), f"{time.time() - t:.0f} s")
         ph.sh(f"rm {PHDIR}/movie.mkv")
-
-    def get():
-        # ---- Get File: the phone asks for a file, picks it on the PC's screen
-        want = make(700_000, 5); pc_put(pc, "wanted.zip", want)
-        ph.panel()
-        if r.check("Get File is in the phone's quick menu", ph.seen("Get File", 2)):
-            ph.tap("Get File")
-            opened = until(lambda: any("phone" in w.lower() for w in pc.windows()), 10); time.sleep(1.5); ph.shot("get-file"); pc.shot(f"{ph.out}/get-file-pc.png")
-            r.check("Get File opens the PC's file picker", opened, pc.windows()[-6:])
-            ph.sh("input text /home/practice/Documents/wanted.zip"); time.sleep(0.5); ph.sh("input keyevent 66")
-            r.check("Get File: the chosen file arrives on the phone unchanged", got_ph(ph, "wanted.zip", want, 20))
-        else: ph.close_panel()
 
     def cancel():
         pc.ask("send_files", paths=[pc_put(pc, "cancel-me.mkv", movie)]); under_way(pc)
@@ -220,7 +208,7 @@ def run(ph, pc, r):
         r.check("Phone full: it says so in plain words", "space" in said.lower() or "full" in said.lower(), said or "nothing said")
         r.check("Phone full: nothing half-finished stays behind", "too-big" not in ph.sh(f"ls {PHDIR}") and not ph.sh(f"run-as {PKG} ls cache/incoming 2>/dev/null").strip())
 
-    parts = {"send": send, "recv": recv, "get": get, "cancel": cancel, "leave": leave, "share": share_menu, "trouble": trouble, "full": full}
+    parts = {"send": send, "recv": recv, "cancel": cancel, "leave": leave, "share": share_menu, "trouble": trouble, "full": full}
     todo = os.environ.get("FILES", "").split() or list(parts)
     if todo[0] != "send": ph.sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")   # "send" answers that question by hand
     for name in todo:
