@@ -1,5 +1,5 @@
 """What the real-use tests share: a test phone driven over adb, and the practice PC (tools/practice-pc.sh)."""
-import base64, hashlib, json, os, re, socket, subprocess, sys, time
+import base64, csv, hashlib, io, json, os, re, socket, subprocess, sys, time
 import xml.etree.ElementTree as E
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -277,6 +277,14 @@ class Phone:
         """Back to the plain picture: no controls, no keyboard."""
         self.close_panel()
         if self.find("Hide") is not None: self.tap("Hide"); time.sleep(0.6)
+    def notes(self):
+        """What Homeport shows in the notification shade right now, as text ('' if nothing)."""
+        t = self.sh("dumpsys notification --noredact"); t = t[:t.find("\n  mArchive")] if "\n  mArchive" in t else t
+        own = [b for b in re.split(r"\n\s+NotificationRecord\(", t)[1:] if f"pkg={PKG} " in b[:300]]
+        return " ".join(re.findall(r"(?:android\.(?:title|text|subText|progress)=[^\n]*|\[\d+\] \"[^\"]*\")", " ".join(own)))
+    def end_any(self):
+        """Back to the start screen from wherever a failed step left the phone."""
+        self.sh(f"am force-stop {PKG}"); time.sleep(1); self.open_app(); time.sleep(1.5)
     def end(self):
         self.panel(); self.hold("End Session (hold)"); time.sleep(1.5)
 
@@ -284,6 +292,30 @@ class Phone:
         t = self.sh("logcat -d -b crash")
         i = t.find("Process: " + PKG)
         return "" if i < 0 else t[max(0, i - 200): i + 1500]
+
+
+def read_spot(pic, text):
+    """Where `text` stands in a picture (read with tesseract): the middle of its first word, or None. For what the screen reader can't see: the PC's menus, and a notification that never stops moving."""
+    rows = csv.DictReader(io.StringIO(sh(["tesseract", pic, "-", "--psm", "11", "tsv"], 60)[1]), delimiter="\t", quoting=csv.QUOTE_NONE)
+    words = [w for w in rows if (w["text"] or "").strip()]; want = text.split()
+    for a in range(len(words)):
+        got = words[a:a + len(want)]
+        if [w["text"] for w in got] == want: return int(got[0]["left"]) + int(got[0]["width"]) // 2, int(got[0]["top"]) + int(got[0]["height"]) // 2
+    return None
+
+
+class Line:
+    """The phone's wifi, made worse on purpose."""
+    def __init__(self, ph): self.ph = ph
+    def su(self, *cmds): return self.ph.sh("su 0 sh -c '" + "; ".join(cmds) + "' 2>&1")
+    def set(self, how):
+        """`how`: what netem should do ("delay 60ms 10ms loss 1% rate 8mbit"), each way."""
+        self.good()
+        said = self.su("ip link add ifb9 type ifb", "ip link set ifb9 up", f"tc qdisc add dev ifb9 root netem limit 4000 {how}",
+                       "tc filter add dev wlan0 ingress prio 100 protocol all matchall action mirred egress redirect dev ifb9", f"tc qdisc add dev wlan0 root netem limit 4000 {how}")
+        if "netem" not in self.su("tc qdisc show dev wlan0") or "netem" not in self.su("tc qdisc show dev ifb9"): raise Stop("the bad line can't be made here: " + said[:200])
+    def good(self): self.su("tc qdisc del dev wlan0 root", "tc filter del dev wlan0 ingress prio 100", "ip link del ifb9")
+    def mobile(self, on): self.ph.sh(f"svc wifi {'disable' if on else 'enable'}")
 
 
 class Report:

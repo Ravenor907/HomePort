@@ -9,6 +9,12 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Passing the phone's microphone to the PC when switched on in the session controls. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Files that finish when the app is not in front: a foreground service and its notification. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- The CPU stays on while file bytes move, even with the screen off. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The dev build (app.homeport.dev) reads the real app's pairing data via createPackageContext. -->
     <queries>
         <package android:name="app.homeport" />
@@ -65,5 +71,12 @@
 
         <!-- Hears how installing an update went (see android/shared/kotlin). -->
         <receiver android:name="app.homeport.update.InstallReceiver" android:exported="false" />
+
+        <!-- Sends and fetches files on connections of their own, so they finish
+             when the session ends or the app is not in front (see TransferService). -->
+        <service
+            android:name=".TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

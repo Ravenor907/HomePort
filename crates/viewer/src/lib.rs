@@ -225,6 +225,8 @@ impl Remote {
             draws_cursor: true,
             audio: true,
             mute_pc: true,
+            // A viewer only watches the screen; it doesn't fetch files.
+            fetches_files: false,
         };
         let session = Arc::new(self.client.connect(id, opts)?);
         Ok(Viewer::start(session, woke))

@@ -126,6 +126,13 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.push(17);
             b.push(*on as u8);
         }
+        Event::FilesWaiting { count } => {
+            // How many files wait on the PC, as a fixed four bytes (the same
+            // layout the transfer numbers above use, so the app reads them the
+            // same way).
+            b.push(18);
+            b.extend_from_slice(&count.to_le_bytes());
+        }
     }
     b
 }
@@ -203,5 +210,9 @@ mod tests {
         assert_eq!(encode_event(&Event::TextFocus { active: false }), vec![16, 0]);
         assert_eq!(encode_event(&Event::ClipboardState { on: true }), vec![17, 1]);
         assert_eq!(encode_event(&Event::ClipboardState { on: false }), vec![17, 0]);
+        // FilesWaiting is the newest number (18) and carries the count as four
+        // little-endian bytes, like the transfer numbers above.
+        assert_eq!(encode_event(&Event::FilesWaiting { count: 2 }), vec![18, 2, 0, 0, 0]);
+        assert_eq!(encode_event(&Event::FilesWaiting { count: 0 }), vec![18, 0, 0, 0, 0]);
     }
 }

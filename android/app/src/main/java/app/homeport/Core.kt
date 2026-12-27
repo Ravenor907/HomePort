@@ -61,6 +61,17 @@ object Core {
     /** A connection only for sending files (Share menu); use sendFile, nextEvent and disconnect on it. */
     @JvmStatic external fun connectFiles(handle: Long, hostId: String): Long
 
+    /** Fetches files on a connection of its own: the PC keeps them waiting (see Event.FilesWaiting),
+     *  so a file goes on even after the remote-control session ends. PCs from 0.21 on. */
+    @JvmStatic external fun fetchFiles(handle: Long, hostId: String, cacheDir: String): Long
+
+    /** Asks the PC to open its file picker and send what is chosen to this phone. Only for PCs that
+     *  list FEATURE_PICK_FILES. */
+    @JvmStatic external fun pickFiles(session: Long)
+
+    /** Cancels a file transfer by its id (see Event.Transfer). Does nothing when it is already over. */
+    @JvmStatic external fun cancelTransfer(session: Long, id: Int)
+
     /** Sends a file; the core takes over `fd`. Returns the transfer id (see Event.Transfer). */
     @JvmStatic external fun sendFile(session: Long, fd: Int, name: String, size: Long): Int
     @JvmStatic external fun clipboard(session: Long, text: String)
@@ -93,6 +104,8 @@ object Core {
     @JvmStatic external fun sendMic(session: Long, packet: ByteArray)
 
     const val FEATURE_MIC = 8
+    /** The PC can open its file picker and send what is chosen here (ClientMsg::PickFiles). */
+    const val FEATURE_PICK_FILES = 16
 
     /** The most clipboard text that fits in one message (UTF-8 bytes), same as the Rust core. */
     const val MAX_CLIPBOARD = 60 * 1024
@@ -171,6 +184,9 @@ sealed class Event {
     /** Whether the PC's clipboard works right now (PCs that send it; false = copy and paste are off). */
     data class ClipboardState(val on: Boolean) : Event()
 
+    /** This many files wait on the PC for the phone to fetch on its own connection (PCs from 0.21 on). */
+    data class FilesWaiting(val count: Int) : Event()
+
     /** The PC's sound starts (or starts again); packets come from Core.nextAudio. */
     data class AudioStart(val sampleRate: Int, val channels: Int) : Event()
 
@@ -238,6 +254,7 @@ sealed class Event {
             )
             16 -> if (b.size < 2) null else TextFocus(b[1].toInt() != 0)
             17 -> if (b.size < 2) null else ClipboardState(b[1].toInt() != 0)
+            18 -> if (b.size < 5) null else FilesWaiting(u32(b, 1))
             else -> null
         }
     }

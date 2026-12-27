@@ -7,20 +7,6 @@ from kit import *
 TEXT = "The quick brown fox jumps over the lazy dog, 1234567890 times. Every letter must arrive, in this order."
 
 
-class Line:
-    """The phone's wifi, made worse on purpose."""
-    def __init__(self, ph): self.ph = ph
-    def su(self, *cmds): return self.ph.sh("su 0 sh -c '" + "; ".join(cmds) + "' 2>&1")
-    def set(self, how):
-        """`how`: what netem should do ("delay 60ms 10ms loss 1% rate 8mbit"), each way."""
-        self.good()
-        said = self.su("ip link add ifb9 type ifb", "ip link set ifb9 up", f"tc qdisc add dev ifb9 root netem limit 4000 {how}",
-                       "tc filter add dev wlan0 ingress prio 100 protocol all matchall action mirred egress redirect dev ifb9", f"tc qdisc add dev wlan0 root netem limit 4000 {how}")
-        if "netem" not in self.su("tc qdisc show dev wlan0") or "netem" not in self.su("tc qdisc show dev ifb9"): raise Stop("the bad line can't be made here: " + said[:200])
-    def good(self): self.su("tc qdisc del dev wlan0 root", "tc filter del dev wlan0 ingress prio 100", "ip link del ifb9")
-    def mobile(self, on): self.ph.sh(f"svc wifi {'disable' if on else 'enable'}")
-
-
 def alike(ph, pc):
     """How different the phone's picture is from the PC's screen (0 = the same). Sideways, whole picture."""
     a, b = Image.open(ph.shot("net")).convert("L"), None; pc.shot(f"{ph.out}/net-pc.png"); b = Image.open(f"{ph.out}/net-pc.png").convert("L")

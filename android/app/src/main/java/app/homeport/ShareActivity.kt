@@ -20,7 +20,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import app.homeport.ui.HomeportTheme
-import kotlin.concurrent.thread
 
 /** Homeport in Android's Share menu: sends the shared files to a paired PC. */
 class ShareActivity : AppCompatActivity() {
@@ -78,53 +77,52 @@ class ShareActivity : AppCompatActivity() {
 
     private fun send(pc: Pc) {
         store.markUsed(pc.id)
-        val total = uris.size
-        state = State.Sending(pc.name, "", 0, 1, total)
-        val app = applicationContext
-        val list = uris
-        thread {
-            val result = runCatching {
-                val files = list.mapNotNull { Files.open(app, it) }
-                val unreadable = list.size - files.size
-                val client = Core.client(store)
-                // Go straight to the PC's last known address; the lookup only fills gaps.
-                if (pc.addrs.isNotEmpty()) runCatching { Core.seedAddrs(client, pc.id, pc.addrs) }
-                val s = Core.connectFiles(client, pc.id)
-                val failed = mutableListOf<String>()
-                try {
-                    files.forEach { Core.sendFile(s, it.fd, it.name, it.size) }
-                    var finished = 0
-                    while (finished < files.size) {
-                        val ev = Core.nextEvent(s, 1000)?.let { Event.parse(it) } ?: continue
-                        when (ev) {
-                            is Event.Transfer -> {
-                                val pct = if (ev.total > 0) (ev.done * 100 / ev.total).toInt() else 0
-                                runOnUiThread { state = State.Sending(pc.name, ev.name, pct, finished + 1, total) }
-                            }
-                            is Event.TransferDone -> {
-                                finished++
-                                if (!ev.ok) failed += "${ev.name}: ${ev.detail}"
-                            }
-                            else -> {}
-                        }
-                    }
-                } finally {
-                    Core.disconnect(s)
-                }
-                if (unreadable > 0) failed += "$unreadable couldn't be opened on the phone"
-                files.size - failed.size + unreadable to failed
-            }
-            runOnUiThread {
-                state = result.fold(
-                    { (sent, failed) ->
-                        val what = if (sent == 1) "1 file" else "$sent files"
-                        if (failed.isEmpty()) State.Done("Sent $what to ${pc.name}. Look in Downloads/Homeport on the PC.")
-                        else State.Failed("Sent $what to ${pc.name}. These didn't go:\n" + failed.joinToString("\n"))
-                    },
-                    { State.Failed(it.message ?: "Couldn't reach ${pc.name}.") },
-                )
-            }
+        state = State.Sending(pc.name, "", 0, 1, uris.size)
+        // The service sends them on a connection of its own: they finish even when this screen is left.
+        batch = TransferService.send(applicationContext, pc.id, pc.name, uris, watched = true)
+        TransferBoard.observe(follow)
+        this.pc = pc
+        follow()
+    }
+
+    private var batch: Batch? = null
+    private var pc: Pc? = null
+
+    /** Shows how the files are doing, as the service sees it. */
+    private val follow: () -> Unit = { runOnUiThread(::show) }
+
+    private fun show() {
+        val b = batch ?: return
+        val to = pc?.name ?: return
+        if (state !is State.Sending) return
+        if (!b.over) {
+            val now = TransferBoard.list().firstOrNull { it.batch === b } ?: return
+            state = State.Sending(to, now.name, now.percent, b.finished + 1, b.total)
+            return
         }
+        TransferBoard.stopObserving(follow)
+        val what = if (b.sent == 1) "1 file" else "${b.sent} files"
+        state = when {
+            b.failures.isNotEmpty() -> State.Failed((if (b.sent > 0) "Sent $what to $to. These didn't go:\n" else "") + b.failures.joinToString("\n"))
+            b.cancelled -> State.Failed(TransferWords.cancelled(b.sent, b.total))
+            else -> State.Done("Sent $what to $to. Look in Downloads/Homeport on the PC.")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        batch?.watched = true
+    }
+
+    /** Gone from the screen: from now on the service says how it went. */
+    override fun onStop() {
+        batch?.watched = false
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        TransferBoard.stopObserving(follow)
+        super.onDestroy()
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -160,6 +158,8 @@ class ShareActivity : AppCompatActivity() {
                         if (st.name.isNotEmpty()) {
                             Text("File ${st.index} of ${st.total}: ${st.name}", textAlign = TextAlign.Center)
                         }
+                        Spacer(Modifier.height(16.dp))
+                        Text("You can leave this screen, the files keep going.", textAlign = TextAlign.Center)
                     }
                     is State.Done -> Message(Icons.Default.CheckCircle, st.text, "Done") { finish() }
                     is State.Failed -> Message(Icons.Default.ErrorOutline, st.text, "Close") { finish() }
