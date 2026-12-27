@@ -62,6 +62,7 @@ def run(ph, pc, r):
         ph.quiet()
 
     def close_small_x():
+        pc.close("kwrite"); time.sleep(0.5)   # the one from before would lie right under it and look like "still open"
         pc.open("kwrite"); until(lambda: pc.window("KWrite"), 8); time.sleep(1.5); pc.place("KWrite", 260, 180, 700, 480); time.sleep(1)
         w = pc.window("KWrite")
         if not hand.to(w["x"] + w["w"] - 15, w["y"] + 14, 7): return False, f"pointer at {pc.pointer()}"
@@ -94,7 +95,10 @@ def run(ph, pc, r):
         pc.close("dolphin"); pc.open("dolphin", "/home/practice/Drag"); until(lambda: pc.window("Dolphin"), 10); time.sleep(1.5); pc.place("Dolphin", 150, 120, 900, 560); time.sleep(0.8)
         # where the two icons stand in a Dolphin of this size at this place (read from a picture)
         if not hand.to(505, 240, 12): return False, "couldn't reach the file"
-        hand.drag(367 - 505, 0); time.sleep(1); ph.sh("input keyevent 66"); time.sleep(0.8); there = os.path.exists(f); pc.close("dolphin")
+        hand.drag(367 - 505, 0); time.sleep(1); p = pc.pointer()
+        # KDE asks what to do in a menu that opens right at the pointer; "Move Here" is its first line
+        if hand.to(p[0] + 75, p[1] + 17, 7): hand.tap()
+        time.sleep(0.8); there = os.path.exists(f); pc.close("dolphin")
         return there, "" if there else f"open windows: {pc.windows()}"
 
     def switch_window():
@@ -133,7 +137,7 @@ def run(ph, pc, r):
         return s and mute, "sound goes to the phone, the PC itself is quiet" if mute else "the PC's speakers weren't muted"
 
     for name, fn in (("Start a program: app menu, type its name, Enter", start_program), ("Close a window with its small X", close_small_x),
-                     ("Type a message and save it: Ctrl+S", ctrl_s), ("Undo: Ctrl+Z", undo), ("Move a window by its title bar", move_window),
+                     ("Type a message and save it: Ctrl+S", ctrl_s), ("Undo: Ctrl+Z", undo), ("Move a window by its title bar", move_window), ("Drag a file into a folder", move_file),
                      ("Switch between two windows", switch_window), ("Right click: the menu opens", right_click),
                      ("Scroll a long page", scroll_page), ("Select a word and copy it to the phone", select_copy),
                      ("Close a window from the menu", close_window), ("Hear the PC, and the PC is quiet", sound)):
