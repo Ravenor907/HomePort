@@ -617,6 +617,7 @@ impl Client {
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             cancels,
             tasks: vec![writer, reader, video, files, sound],
+            fetching: None,
             host_can,
             started,
         })
@@ -645,6 +646,7 @@ impl Client {
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             tasks: vec![],
+            fetching: None,
             host_can: Default::default(),
             started: Instant::now(),
         })
@@ -712,7 +714,8 @@ impl Client {
             next_id,
             send_turn: Arc::new(tokio::sync::Mutex::new(())),
             cancels,
-            tasks: vec![files],
+            tasks: vec![],
+            fetching: Some(files),
             host_can: Default::default(),
             started: Instant::now(),
         })
@@ -978,6 +981,8 @@ pub struct Session {
     /// Live transfers the app can cancel, by id (see [`Session::cancel`]).
     cancels: Cancels,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The task that stores files, on a connection only for fetching them.
+    fetching: Option<tokio::task::JoinHandle<()>>,
     host_can: Arc<Mutex<HostCan>>,
     started: Instant,
 }
@@ -1163,10 +1168,9 @@ impl Session {
 
     pub fn disconnect(self) {
         self.send(ClientMsg::Bye);
-        // Stop the background receiving first: a phone that is leaving must not
-        // keep taking and confirming files the PC is still sending. The PC then
-        // sees those files cut short and puts them back for the next fetch.
-        for t in &self.tasks {
+        // Fetching stops first: a phone that is leaving must not keep taking and
+        // confirming files. The PC sees them cut short and keeps them for next time.
+        if let Some(t) = &self.fetching {
             t.abort();
         }
         let conn = self.conn.clone();
@@ -1174,6 +1178,10 @@ impl Session {
             tokio::time::sleep(Duration::from_millis(100)).await;
             conn.close(0u32.into(), b"bye");
         });
+        // Only now: the writer still had to send the goodbye and what was typed last.
+        for t in &self.tasks {
+            t.abort();
+        }
     }
 }
 

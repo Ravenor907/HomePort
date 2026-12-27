@@ -107,22 +107,22 @@ impl WaitingList {
         dropped
     }
 
-    /// The next file for a phone. Files that waited too long never come out
-    /// (the sweeper drops and says them; this is the backstop so a fetch can
-    /// never be handed a stale file).
+    /// The next file for a phone. One that waited too long is passed over; it stays
+    /// for drop_expired, so its end is always said in the activity log.
     fn take(&mut self, device_id: &str) -> Option<WaitingFile> {
         let list = self.by_phone.get_mut(device_id)?;
-        list.retain(|f| f.started.elapsed() < WAIT_FILE_MAX);
+        let next = list.iter().position(|f| f.started.elapsed() < WAIT_FILE_MAX)?;
+        let file = list.remove(next);
         if list.is_empty() {
             self.by_phone.remove(device_id);
-            None
-        } else {
-            Some(list.remove(0))
         }
+        Some(file)
     }
 
-    /// Puts a file back at the front of a phone's queue (it wasn't finished).
+    /// Puts a file back at the front of a phone's queue (it wasn't finished). Its
+    /// time starts again: a big file may have been on its way longer than files wait.
     fn put_back(&mut self, device_id: &str, file: WaitingFile) {
+        let file = WaitingFile { started: std::time::Instant::now(), ..file };
         self.by_phone.entry(device_id.to_string()).or_default().insert(0, file);
     }
 
@@ -143,12 +143,18 @@ impl WaitingList {
 
 /// What happened to one file on a fetch connection.
 enum FetchOutcome {
-    /// Sent and confirmed.
-    Done,
-    /// The phone or the PC cancelled it: the file is gone, not offered again.
-    Cancelled,
+    /// Sent, cancelled or refused: it isn't offered again.
+    Over,
     /// The connection was lost or a newer fetch took over: offer it from its start.
     Retry,
+}
+
+/// Somebody to send files to: a phone with the connection it had when the files were asked for.
+struct Receiver {
+    conn: Connection,
+    name: String,
+    id: String,
+    fetches: bool,
 }
 
 /// How sending one file the PC's way went.
@@ -158,7 +164,7 @@ enum Sent {
     /// The window cancelled it; the streams were reset with the agreed code.
     CancelledByPc,
     /// The phone cancelled it.
-    CanceledByPhone,
+    CancelledByPhone,
     /// The phone refused it (it is full); the reason says why.
     Refused(String),
     /// The file on the PC got shorter than its offer.
@@ -1135,7 +1141,10 @@ impl Server {
         let task = tokio::spawn(async move {
             me.run_fetch(device_id_for_task, device.name, conn, generation, stop_rx).await;
         });
-        self.fetches.lock().unwrap().insert(device_id, (generation, stop_tx, task));
+        // Two new ones at the same moment: the later one wins here too.
+        if let Some((_, other_stop, _)) = self.fetches.lock().unwrap().insert(device_id, (generation, stop_tx, task)) {
+            let _ = other_stop.send(true);
+        }
         Ok(())
     }
 
@@ -1170,14 +1179,13 @@ impl Server {
             };
             idle = false;
             match self.send_one_fetch(&device_name, &file, &conn, &mut stop_rx).await {
-                // The phone or the PC cancelled: the file is gone, the next goes on.
-                FetchOutcome::Cancelled => {}
+                // Sent, cancelled or refused: it is done with, the next goes on.
+                FetchOutcome::Over => {}
                 // The connection was lost or a newer fetch took over: offer it again.
                 FetchOutcome::Retry => {
                     self.put_back(&device_id, file);
                     break;
                 }
-                FetchOutcome::Done => {}
             }
         }
         // Clear this fetch's entry, but only if a newer one hasn't taken over.
@@ -1218,32 +1226,27 @@ impl Server {
     ) -> FetchOutcome {
         let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         match self.send_one_file(conn, &file.path, device_name, Some(stop_rx)).await {
-            Sent::Saved => FetchOutcome::Done,
-            Sent::CancelledByPc => {
-                self.event(format!("Cancelled {name} from {device_name}."));
-                FetchOutcome::Cancelled
-            }
-            Sent::CanceledByPhone => {
-                self.event(format!("{device_name} cancelled {name}."));
-                FetchOutcome::Cancelled
-            }
-            // The phone refuses a file (it is full), the file got shorter, or it
-            // can't be opened: not a lost connection. Say why, drop it, go on.
-            Sent::Refused(reason) => {
-                self.event(format!("Couldn't send {name} to {device_name}: {reason}"));
-                FetchOutcome::Done
-            }
-            Sent::ShortFile => {
-                self.event(format!("Couldn't send {name} to {device_name}: the file ended early."));
-                FetchOutcome::Done
-            }
-            Sent::CantOpen(reason) => {
-                self.event(format!("Couldn't send {name} to {device_name}: {reason}"));
-                FetchOutcome::Done
-            }
             // A lost connection or a newer fetch: the file goes back, offered from its start.
             Sent::Lost => FetchOutcome::Retry,
+            sent => {
+                self.say_sent(&name, device_name, &sent);
+                FetchOutcome::Over
+            }
         }
+    }
+
+    /// Says in the activity log how sending a file went, and on the desktop when it didn't go.
+    fn say_sent(&self, name: &str, device: &str, sent: &Sent) {
+        let why = match sent {
+            Sent::Saved => return self.event(format!("Sent {name} to {device}.")),
+            Sent::CancelledByPc => return self.event(format!("Cancelled sending {name} to {device}.")),
+            Sent::CancelledByPhone => return self.event(format!("{device} cancelled {name}.")),
+            Sent::Refused(reason) | Sent::CantOpen(reason) => reason.as_str(),
+            Sent::ShortFile => "the file ended early",
+            Sent::Lost => "the connection was lost",
+        };
+        self.event(format!("Couldn't send {name} to {device}: {why}"));
+        self.notify(&format!("Couldn't send {name} to {device}: {why}"));
     }
 
     /// Cancels a live file transfer by its id. Does nothing when it is already over.
@@ -1382,124 +1385,61 @@ impl Server {
         if self.picker_open.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             return; // one picker at a time, whoever asks
         }
-        // Who the files are for, captured before the picker opens.
-        let phone = self.session_phone.lock().unwrap().clone();
-        let sess = self.session_conn.lock().unwrap().clone();
+        let to = self.receiver();
         let me = self.clone();
         tokio::spawn(async move {
-            let picked = match crate::files::pick().await {
-                Ok(p) => p,
-                Err(e) => {
-                    me.event(format!("Couldn't open the file picker: {e:#}"));
-                    me.picker_open.store(false, Ordering::Relaxed);
-                    return;
-                }
-            };
+            let picked = crate::files::pick().await;
             me.picker_open.store(false, Ordering::Relaxed);
-            if picked.is_empty() {
-                return;
-            }
-            let Some((_, device_id, fetches)) = phone else {
-                me.event("Couldn't send files: the phone is gone.");
-                return;
-            };
-            if fetches {
-                // Queued for its id; the phone collects them on a connection of its own.
-                let count = {
-                    let mut waiting = me.waiting.lock().unwrap();
-                    for path in picked {
-                        waiting.push(&device_id, path);
-                    }
-                    waiting.len(&device_id) as u32
-                };
-                // Tell the phone over the session, if it is still the one connected.
-                if let Some((_, id, _)) = me.session_phone.lock().unwrap().clone()
-                    && id == device_id
-                    && let Some((_, out)) = me.session_out.lock().unwrap().clone()
-                {
-                    let _ = out.send(proto::HostMsg::FilesWaiting { count });
-                }
-                me.bump();
-                return;
-            }
-            // An older phone: send over the connection it had, one after another.
-            let Some((_, conn, device_name)) = sess else {
-                me.event("Couldn't send files: the phone is gone.");
-                return;
-            };
-            for path in picked {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-                match me.send_one_file(&conn, &path, &device_name, None).await {
-                    Sent::Saved => me.event(format!("Sent {name} to {device_name}.")),
-                    Sent::CancelledByPc => me.event(format!("Cancelled {name} from {device_name}.")),
-                    Sent::CanceledByPhone => me.event(format!("{device_name} cancelled {name}.")),
-                    Sent::Refused(reason) => me.event(format!("Couldn't send {name} to {device_name}: {reason}")),
-                    Sent::ShortFile => me.event(format!("Couldn't send {name} to {device_name}: the file ended early.")),
-                    Sent::CantOpen(reason) => me.event(format!("Couldn't send {name} to {device_name}: {reason}")),
-                    Sent::Lost => {
-                        me.event(format!("Couldn't send {name} to {device_name}: the connection was lost."));
-                        break;
-                    }
-                }
+            match (picked, to) {
+                (Ok(paths), Some(to)) => me.send_to(&to, paths).await,
+                (Ok(_), None) => me.event("Couldn't send files: no phone is connected."),
+                (Err(e), _) => me.event(format!("Couldn't open the file picker: {e:#}")),
             }
         });
     }
 
-    /// Sends files to the connected phone, one after another. A phone that fetches
-    /// files itself only has them queued (and told how many wait); it collects them
-    /// on a connection of its own.
+    /// The phone that is connected now, as somebody to send files to.
+    fn receiver(&self) -> Option<Receiver> {
+        let (_, conn, name) = self.session_conn.lock().unwrap().clone()?;
+        let (_, id, fetches) = self.session_phone.lock().unwrap().clone()?;
+        Some(Receiver { conn, name, id, fetches })
+    }
+
+    /// Sends files to the connected phone, one after another.
     pub async fn send_files(&self, paths: Vec<PathBuf>) -> Result<()> {
-        let (_, conn, device) = self.session_conn.lock().unwrap().clone().context("No phone is connected.")?;
-        let (device_id, fetches) = self
-            .session_phone
-            .lock()
-            .unwrap()
-            .clone()
-            .map(|(_, id, f)| (id, f))
-            .unwrap_or((String::new(), false));
-        if fetches {
+        let to = self.receiver().context("No phone is connected.")?;
+        self.send_to(&to, paths).await;
+        Ok(())
+    }
+
+    /// A phone that fetches files itself only has them queued (and is told how many
+    /// wait); it collects them on a connection of its own. An older phone gets them
+    /// over the session, where a cancelled file doesn't stop the ones after it.
+    async fn send_to(&self, to: &Receiver, paths: Vec<PathBuf>) {
+        if to.fetches {
             let count = {
                 let mut waiting = self.waiting.lock().unwrap();
                 for path in paths {
-                    waiting.push(&device_id, path);
+                    waiting.push(&to.id, path);
                 }
-                waiting.len(&device_id) as u32
+                waiting.len(&to.id) as u32
             };
-            // Tell the phone how many files wait, over the session.
-            if let Some((_, out)) = self.session_out.lock().unwrap().clone() {
+            // Told over the session, if that phone is still the one connected.
+            let here = self.session_phone.lock().unwrap().as_ref().is_some_and(|(_, id, _)| *id == to.id);
+            if here && count > 0 && let Some((_, out)) = self.session_out.lock().unwrap().as_ref() {
                 let _ = out.send(proto::HostMsg::FilesWaiting { count });
             }
             self.bump();
-            return Ok(());
+            return;
         }
-        // An older phone: files come over the session, one after another. A file
-        // the window or the phone cancels doesn't stop the ones after it.
         for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-            match self.send_one_file(&conn, &path, &device, None).await {
-                Sent::Saved => self.event(format!("Sent {name} to {device}.")),
-                Sent::CancelledByPc => self.event(format!("Cancelled {name} from {device}.")),
-                Sent::CanceledByPhone => self.event(format!("{device} cancelled {name}.")),
-                Sent::Refused(reason) => {
-                    self.event(format!("Couldn't send {name} to {device}: {reason}"));
-                    self.notify(&format!("Couldn't send {name} to {device}: {reason}"));
-                }
-                Sent::ShortFile => {
-                    self.event(format!("Couldn't send {name} to {device}: the file ended early."));
-                    self.notify(&format!("Couldn't send {name} to {device}: the file ended early."));
-                }
-                Sent::CantOpen(reason) => {
-                    self.event(format!("Couldn't send {name} to {device}: {reason}"));
-                    self.notify(&format!("Couldn't send {name} to {device}: {reason}"));
-                }
-                Sent::Lost => {
-                    self.event(format!("Couldn't send {name} to {device}: the connection was lost."));
-                    self.notify(&format!("Couldn't send {name} to {device}: the connection was lost."));
-                    break;
-                }
+            let sent = self.send_one_file(&to.conn, &path, &to.name, None).await;
+            self.say_sent(&name, &to.name, &sent);
+            if matches!(sent, Sent::Lost) {
+                break;
             }
         }
-        Ok(())
     }
 
     /// Sends one file the PC's way on a fresh two-way stream: offer, bytes, then
@@ -1557,7 +1497,7 @@ impl Server {
                         // The phone stopped the stream: with the agreed code it
                         // cancelled. The caller says so in the log.
                         Err(iroh::endpoint::WriteError::Stopped(code)) if code == proto::CANCEL_CODE.into() => {
-                            return Ok(Sent::CanceledByPhone);
+                            return Ok(Sent::CancelledByPhone);
                         }
                         // The phone stopped the stream some other way: it may have
                         // refused the file (it is full) and said so on the reply.
@@ -1949,6 +1889,17 @@ mod tests {
             .insert("phone".into(), vec![aged("/old", WAIT_FILE_MAX + Duration::from_secs(1)), file("/new")]);
         assert_eq!(list.take("phone").unwrap().path, PathBuf::from("/new"));
         assert!(list.take("phone").is_none());
+        // Taking never drops it silently: it is still there to be said.
+        assert_eq!(list.drop_expired(), vec![("phone".to_string(), vec![PathBuf::from("/old")])]);
+        assert!(list.drop_expired().is_empty());
+    }
+
+    #[test]
+    fn waiting_list_put_back_waits_anew() {
+        let mut list = WaitingList::default();
+        list.put_back("phone", aged("/big", WAIT_FILE_MAX + Duration::from_secs(1)));
+        assert!(list.drop_expired().is_empty());
+        assert_eq!(list.take("phone").unwrap().path, PathBuf::from("/big"));
     }
 
     #[test]
