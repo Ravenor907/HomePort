@@ -82,6 +82,9 @@ object Core {
 
     const val FEATURE_MIC = 8
 
+    /** The most clipboard text that fits in one message (UTF-8 bytes), same as the Rust core. */
+    const val MAX_CLIPBOARD = 60 * 1024
+
     const val BTN_LEFT = 0x110
     const val BTN_RIGHT = 0x111
     const val BTN_MIDDLE = 0x112
@@ -127,6 +130,9 @@ sealed class Event {
 
     /** A text box on the PC got (true) or lost (false) keyboard focus. */
     data class TextFocus(val active: Boolean) : Event()
+
+    /** Whether the PC's clipboard works right now (PCs that send it; false = copy and paste are off). */
+    data class ClipboardState(val on: Boolean) : Event()
 
     /** The PC's sound starts (or starts again); packets come from Core.nextAudio. */
     data class AudioStart(val sampleRate: Int, val channels: Int) : Event()
@@ -194,6 +200,7 @@ sealed class Event {
                 },
             )
             16 -> if (b.size < 2) null else TextFocus(b[1].toInt() != 0)
+            17 -> if (b.size < 2) null else ClipboardState(b[1].toInt() != 0)
             else -> null
         }
     }

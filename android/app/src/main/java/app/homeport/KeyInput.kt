@@ -14,9 +14,10 @@ import kotlin.math.min
 object Keys {
     const val ESC = 1; const val BACKSPACE = 14; const val TAB = 15; const val ENTER = 28
     const val LEFTCTRL = 29; const val LEFTALT = 56; const val SPACE = 57
+    const val LEFTSHIFT = 42
     const val HOME = 102; const val UP = 103; const val PAGEUP = 104; const val LEFT = 105
     const val RIGHT = 106; const val END = 107; const val DOWN = 108; const val PAGEDOWN = 109
-    const val DELETE = 111; const val LEFTMETA = 125
+    const val DELETE = 111; const val INSERT = 110; const val LEFTMETA = 125
     val F = intArrayOf(59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88)
 
     private val letters = mapOf(

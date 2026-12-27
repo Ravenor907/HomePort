@@ -75,6 +75,9 @@ pub enum Event {
     /// A text box on the PC got or lost keyboard focus (see [`HostMsg::TextFocus`]).
     /// The PC sends it only when it lists [`proto::features::TEXT_FOCUS`].
     TextFocus { active: bool },
+    /// Whether the PC's clipboard works right now (see [`HostMsg::ClipboardState`]).
+    /// The PC sends it only to phones that set [`proto::caps::CLIPBOARD_STATE`].
+    ClipboardState { on: bool },
 }
 
 /// Something paired: a PC, or a wake helper (a TV or other always-on device).
@@ -429,6 +432,7 @@ impl Client {
                 caps: proto::caps::WAKE_INFO
                     | proto::caps::HOST_FEATURES
                     | proto::caps::TEXT_FOCUS
+                    | proto::caps::CLIPBOARD_STATE
                     | if opts.mute_pc { proto::caps::MUTE_PC_SPEAKERS } else { 0 },
             },
         ))?;
@@ -514,6 +518,7 @@ impl Client {
                                 Event::Screens { screens, current }
                             }
                             HostMsg::TextFocus { active } => Event::TextFocus { active },
+                            HostMsg::ClipboardState { on } => Event::ClipboardState { on },
                         };
                         if tx.send(ev).await.is_err() {
                             break String::new();
