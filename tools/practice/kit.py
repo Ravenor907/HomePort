@@ -259,6 +259,14 @@ class Phone:
         """Back to the plain picture: no controls, no keyboard."""
         self.close_panel()
         if self.find("Hide") is not None: self.tap("Hide"); time.sleep(0.6)
+    def notes(self):
+        """What Homeport shows in the notification shade right now, as text ('' if nothing)."""
+        t = self.sh("dumpsys notification --noredact"); t = t[:t.find("\n  mArchive")] if "\n  mArchive" in t else t
+        own = [b for b in re.split(r"\n\s+NotificationRecord\(", t)[1:] if f"pkg={PKG} " in b[:300]]
+        return " ".join(re.findall(r"(?:android\.(?:title|text|subText|progress)=[^\n]*|\[\d+\] \"[^\"]*\")", " ".join(own)))
+    def end_any(self):
+        """Back to the start screen from wherever a failed step left the phone."""
+        self.sh(f"am force-stop {PKG}"); time.sleep(1); self.open_app(); time.sleep(1.5)
     def end(self):
         self.panel(); self.hold("End Session (hold)"); time.sleep(1.5)
 

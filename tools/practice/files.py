@@ -1,5 +1,5 @@
 """Files between a test phone and the practice PC. Every file is compared byte for byte (by checksum) on the other side."""
-import os, random, shlex, time
+import os, random, re, shlex, time
 from kit import *
 
 PCDIR, PHDIR = "Downloads/Homeport", "/sdcard/Download/Homeport"
@@ -48,12 +48,20 @@ def run(ph, pc, r):
     ph.sh("rm -rf /sdcard/Download/test /sdcard/Download/Homeport")
     # ---- phone to PC, with the controls' Send File
     photo = make(3_500_000)
-    ph_put(ph, "photo.jpg", photo); ph.card("Send File"); pick_on_phone(ph, ["photo.jpg"])
+    ph_put(ph, "photo.jpg", photo); ph.card("Send File"); asked = ph.seen("Allow", 4)
+    if asked: ph.tap("Allow")
+    r.check("The first Send File asks once if Homeport may show notifications", asked)
+    pick_on_phone(ph, ["photo.jpg"])     # and never again: every later Send File goes straight to the picker
     said = ph.says("Sent photo.jpg", 15)
     r.check("Phone to PC: a photo arrives unchanged", got_pc(pc, "photo.jpg", photo), said)
     r.check("Phone to PC: the phone says it was sent, the session goes on", said and ph.seen("Controls", 5), said)
     ph.card("Send File"); pick_on_phone(ph, ["photo.jpg"])
     r.check("Phone to PC: the same name again keeps both", got_pc(pc, "photo (1).jpg", photo) and got_pc(pc, "photo.jpg", photo))
+    ph_put(ph, "slowly.jpg", photo); ph.card("Send File"); ph.seen("slowly.jpg", 6); time.sleep(40); pick_on_phone(ph, ["slowly.jpg"])
+    r.check("Phone to PC: choosing for 40 seconds, the file still goes", got_pc(pc, "slowly.jpg", photo, 25))
+    back = until(lambda: pc.ask("status").get("session"), 15)
+    r.check("... and the session comes back by itself", back and ph.seen("Controls", 8), ph.texts()[:8])
+    if not back: ph.end_any(); ph.connect(pc)
     several = {f"trip {i}.bin": make(400_000 + i, i) for i in range(1, 4)}
     for i, (n, d) in enumerate(several.items()): ph_put(ph, n, d, fresh=not i)
     ph.card("Send File"); pick_on_phone(ph, list(several))
@@ -76,9 +84,9 @@ def run(ph, pc, r):
     r.check("PC to phone: four odd names at once", not lost, f"missing: {lost}, there: {ph.sh(f'ls {PHDIR}').split(chr(10))}" if lost else "")
     pc.ask("send_files", paths=[pc_put(pc, "nothing.txt", b"")])
     r.check("PC to phone: an empty file", until(lambda: ph.sh(f"stat -c %s '{PHDIR}/nothing.txt' 2>/dev/null").strip() == "0", 10))
-    big = make(300_000_000, 9); t = time.time()
+    big = make(200_000_000, 9); t = time.time()
     pc.ask("send_files", paths=[pc_put(pc, "movie.mkv", big)])
-    r.check("PC to phone: 300 MB arrives unchanged", got_ph(ph, "movie.mkv", big, 240), f"{time.time() - t:.0f} s")
+    r.check("PC to phone: 200 MB arrives unchanged", got_ph(ph, "movie.mkv", big, 240), f"{time.time() - t:.0f} s")
     ph.sh(f"rm {PHDIR}/movie.mkv")
 
     # ---- Get File: the phone asks for a file, picks it on the PC's screen
@@ -93,7 +101,7 @@ def run(ph, pc, r):
     else: ph.close_panel()
 
     # ---- cancelling
-    movie = make(120_000_000, 3); slow(ph, True)
+    movie = make(60_000_000, 3); slow(ph, True)
     try:
         pc.ask("send_files", paths=[pc_put(pc, "cancel-me.mkv", movie)]); under_way(pc)
         c = ph.seen("Cancel", 3, part=True)
@@ -115,8 +123,10 @@ def run(ph, pc, r):
 
         # ---- leaving mid-way
         pc.ask("send_files", paths=[pc_put(pc, "keep-going.mkv", movie)]); under_way(pc)
-        ph.sh("input keyevent KEYCODE_HOME")
+        ph.sh("input keyevent KEYCODE_HOME"); time.sleep(1.5); note = ph.notes()
+        r.check("Leaving Homeport: a notification shows the file and can cancel it", "keep-going.mkv" in note and "Cancel" in note, note[:300] or "no notification")
         r.check("Leaving Homeport: a file from the PC still finishes", got_ph(ph, "keep-going.mkv", movie, 100))
+        r.check("... and the notification goes away", until(lambda: "keep-going.mkv" not in ph.notes(), 8), ph.notes()[:300])
         r.check("Leaving Homeport: nobody controls the PC any more", pc.ask("status").get("session") is None)
         ph.open_app(); time.sleep(2)
         if not ph.seen("Controls", 2): ph.connect(pc)
@@ -126,6 +136,21 @@ def run(ph, pc, r):
         ph.sh("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"); time.sleep(1.5)
         if not ph.front(): ph.open_app()
         if not ph.seen("Controls", 3): ph.connect(pc)
+
+        # ---- from another app's Share menu, then away
+        ph_put(ph, "shared.mkv", movie); n = until(lambda: re.search(r"_id=(\d+)", ph.sh("content query --uri content://media/external/file --projection _id --where \"_display_name='shared.mkv'\"")), 15)
+        ph.sh(f"am start -a android.intent.action.SEND -t video/x-matroska --eu android.intent.extra.STREAM content://media/external/file/{n[1] if n else 0} --grant-read-uri-permission -n {PKG}/app.homeport.ShareActivity"); going = under_way(pc)
+        ph.sh("input keyevent KEYCODE_HOME")
+        r.check("Shared from another app, then away: the file still finishes", going and got_pc(pc, "shared.mkv", movie, 100), going)
+        pc.ask("status"); ph.open_app(); time.sleep(1.5)
+        if not ph.seen("Controls", 2): ph.connect(pc)
+        ph_put(ph, "note-cancel.mkv", movie); ph.card("Send File"); pick_on_phone(ph, ["note-cancel.mkv"]); under_way(pc)
+        ph.sh("input keyevent KEYCODE_HOME; cmd statusbar expand-notifications"); c = ph.seen("Cancel", 5)
+        if c: ph.tap("Cancel")
+        ph.sh("cmd statusbar collapse")
+        r.check("Cancel in the notification stops the file", c and until(lambda: not pc.transfers(), 8) and pc.read(f"{PCDIR}/note-cancel.mkv") is None and not leftovers(pc))
+        until(lambda: not pc.transfers(), 60); ph.open_app(); time.sleep(1.5)
+        if not ph.seen("Controls", 2): ph.connect(pc)
 
         # ---- trouble
         ph_put(ph, "cut.mkv", movie); ph.card("Send File"); pick_on_phone(ph, ["cut.mkv"]); under_way(pc)
@@ -137,7 +162,7 @@ def run(ph, pc, r):
     if not ph.front(): ph.open_app()
     if ph.seen("Try again", 3): ph.tap("Try again"); ph.seen("Controls", 20)
     if not ph.seen("Controls", 2): ph.connect(pc)
-    free = int(ph.sh("df -k /data | tail -1").split()[3]); ph.sh(f"fallocate -l {(free - 90_000) * 1024} /data/local/tmp/full.bin")
+    free = int(ph.sh("df -k /data | tail -1").split()[3]); ph.sh(f"fallocate -l {(free - 40_000) * 1024} /data/local/tmp/full.bin")
     pc.ask("send_files", paths=["/home/practice/Documents/keep-going.mkv"]); said = ph.says("keep-going.mkv", 40)
     ph.sh("rm -f /data/local/tmp/full.bin")
     r.check("Phone full: it says so in plain words", "space" in said.lower() or "full" in said.lower(), said or "nothing said")

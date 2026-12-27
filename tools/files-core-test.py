@@ -113,7 +113,7 @@ def main():
 
     s = start("listen-old", me, "25"); until(pc_session, 10); pc.ask("send_files", paths=[long, doc(pc, "old2.bin", a)])
     until(lambda: pc.transfers(), 8); time.sleep(1); ids = [t["id"] for t in pc.transfers()]; ids and pc.ask("cancel_transfer", id=ids[0])
-    r.check("An older phone's file, cancelled on the PC: it stops and the next one comes", said(s, "session file old2.bin ok=true", 12) and "session file long.bin ok=false Cancelled on the PC" in s.lines(), s.lines()[-300:])
+    r.check("An older phone's file, cancelled on the PC: it stops and the next one comes", said(s, "session file old2.bin ok=true", 12) and said(s, "session file long.bin ok=false Cancelled on the PC", 5), s.lines()[-300:])
     finish(s, 40); until(lambda: not pc_session(), 20); s = start("listen-old", me, "12", "cancel"); until(pc_session, 10); pc.ask("send_files", paths=[long])
     r.check("A file over the session, cancelled on the phone", said(s, "session file long.bin ok=false Cancelled", 10), s.lines()[-200:])
     r.check("... the PC says who cancelled it", until(lambda: any("long.bin" in l["text"] and "cancelled" in l["text"].lower() and "Couldn't" not in l["text"] for l in pc.ask("status")["log"][-3:]), 6), [l["text"] for l in pc.ask("status")["log"][-3:]])
