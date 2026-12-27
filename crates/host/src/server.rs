@@ -23,18 +23,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc, watch};
 
-/// The running session's file side, for sending files to its phone: its number,
-/// the phone's id and name, its connection, whether it fetches files on a
-/// connection of its own (caps::FETCH), and a way to tell it how many files
-/// wait. One lock and one number, so a later session never clears an earlier
-/// one's.
+/// The running session, for sending files to its phone.
 #[derive(Clone)]
 struct Session {
     no: u64,
+    /// The phone's device id and name.
     id: String,
     name: String,
     conn: Connection,
+    /// It fetches files on a connection of its own (caps::FETCH).
     fetches: bool,
+    /// Tells it how many files wait.
     out: tokio::sync::mpsc::UnboundedSender<proto::HostMsg>,
 }
 
@@ -464,11 +463,8 @@ impl Server {
         }
         self.event(format!("{} connected.", device.name));
         self.notify(&format!("{} is controlling this PC.", device.name));
-        // Outgoing file messages (FilesWaiting) for send_files to use.
         let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<proto::HostMsg>();
-        // Whether this phone fetches files on a connection of its own, and the
-        // files already waiting for it: tell it right away, so a phone that
-        // connects to collect them doesn't have to ask first.
+        // Files may be waiting for this phone already: tell it right away.
         let fetches_files = caps & proto::caps::FETCH != 0;
         if fetches_files {
             let count = self.waiting.lock().unwrap().get(&device.id).map_or(0, VecDeque::len);
@@ -484,9 +480,6 @@ impl Server {
             fetches: fetches_files,
             out: out_tx,
         });
-        // Stops listening on out_rx once its sender is gone, so the loop below
-        // doesn't spin on a closed channel.
-        let mut out_listening = true;
 
         // Files from the phone arrive on new two-way streams.
         let incoming_files = {
@@ -755,15 +748,7 @@ impl Server {
                             self.update_session_video(&video, &settings);
                         }
                     }
-                    msg = out_rx.recv(), if out_listening => {
-                        // send_files queued a message (FilesWaiting) for this session.
-                        match msg {
-                            Some(msg) => proto::write_msg(&mut ctl_send, &msg).await?,
-                            // The sender is gone: stop listening, or this ready
-                            // branch would spin the loop doing nothing.
-                            None => out_listening = false,
-                        }
-                    }
+                    Some(msg) = out_rx.recv() => proto::write_msg(&mut ctl_send, &msg).await?,
                     msg = msg_rx.recv() => {
                         let Some(msg) = msg else { return Ok(()) };
                         let msg = msg?;

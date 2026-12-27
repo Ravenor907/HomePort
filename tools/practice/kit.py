@@ -317,6 +317,8 @@ class Line:
     def set(self, how):
         """`how`: what netem should do ("delay 60ms 10ms loss 1% rate 8mbit"), each way."""
         self.good()
+        # Without wifi the phone quietly uses its other connection, and every line would look like a good one.
+        if not until(lambda: "inet " in self.ph.sh("ip -4 addr show wlan0"), 20): raise Stop("the test phone's wifi is off or gone: start the phone again")
         said = self.su("ip link add ifb9 type ifb", "ip link set ifb9 up", f"tc qdisc add dev ifb9 root netem limit 4000 {how}",
                        "tc filter add dev wlan0 ingress prio 100 protocol all matchall action mirred egress redirect dev ifb9", f"tc qdisc add dev wlan0 root netem limit 4000 {how}")
         if "netem" not in self.su("tc qdisc show dev wlan0") or "netem" not in self.su("tc qdisc show dev ifb9"): raise Stop("the bad line can't be made here: " + said[:200])
