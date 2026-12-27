@@ -34,8 +34,11 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.push(3);
             b.extend_from_slice(t.as_bytes());
         }
-        Event::Closed(t) => {
+        Event::Closed(t, lost) => {
+            // The flag byte says the connection itself broke (the app may try
+            // again); 0 when the PC ended the session on purpose.
             b.push(4);
+            b.push(*lost as u8);
             b.extend_from_slice(t.as_bytes());
         }
         Event::Latency { rtt_ms } => {
@@ -143,7 +146,8 @@ mod tests {
         });
         assert_eq!(v[0..2], [2, 1]);
         assert_eq!(u32::from_le_bytes(v[2..6].try_into().unwrap()), 1920);
-        assert_eq!(encode_event(&Event::Closed("x".into())), vec![4, b'x']);
+        assert_eq!(encode_event(&Event::Closed("x".into(), false)), vec![4, 0, b'x']);
+        assert_eq!(encode_event(&Event::Closed("x".into(), true)), vec![4, 1, b'x']);
         assert_eq!(encode_event(&Event::Clipboard("hi".into())), vec![7, b'h', b'i']);
         let t = encode_event(&Event::Transfer { id: 3, incoming: true, name: "a".into(), done: 5, total: 9 });
         assert_eq!(t, vec![8, 3, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, b'a']);

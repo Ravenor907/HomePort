@@ -1,6 +1,6 @@
 """Trouble on the line: slow, far away, losing packets, gone for a moment or for good, and from wifi to mobile data.
 The test phone's own network is made worse (both directions); this PC's network isn't touched."""
-import os, shutil, threading, time
+import os, re, shutil, threading, time
 from PIL import Image, ImageChops, ImageStat
 from kit import *
 
@@ -47,6 +47,12 @@ def run(ph, pc, r):
         r.check(f"{what}: every typed letter arrives, in order", got() == TEXT, f"{time.time() - t:.0f} s after the last key" if got() == TEXT else repr(got()[:120])); ph.quiet(); pc.close("alacritty")
     def tapped():
         m = pc.mark(); ph.touch(f"60:{ph.w * 3 // 10},{ph.h * 3 // 10}"); time.sleep(.4); return "code: 272, pressed: true" in pc.since(m)
+    def smooth(what, least):
+        """Something moves on the PC all the time: how many different pictures a second does the phone show? (Its screen is filmed.)"""
+        pc.open("ffplay", "-loglevel", "quiet", "-window_title", "moving-test", "-f", "lavfi", "-i", "testsrc2=size=900x500:rate=60"); until(lambda: pc.window("moving-test"), 10); time.sleep(3); m = pc.mark()
+        ph.sh("screenrecord --size 1560x720 --time-limit 6 /sdcard/moving.mp4", 20); again_started = pc.since(m).count("starting video"); film = f"{ph.out}/moving.mp4"; ph.adb("pull", "/sdcard/moving.mp4", film); ph.sh("rm /sdcard/moving.mp4"); pc.close("ffplay")
+        n = re.findall(r"frame= *(\d+)", sh(["ffmpeg", "-hide_banner", "-i", film, "-vf", "mpdecimate", "-fps_mode", "passthrough", "-f", "null", "-"], 60)[2]); fps = int(n[-1]) / 6 if n else 0
+        r.check(f"{what}: a moving picture moves smoothly", fps >= least, f"{fps:.0f} pictures a second, at least {least} wanted; the PC started its video anew {again_started} times in 6 s")
     def alive(what, secs=20):
         """Still (or again) connected, without a person doing anything: a tap arrives. Says how long that took."""
         t = time.time(); good = until(tapped, secs)
@@ -64,11 +70,13 @@ def run(ph, pc, r):
 
     def lines():
         base = alike(ph, pc); good = base + 3; print(f"on a good line the two pictures differ by {base:.1f}")
-        show(good, "Good line", 10); typing("Good line", 10)
+        show(good, "Good line", 10); typing("Good line", 10); smooth("Good line", 20)
         for what, how, a, b in (("Far away (150 ms, some loss)", "delay 75ms 10ms loss 1% rate 20mbit", 10, 15),
                                 ("Weak wifi (5% lost, 4 Mbit)", "delay 40ms 30ms loss 5% rate 4mbit", 15, 20),
                                 ("One bar (1 Mbit, 3% lost)", "delay 100ms 40ms loss 3% rate 1mbit", 25, 30)):
-            line.set(how); time.sleep(3); show(good, what, a); typing(what, b); line.good(); time.sleep(3)
+            line.set(how); time.sleep(3); show(good, what, a); typing(what, b)
+            if what.startswith("Far"): smooth(what, 12)
+            line.good(); time.sleep(3)
             r.check(f"{what}: stays connected", not ended(), ended()); again()
 
     def drops():
@@ -78,6 +86,17 @@ def run(ph, pc, r):
         r.check("No signal: the phone says so within 9 s", bool(said), f"after {time.time() - t:.0f} s: {said}" if said else "it shows a frozen picture and says nothing"); ph.shot("net-no-signal")
         time.sleep(max(0, 25 - (time.time() - t))); line.good(); alive("No signal for 25 s: comes back by itself", 25); again()
         line.set("loss 100%"); time.sleep(60); print("after 60 s without signal:", ph.texts()[:6]); line.good(); alive("No signal for a minute: comes back by itself", 30); again()
+
+    def gone():
+        """No wifi and no mobile data, in the middle of typing: what the person sees, and that coming back lasts."""
+        ph.sh("settings put system user_rotation 0"); ph.w, ph.h = ph.h, ph.w; time.sleep(2.5)
+        if not ph.seen("Hide", 2): ph.card("Keyboard"); time.sleep(1)
+        ph.chip("Ctrl"); m = ph.logmark(); ph.sh("svc data disable"); line.set("loss 100%")
+        r.check("No internet at all: the phone says that it reconnects", until(lambda: ph.seen("Connection lost. Reconnecting to", part=True), 60), ph.texts()[:6]); ph.shot("net-reconnecting"); time.sleep(12)
+        line.good(); t = time.time(); back = until(lambda: ph.seen("Controls") and not ph.seen("Connection lost", part=True), 40); r.check("... comes back by itself", back, f"after {time.time() - t:.0f} s")
+        time.sleep(35); r.check("... and stays (no old try gets through late and throws it out)", ph.seen("Controls") and not ended(), ended() or [l[24:] for l in ph.applog(m) if "phase=" in l][-3:])
+        x = pc.mark(); until(lambda: ph.seen("Controls"), 5); ph.card("Keyboard"); time.sleep(1); ph.sh("input text a"); time.sleep(.6); t = pc.since(x); r.check("... and Ctrl isn't still held", 'Text { text: "a" }' in t and "code: 29, pressed: true" not in t, t[-200:]); ph.quiet()
+        ph.sh("svc data enable; settings put system user_rotation 1"); ph.w, ph.h = ph.h, ph.w; time.sleep(2.5)
 
     def drag():
         # Touch mode, so the finger is on the title bar at once; the line goes while it holds the window.
@@ -101,6 +120,6 @@ def run(ph, pc, r):
     ph.sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(2.5); ph.w, ph.h = ph.h, ph.w
     try:
         ph.quiet(); time.sleep(1)
-        for part in os.environ.get("NET", "lines drops drag move").split(): locals()[part]()     # NET=drag: only that
+        for part in os.environ.get("NET", "lines drops gone drag move").split(): locals()[part]()     # NET=drag: only that
     finally:
-        line.good(); line.mobile(False); ph.sh("cmd connectivity airplane-mode disable"); ph.sh("settings put system user_rotation 0"); ph.w, ph.h = ph.h, ph.w; time.sleep(2)
+        line.good(); line.mobile(False); ph.sh("svc data enable; cmd connectivity airplane-mode disable"); ph.sh("settings put system user_rotation 0"); ph.w, ph.h = ph.h, ph.w; time.sleep(2)

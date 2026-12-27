@@ -163,6 +163,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
     hevc: jboolean,
     cache_dir: JString<'l>,
     mute_pc: jboolean,
+    within_ms: jint,
 ) -> jlong {
     let (host_id, name) = (string(&mut env, &host_id), string(&mut env, &name));
     let cache_dir = std::path::PathBuf::from(string(&mut env, &cache_dir));
@@ -187,7 +188,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         audio: true,
         mute_pc: mute_pc != 0,
     };
-    match c.connect(&host_id, opts) {
+    match c.connect_within(&host_id, opts, std::time::Duration::from_millis(within_ms.max(1000) as u64)) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,
         Err(e) => {
             throw(&mut env, format!("{e:#}"));
@@ -517,6 +518,15 @@ pub extern "system" fn Java_app_homeport_Core_reachable<'l>(
     match unsafe { client(h) } {
         Some(c) => c.reachable(&host_id, Duration::from_millis(timeout_ms.max(100) as u64)) as jboolean,
         None => 0,
+    }
+}
+
+/// The phone's network changed (wifi to mobile data and back): tell the
+/// endpoint so live and future connections find the best path again at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_networkChanged<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
+    if let Some(c) = unsafe { client(h) } {
+        c.network_change();
     }
 }
 

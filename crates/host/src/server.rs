@@ -20,7 +20,7 @@ use homeport_control::{LogLine, SessionView, TransferView};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc, watch};
 
 pub struct Server {
@@ -1259,27 +1259,94 @@ fn shape_msg(s: &CursorShape) -> HostMsg {
     }
 }
 
+/// What to do with a frame in `send_video`: send it, drop it and wait for a
+/// full picture, or give up on the stream (the session then starts a fresh
+/// one with a full picture).
+#[derive(Debug, PartialEq, Eq)]
+enum SendAction {
+    Send,
+    Skip,
+    GiveUp,
+}
+
+/// The skipping rule of `send_video`, on its own so it can be tested without a
+/// network: when the link falls behind, skip to the next full picture, and if
+/// none comes within a second, give up on the stream. A still screen may not
+/// send a full picture for minutes (the encoder counts frame time, and a still
+/// screen sends one frame a second), so without the give-up the phone would
+/// sit on an old, broken picture.
+struct SkipRule {
+    /// Everything since the last full picture is broken until one arrives.
+    need_key: bool,
+    /// When the wait for a full picture started, after frames were skipped.
+    waiting_since: Option<Instant>,
+}
+
+impl SkipRule {
+    fn new() -> Self {
+        Self { need_key: true, waiting_since: None }
+    }
+
+    /// One frame came out of the queue. `skipped` says newer frames were
+    /// dropped to get to it; `now` is the current time.
+    fn take(&mut self, keyframe: bool, skipped: bool, now: Instant) -> SendAction {
+        if keyframe {
+            self.need_key = false;
+            self.waiting_since = None;
+            return SendAction::Send;
+        }
+        if skipped {
+            // The dropped frames were mid-picture: wait for a full one.
+            self.need_key = true;
+            self.waiting_since.get_or_insert(now);
+        }
+        if !self.need_key {
+            return SendAction::Send;
+        }
+        match self.waiting_since {
+            Some(t) if now.duration_since(t) >= Duration::from_secs(1) => SendAction::GiveUp,
+            _ => SendAction::Skip,
+        }
+    }
+}
+
 /// Sends frames, skipping ahead to the next full picture if the network falls behind.
 async fn send_video(stream: &mut iroh::endpoint::SendStream, mut rx: mpsc::Receiver<Frame>) -> Result<()> {
-    let mut need_key = true;
-    while let Some(mut f) = rx.recv().await {
+    let mut rule = SkipRule::new();
+    loop {
+        // While waiting for a full picture the wait itself is limited: on a
+        // still screen no frame may come at all, and then the give-up below
+        // has to happen on time, not whenever the next frame does.
+        let got = if rule.waiting_since.is_some() {
+            tokio::time::timeout(Duration::from_secs(1), rx.recv()).await
+        } else {
+            Ok(rx.recv().await)
+        };
+        let mut f = match got {
+            Ok(Some(f)) => f,
+            // The pipeline is gone; end quietly (the health tick restarts it).
+            Ok(None) => return Ok(()),
+            // No full picture within a second of skipped frames: give up on
+            // this stream the way the 2 s case below does.
+            Err(_) => {
+                let _ = stream.reset(0u32.into());
+                anyhow::bail!("no full picture after skipped frames");
+            }
+        };
         // If more frames are already waiting, the link is slow: keep only the newest.
         let mut skipped = false;
-        while let Ok(next) = rx.try_recv() {
+        // A full picture is never passed over: everything after it builds on it.
+        while !f.keyframe && let Ok(next) = rx.try_recv() {
             skipped = true;
             f = next;
-            if f.keyframe {
-                need_key = false;
+        }
+        match rule.take(f.keyframe, skipped, Instant::now()) {
+            SendAction::Send => {}
+            SendAction::Skip => continue,
+            SendAction::GiveUp => {
+                let _ = stream.reset(0u32.into());
+                anyhow::bail!("no full picture after skipped frames");
             }
-        }
-        if skipped && !f.keyframe {
-            need_key = true;
-        }
-        if f.keyframe {
-            need_key = false;
-        }
-        if need_key {
-            continue;
         }
         // A frame that can't be sent within 2 s means the network is far behind.
         // Give up on this stream (dropping everything queued in it); the session
@@ -1292,7 +1359,6 @@ async fn send_video(stream: &mut iroh::endpoint::SendStream, mut rx: mpsc::Recei
             }
         }
     }
-    Ok(())
 }
 
 /// Shows a desktop notification on the PC (best effort).
@@ -1306,4 +1372,49 @@ pub fn notify(text: &str) {
 
 pub fn host_id(paths: &Paths) -> Result<EndpointId> {
     Ok(config::load_or_create_host_key(paths)?.public())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SendAction, SkipRule};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn skip_rule_sends_a_fresh_stream_when_no_full_picture_comes() {
+        let now = Instant::now();
+        let mut rule = SkipRule::new();
+        // A full picture goes out right away.
+        assert_eq!(rule.take(true, false, now), SendAction::Send);
+        // The link falls behind: frames were skipped, and the newest is not a
+        // full picture, so everything until one arrives is broken.
+        assert_eq!(rule.take(false, true, now), SendAction::Skip);
+        assert_eq!(rule.take(false, false, now + Duration::from_millis(500)), SendAction::Skip);
+        // A second without a full picture: give up on the stream so the session
+        // starts a fresh one (this is what a still screen would otherwise wait
+        // minutes for).
+        assert_eq!(rule.take(false, false, now + Duration::from_secs(1)), SendAction::GiveUp);
+    }
+
+    #[test]
+    fn skip_rule_waits_while_a_full_picture_is_on_the_way() {
+        let now = Instant::now();
+        let mut rule = SkipRule::new();
+        assert_eq!(rule.take(false, true, now), SendAction::Skip);
+        // The wait restarts when a full picture arrives, and sending goes on.
+        assert_eq!(rule.take(true, false, now + Duration::from_millis(900)), SendAction::Send);
+        assert_eq!(rule.take(false, false, now + Duration::from_secs(5)), SendAction::Send);
+        // A later skip starts a new wait; a full picture within the second saves it.
+        assert_eq!(rule.take(false, true, now + Duration::from_secs(6)), SendAction::Skip);
+        assert_eq!(rule.take(true, false, now + Duration::from_secs(6) + Duration::from_millis(900)), SendAction::Send);
+    }
+
+    #[test]
+    fn skip_rule_does_not_give_up_before_a_second_passed() {
+        let now = Instant::now();
+        let mut rule = SkipRule::new();
+        // First frames of a fresh stream: the first one must be a full picture.
+        assert_eq!(rule.take(false, false, now), SendAction::Skip);
+        assert_eq!(rule.take(false, false, now + Duration::from_secs(59)), SendAction::Skip);
+        assert_eq!(rule.take(true, false, now + Duration::from_secs(59)), SendAction::Send);
+    }
 }

@@ -117,6 +117,8 @@ class Phone:
         if not serial.startswith("emulator-"):
             raise Stop("these tests only run on test devices (emulators), never on a real phone")
         self.s, self.out, self.taps = serial, out, []   # taps: labelled things touched so far (the jobs count them)
+        # An earlier run may have been cut off anywhere: upright, on a good line.
+        self.sh("settings put system accelerometer_rotation 0; settings put system user_rotation 0; cmd connectivity airplane-mode disable; svc wifi enable; svc data enable; su 0 sh -c 'tc qdisc del dev wlan0 root; tc filter del dev wlan0 ingress prio 100; ip link del ifb9' 2>/dev/null"); time.sleep(1.5)
         self.w, self.h = self.size()
 
     def adb(self, *a, timeout=60): return sh(["adb", "-s", self.s, *a], timeout)
