@@ -3,7 +3,7 @@
 use crate::actions;
 use crate::audio::{self, Audio};
 use crate::capture::{CursorShape, CursorState};
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, ClipEvent};
 use crate::config::{self, PairedList, Paths, Settings};
 use crate::files;
 use crate::portal::ScreenSession;
@@ -540,6 +540,19 @@ impl Server {
         };
         let mut focus_rx = self.focus.state.clone();
         let mut focus_rx_on = false;
+        // Clipboard: text copied on either side goes to the other. Started before
+        // the features so its state can be sent right after them.
+        let (clipboard, mut clip_rx) = if test_pattern {
+            (None, None)
+        } else {
+            match Clipboard::start().await {
+                Ok((c, rx)) => (Some(c), Some(rx)),
+                Err(e) => {
+                    self.event(format!("Clipboard sharing is off: {e:#}"));
+                    (None, None)
+                }
+            }
+        };
         // What else this PC can do, for phones that understand it.
         if caps & proto::caps::HOST_FEATURES != 0 {
             let screens = screen.as_ref().map(Screen::screens);
@@ -575,6 +588,14 @@ impl Server {
                 focus_rx_on = true;
             }
         }
+        // Game Mode and the test picture have no clipboard at all: nothing to report there.
+        let has_clipboard = !test_pattern && crate::shortcuts::Desktop::current() != crate::shortcuts::Desktop::GameMode;
+        if caps & proto::caps::CLIPBOARD_STATE != 0 && has_clipboard {
+            // The state right now, then every change (in the loop below).
+            let on = clipboard.as_ref().is_some_and(|c| c.is_on());
+            tracing::debug!("sending clipboard state on={on} to the phone at connect");
+            proto::write_msg(&mut ctl_send, &HostMsg::ClipboardState { on }).await?;
+        }
         self.event(format!("{} connected.", device.name));
         self.notify(&format!("{} is controlling this PC.", device.name));
         *self.session_conn.lock().unwrap() = Some((session_no, conn.clone(), device.name.clone()));
@@ -595,19 +616,6 @@ impl Server {
         // Stops listening on out_rx once its sender is gone, so the loop below
         // doesn't spin on a closed channel.
         let mut out_listening = true;
-
-        // Clipboard: text copied on either side goes to the other.
-        let (clipboard, mut clip_rx) = if test_pattern {
-            (None, None)
-        } else {
-            match Clipboard::start().await {
-                Ok((c, rx)) => (Some(c), Some(rx)),
-                Err(e) => {
-                    self.event(format!("Clipboard sharing is off: {e:#}"));
-                    (None, None)
-                }
-            }
-        };
 
         // Files from the phone arrive on new two-way streams.
         let incoming_files = {
@@ -763,13 +771,27 @@ impl Server {
                         let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
                         return Ok(());
                     }
-                    Some(text) = async {
+                    Some(ev) = async {
                         match clip_rx.as_mut() {
                             Some(rx) => rx.recv().await,
                             None => std::future::pending().await,
                         }
                     } => {
-                        proto::write_msg(&mut ctl_send, &HostMsg::Clipboard { text }).await?;
+                        match ev {
+                            ClipEvent::Text(text) => {
+                                proto::write_msg(&mut ctl_send, &HostMsg::Clipboard { text }).await?;
+                            }
+                            ClipEvent::TooLong => {
+                                proto::write_msg(&mut ctl_send, &HostMsg::Notice {
+                                    text: "The text copied on the PC is too long for the phone (the limit is about 60,000 letters).".into(),
+                                }).await?;
+                            }
+                            ClipEvent::State(on) => {
+                                if caps & proto::caps::CLIPBOARD_STATE != 0 {
+                                    proto::write_msg(&mut ctl_send, &HostMsg::ClipboardState { on }).await?;
+                                }
+                            }
+                        }
                     }
                     _ = health.tick() => {
                         if last_heard.elapsed() > PHONE_SILENT {

@@ -151,6 +151,15 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     /** False until the PC's first TextFocus of this connection (its state at connect) has arrived. */
     private var textFocusSeen = false
     private val typedClear = Runnable { typedText = "" }
+    /** Whether the PC's clipboard works right now. Copy and paste stay off until it comes back. */
+    private var clipOff = false
+    /** True while waiting for the PC's text to confirm a Copy press (see copyClipboard). */
+    private var copyWaiting = false
+    /** The Copy press got no text from the PC in 1.5 s: say so. A new press re-arms this. */
+    private val copyTimeout = Runnable {
+        copyWaiting = false
+        toast("Nothing new was copied. Select something on the PC first.")
+    }
     // The automatic keyboard waits for a quiet thumb (0.14): see askKeyboard().
     private var fingerDown = false
     private var lastTouchEnd = 0L
@@ -382,6 +391,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         pointer.clear()
         pcCursorKnown = false
         textFocusSeen = false; pcTextFocus = false
+        // The new PC reports its clipboard state right after it connects.
+        clipOff = false; copyWaiting = false
+        ui.removeCallbacks(copyTimeout)
         cancelKeyboardAsk(null)
         stopMic(notifyPc = false)
         canMic = false
@@ -428,8 +440,16 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     is Event.Connected -> runOnUiThread { DevLog.i("session", "host says hello: ${ev.hostName}"); pcName = ev.hostName; message = "Waiting for the picture…" }
                     is Event.TextFocus -> runOnUiThread { if (attempt == my) textFocus(ev.active) }
                     is Event.Latency -> runOnUiThread { rtt = ev.rttMs }
-                    is Event.Notice -> runOnUiThread { DevLog.i("session", "notice: ${ev.text}"); message = ev.text }
+                    is Event.Notice -> runOnUiThread {
+                        DevLog.i("session", "notice: ${ev.text}")
+                        message = ev.text
+                        // It explains why nothing came (too long to copy, say), so don't add "nothing copied".
+                        if (copyWaiting) { copyWaiting = false; ui.removeCallbacks(copyTimeout) }
+                        // A running session has no overlay, so the notice is a short message.
+                        if (phase == Phase.Live) toast(ev.text)
+                    }
                     is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
+                    is Event.ClipboardState -> runOnUiThread { clipboardState(ev.on) }
                     is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
                     is Event.TransferDone -> runOnUiThread { transferDone(ev) }
                     // The app does not fetch files itself yet, so this should not arrive;
@@ -594,8 +614,22 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
     // ---------------------------------------------------- clipboard, files --
 
     private fun clipboardFromPc(text: String) {
+        // The Copy button is waiting for exactly this: text from the PC means the copy worked.
+        if (copyWaiting) {
+            copyWaiting = false
+            ui.removeCallbacks(copyTimeout)
+            toast("Copied to the phone")
+        }
         clipboard.setPrimaryClip(ClipData.newPlainText("Copied on $pcName", text))
         store.clipSyncedAt = clipboard.primaryClipDescription?.timestamp ?: System.currentTimeMillis()
+    }
+
+    /** The PC says whether its clipboard works. Off when it first says so: tell the owner once. */
+    private fun clipboardState(on: Boolean) {
+        val wasOff = clipOff
+        clipOff = !on
+        DevLog.i("clipboard", "PC clipboard state on=$on wasOff=$wasOff")
+        if (!on && !wasOff) toast("The PC's clipboard isn't running, so copy and paste don't work right now.")
     }
 
     /** Sends text copied on the phone since the last exchange. Android only allows this while Homeport is in front. */
@@ -608,28 +642,50 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         // The very first time, don't push whatever old text happens to be there.
         if (synced == 0L) return
         val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-        if (!text.isNullOrBlank()) Core.clipboard(session, text)
+        if (text.isNullOrBlank()) return
+        // Too long: say so once (the timestamp is already marked) and don't send it.
+        if (text.toByteArray().size > Core.MAX_CLIPBOARD) {
+            toast("That text is too long to copy (the limit is about 60,000 letters).")
+            return
+        }
+        Core.clipboard(session, text)
     }
 
     /**
      * Puts the text copied on the phone on the PC's clipboard and pastes it where the PC's
-     * cursor is (Ctrl+V). The PC handles messages in order, so its clipboard is set first.
+     * cursor is (Shift+Insert). The PC handles messages in order, so its clipboard is set first.
      */
     private fun pasteClipboard() {
         if (session == 0L) return
+        if (clipOff) {
+            toast("The PC's clipboard isn't running, so copy and paste don't work right now.")
+            return
+        }
         val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
         if (text.isNullOrEmpty()) { toast("Nothing is copied on the phone."); return }
+        if (text.toByteArray().size > Core.MAX_CLIPBOARD) {
+            toast("That text is too long to copy (the limit is about 60,000 letters).")
+            return
+        }
         clipboard.primaryClipDescription?.timestamp?.let { store.clipSyncedAt = it }
         Core.clipboard(session, text)
-        ctrl = true
-        tap(Keys.forChar('v')!!)
+        tapMods(listOf(Keys.LEFTSHIFT), Keys.INSERT)
     }
 
+    /**
+     * Copies on the PC with Ctrl+Insert (never Ctrl+C, which stops a running program). Then waits
+     * up to 1.5 s for the PC's text: it means the copy worked. A second press starts over.
+     */
     private fun copyClipboard() {
         if (session == 0L) return
-        ctrl = true
-        tap(Keys.forChar('c')!!)
-        toast("Copied on the PC")
+        if (clipOff) {
+            toast("The PC's clipboard isn't running, so copy and paste don't work right now.")
+            return
+        }
+        tapMods(listOf(Keys.LEFTCTRL), Keys.INSERT)
+        copyWaiting = true
+        ui.removeCallbacks(copyTimeout)
+        ui.postDelayed(copyTimeout, 1500)
     }
 
     private fun sendFiles() {
@@ -1234,6 +1290,17 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
         Core.key(session, code, false)
         mods.reversed().forEach { Core.key(session, it, false) }
         ctrl = false; alt = false; meta = false
+    }
+
+    /**
+     * Presses and releases a key with exactly these modifiers. The sticky Ctrl/Alt/Super keys are
+     * left alone: they don't mix in, and they're still there after (unlike [tap], which uses them).
+     */
+    private fun tapMods(mods: List<Int>, code: Int) {
+        mods.forEach { Core.key(session, it, true) }
+        Core.key(session, code, true)
+        Core.key(session, code, false)
+        mods.reversed().forEach { Core.key(session, it, false) }
     }
 
     /** Back closes what's open first, then the session. */

@@ -3,7 +3,8 @@
 //!   testclient stream <pc-id> N  connect, receive N seconds of video, send some input
 //!   testclient send <pc-id> <file>...  send files the Share-menu way (no session)
 //!   testclient keys <pc-id> 29+110 30 ...      press keys (Linux key codes, + holds them together), one per half second;
-//!                                              click@X,Y and double@X,Y (0-1 across the picture) use the mouse
+//!                                              click@X,Y and double@X,Y (0-1 across the picture) use the mouse;
+//!                                              drag@X,Y,DX,DY,MS clicks, waits MS, then presses and drags (MS 0: no click first)
 //!   testclient listen <pc-id> <secs>           a session that fetches files itself: prints what the PC says about files
 //!   testclient listen-old <pc-id> <secs> [cancel]  the same as a phone before 0.21 (files come over the session; cancel: stop the first one)
 //!   testclient pick <pc-id>                    a session that asks for the PC's file picker
@@ -60,8 +61,28 @@ fn main() -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_secs(2));
             for combo in &args[2..] {
                 if let Some((what, at)) = combo.split_once('@') {
-                    let (x, y) = at.split_once(',').expect("X,Y");
-                    s.input(InputEvent::PointerTo { x: x.parse()?, y: y.parse()? });
+                    let v: Vec<f32> = at.split(',').map(|v| v.parse()).collect::<Result<_, _>>()?;
+                    if what == "drag" {
+                        let left = |pressed| s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed });
+                        s.input(InputEvent::PointerTo { x: v[0], y: v[1] });
+                        std::thread::sleep(Duration::from_millis(600));
+                        if v[4] > 0.0 {
+                            left(true);
+                            left(false);
+                            std::thread::sleep(Duration::from_millis(v[4] as u64));
+                        }
+                        left(true);
+                        for i in 1..=30 {
+                            let k = i as f32 / 30.0;
+                            s.input(InputEvent::PointerTo { x: v[0] + v[2] * k, y: v[1] + v[3] * k });
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                        left(false);
+                        std::thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+                    let (x, y) = (v[0], v[1]);
+                    s.input(InputEvent::PointerTo { x, y });
                     std::thread::sleep(Duration::from_millis(200));
                     for _ in 0..if what == "double" { 2 } else { 1 } {
                         s.input(InputEvent::Button { code: homeport_proto::button::LEFT, pressed: true });

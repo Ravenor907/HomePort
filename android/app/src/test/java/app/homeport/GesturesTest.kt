@@ -244,6 +244,59 @@ class GesturesTest {
         assertTrue("the pointer should still move", out.events.moves().isNotEmpty())
     }
 
+    // KDE takes a press within 400 ms of a click for a double click: a title bar then goes full screen
+    // instead of moving, and a file opens instead of being dragged (measured on 2026-12-26).
+    @Test
+    fun `trackpad a drag presses only when the PC no longer takes it for a double click`() {
+        val out = RecOut()
+        val g = trackpad(out)
+        g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 100f to 100f))
+        g.onTouch(ev(T0, T0 + 50, MotionEvent.ACTION_UP, 100f to 100f))   // the click
+        val t1 = T0 + 150
+        g.onTouch(ev(t1, t1, MotionEvent.ACTION_DOWN, 100f to 100f))
+        g.onTouch(ev(t1, t1 + 60, MotionEvent.ACTION_MOVE, 130f to 100f))
+        g.onTouch(ev(t1, t1 + 200, MotionEvent.ACTION_MOVE, 160f to 100f))
+        assertEquals("only the click so far", listOf(Btn(Core.BTN_LEFT, true), Btn(Core.BTN_LEFT, false)), out.events.buttons())
+        assertTrue("the pointer waits where the drag will start", out.events.moves().isEmpty())
+        g.onTouch(ev(t1, T0 + 50 + 450, MotionEvent.ACTION_MOVE, 190f to 100f))
+        assertEquals("now it is held", Btn(Core.BTN_LEFT, true), out.events.buttons().last())
+        assertTrue("pressed first, then moved", out.events.indexOfFirst { it is Mv } > out.events.indexOfLast { it is Btn })
+        g.onTouch(ev(t1, t1 + 500, MotionEvent.ACTION_UP, 190f to 100f))
+        assertEquals("let go at the end", Btn(Core.BTN_LEFT, false), out.events.buttons().last())
+        assertEquals(Tu(true), out.events.last())
+    }
+
+    @Test
+    fun `trackpad a drag catches up with what the finger did while it waited`() {
+        fun total(firstMove: Long): Float {
+            val out = RecOut()
+            val g = trackpad(out)
+            g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 100f to 100f))
+            g.onTouch(ev(T0, T0 + 50, MotionEvent.ACTION_UP, 100f to 100f))
+            val t1 = T0 + 150
+            g.onTouch(ev(t1, t1, MotionEvent.ACTION_DOWN, 100f to 100f))
+            for (i in 0..5) g.onTouch(ev(t1, firstMove + i * 100, MotionEvent.ACTION_MOVE, 130f + i * 20f to 100f))
+            g.onTouch(ev(t1, firstMove + 600, MotionEvent.ACTION_UP, 230f to 100f))
+            return out.events.moves().map { it.dx }.sum()
+        }
+        assertEquals("the same way, whether it had to wait or not", total(T0 + 600), total(T0 + 210), 0.01f)
+    }
+
+    @Test
+    fun `trackpad a second finger during the wait leaves no button held`() {
+        val out = RecOut()
+        val g = trackpad(out)
+        g.onTouch(ev(T0, T0, MotionEvent.ACTION_DOWN, 100f to 100f))
+        g.onTouch(ev(T0, T0 + 50, MotionEvent.ACTION_UP, 100f to 100f))
+        val t1 = T0 + 150
+        g.onTouch(ev(t1, t1, MotionEvent.ACTION_DOWN, 100f to 100f))
+        g.onTouch(ev(t1, t1 + 60, MotionEvent.ACTION_MOVE, 130f to 100f))
+        g.onTouch(ev(t1, t1 + 90, MotionEvent.ACTION_POINTER_DOWN, 130f to 100f, 300f to 100f))
+        g.onTouch(ev(t1, t1 + 700, MotionEvent.ACTION_POINTER_UP, 130f to 100f, 300f to 100f))
+        g.onTouch(ev(t1, t1 + 710, MotionEvent.ACTION_UP, 130f to 100f))
+        assertEquals("nothing but the first click", listOf(Btn(Core.BTN_LEFT, true), Btn(Core.BTN_LEFT, false)), out.events.buttons())
+    }
+
     @Test
     fun `trackpad two-finger tap is a right click`() {
         val out = RecOut()

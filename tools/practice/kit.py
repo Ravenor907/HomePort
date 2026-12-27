@@ -24,7 +24,7 @@ def until(test, secs, step=0.4):
     end = time.time() + secs
     while True:
         v = test()
-        if v or time.time() > end:
+        if v or isinstance(v, E.Element) or time.time() > end:   # a screen part without children counts as False
             return v
         time.sleep(step)
 
@@ -48,6 +48,8 @@ class PC:
 
     def open(self, *cmd): subprocess.run([self.tool, "open", *cmd], env=ENV, timeout=30)
     def close(self, name): self.run("pkill", "-9", "-x", name)   # -9: no "save first?" question left behind
+
+    def tidy(self): self.run("bash", "-c", "find ~ -name '*.kate-swp' -delete")   # no "not closed properly" bars after close()
 
     # its clipboard
     def clip(self): return self.run("qdbus6", "org.kde.klipper", "/klipper", "getClipboardContents").removesuffix("\n")
@@ -77,19 +79,37 @@ class PC:
                 buf += d
         return json.loads(buf)
     def transfers(self): return self.ask("status").get("transfers", [])
+    def kwin(self, js):
+        """Runs a window script in KDE; returns what it prints."""
+        tag = f"LIST{time.time_ns()}"
+        with open(self.path(".w.js"), "w") as f: f.write(f"print('{tag}');" + js + f"; print('END{tag}');")
+        self.run("bash", "-c", "n=$(qdbus6 org.kde.KWin /Scripting loadScript /home/practice/.w.js w$RANDOM); qdbus6 org.kde.KWin /Scripting/Script$n run; qdbus6 org.kde.KWin /Scripting/Script$n stop")
+        def out():
+            with open(f"{HOME}/log/kwin", errors="replace") as f: t = f.read()
+            return t.partition(tag)[2].partition("END" + tag)[0] if "END" + tag in t else None
+        return [l.removeprefix("js: ").removeprefix("qml: ") for l in (until(out, 3, 0.05) or "").splitlines() if l.strip()]
     def windows(self):
         """Titles of the open windows (also those of the file picker)."""
-        tag = f"LIST{time.time_ns()}"
-        with open(self.path(".w.js"), "w") as f: f.write(f"print('{tag}'); for (const w of workspace.windowList()) print('WIN:' + w.caption);")
-        self.run("bash", "-c", "n=$(qdbus6 org.kde.KWin /Scripting loadScript /home/practice/.w.js w$RANDOM); qdbus6 org.kde.KWin /Scripting/Script$n run; sleep 0.3; qdbus6 org.kde.KWin /Scripting/Script$n stop")
-        with open(f"{HOME}/log/kwin", errors="replace") as f: return [w for w in re.findall(r"WIN:(.*)", f.read().rpartition(tag)[2]) if w.strip()]
+        return [w[4:] for w in self.kwin("for (const w of workspace.windowList()) print('WIN:' + w.caption)") if w.startswith("WIN:") and w[4:].strip()]
+    def window(self, title):
+        """Place of the first window whose title contains `title`: dict of x, y, w, h, active, max; None if there is none."""
+        js = ("for (const w of workspace.windowList()) if (w.caption.includes(" + json.dumps(title) + ")) print('G:' + JSON.stringify({x: w.x, y: w.y, "
+              "w: w.width, h: w.height, active: w.active, mini: w.minimized, client: w.clientGeometry.y - w.y}))")
+        g = [l[2:] for l in self.kwin(js) if l.startswith("G:")]
+        return json.loads(g[0]) if g else None
+    def pointer(self):
+        p = [l[2:].split(",") for l in self.kwin("print('P:' + workspace.cursorPos.x + ',' + workspace.cursorPos.y)") if l.startswith("P:")]
+        return (float(p[0][0]), float(p[0][1])) if p else None
+    def place(self, title, x, y, w, h):
+        """Puts a window where the test wants it, and in front."""
+        self.kwin("for (const w of workspace.windowList()) if (w.caption.includes(" + json.dumps(title) + f")) {{ w.frameGeometry = {{x: {x}, y: {y}, width: {w}, height: {h}}}; workspace.activeWindow = w }}")
 
 
 class Phone:
     def __init__(self, serial, out):
         if not serial.startswith("emulator-"):
             raise Stop("these tests only run on test devices (emulators), never on a real phone")
-        self.s, self.out = serial, out
+        self.s, self.out, self.taps = serial, out, []   # taps: labelled things touched so far (the jobs count them)
         self.w, self.h = self.size()
 
     def adb(self, *a, timeout=60): return sh(["adb", "-s", self.s, *a], timeout)
@@ -132,8 +152,13 @@ class Phone:
         if n is None:
             self.shot("cant-find")
             raise Stop(f"couldn't find '{what}' on the phone. On the screen: {self.texts()[:25]}")
-        x1, y1, x2, y2 = self.box(n)
+        x1, y1, x2, y2 = self.box(n); self.taps.append(what)
         self.tap_at((x1 + x2) / 2, (y1 + y2) / 2)
+
+    def touch(self, *steps):
+        """Finger gestures, also with several fingers; see PhoneTouch.java for how they are written."""
+        said = self.sh("CLASSPATH=/data/local/tmp/phone.dex app_process / PhoneTouch " + " ".join(f"'{s}'" for s in steps))
+        if said.strip(): raise Stop("the gesture didn't work: " + said[:300])
 
     def hold(self, what, ms=3300):
         n = until(lambda: self.find(what), 6)
@@ -160,7 +185,7 @@ class Phone:
         return ""
 
     # -- its clipboard
-    def _clip(self, *a): return self.sh("CLASSPATH=/data/local/tmp/clip.dex app_process / PhoneClip " + " ".join(a))
+    def _clip(self, *a): return self.sh("CLASSPATH=/data/local/tmp/phone.dex app_process / PhoneClip " + " ".join(a))
     def clip(self):
         m = re.search(r"clip:(\S*)", self._clip("get"))
         return base64.b64decode(m[1]).decode() if m else None
@@ -176,10 +201,10 @@ class Phone:
         for way in (-1, -1, -1, 1, 1, 1, 1, 1):
             ns = self.nodes(); n = self.find(name, nodes=ns); hide = self.find("Hide", nodes=ns)
             if n is not None and self.box(n)[2] - self.box(n)[0] > 60:
-                x1, y1, x2, y2 = self.box(n); self.tap_at((x1 + x2) / 2, (y1 + y2) / 2); time.sleep(0.3); return
+                x1, y1, x2, y2 = self.box(n); self.taps.append(name); self.tap_at((x1 + x2) / 2, (y1 + y2) / 2); time.sleep(0.3); return
             if hide is None: raise Stop("the key row isn't there")
             y = (self.box(hide)[1] + self.box(hide)[3]) // 2; a, b = int(self.w * .85), int(self.w * .4)
-            self.sh(f"input swipe {a if way < 0 else b} {y} {b if way < 0 else a} {y} 300"); time.sleep(0.6)
+            self.taps.append("slide the key row"); self.sh(f"input swipe {a if way < 0 else b} {y} {b if way < 0 else a} {y} 300"); time.sleep(0.6)
         raise Stop(f"no '{name}' key")
 
     def ctrl(self, letter):
@@ -196,7 +221,7 @@ class Phone:
         self.sh(f"pm uninstall {PKG}")
         c, o, e = self.adb("install", "-r", f"{BIN}/homeport-test.apk", timeout=120)
         if "Success" not in o: raise Stop("the test app didn't install: " + o + e)
-        self.adb("push", f"{BIN}/clip.dex", "/data/local/tmp/clip.dex")
+        self.adb("push", f"{BIN}/phone.dex", "/data/local/tmp/phone.dex")
         prefs = '<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><boolean name="confirmWake" value="false" /><boolean name="autoMic" value="false" /></map>'
         b = base64.b64encode(prefs.encode()).decode()
         self.sh(f"run-as {PKG} sh -c 'mkdir -p shared_prefs && echo {b} | base64 -d > shared_prefs/homeport.xml'")
@@ -230,6 +255,10 @@ class Phone:
     def card(self, what): self.panel(); self.tap(what)
     def close_panel(self):
         if self.find("End Session (hold)") is not None: self.tap("Close"); time.sleep(0.5)
+    def quiet(self):
+        """Back to the plain picture: no controls, no keyboard."""
+        self.close_panel()
+        if self.find("Hide") is not None: self.tap("Hide"); time.sleep(0.6)
     def end(self):
         self.panel(); self.hold("End Session (hold)"); time.sleep(1.5)
 

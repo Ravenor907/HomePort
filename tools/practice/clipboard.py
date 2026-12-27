@@ -1,5 +1,5 @@
 """Copy and paste between a test phone and the practice PC, checked in real programs."""
-import time
+import threading, time
 from kit import *
 
 SHORT = "Hello from the phone"
@@ -8,7 +8,7 @@ MIXED = "Grüße 👋🏽 from Zoë\n\tline two: 100% \"quoted\" $HOME `x`\nhttp
 
 def editor(pc, name="note.txt", text=""):
     """Opens a text file in KWrite, ready for typing."""
-    pc.close("kwrite"); time.sleep(0.5); pc.run("bash", "-c", "rm -f ~/.*.kate-swp")
+    pc.close("kwrite"); time.sleep(0.5); pc.tidy()
     with open(pc.path(name), "w") as f: f.write(text)
     pc.open("kwrite", f"/home/practice/{name}")
     until(lambda: "kwrite" in pc.run("ps", "-eo", "comm"), 10); time.sleep(2.5)
@@ -77,9 +77,13 @@ def run(ph, pc, r):
     pc.set_clip("right after connecting")
     r.check("PC to phone right after reconnecting", until(lambda: ph.clip() == "right after connecting", 5), repr(ph.clip()))
 
+    f = editor(pc, "big.txt", "long " * 14_000); ph.ctrl("a"); ph.card("Copy"); said = ph.toasts(4)
+    r.check("Copy button with far too much selected: only the real reason is said", any("too long" in t for t in said) and not any("Nothing new" in t for t in said), said)
+
     # ---- the PC's clipboard service is missing (as on 2026-12-21)
     f = editor(pc); pc.set_clip("OLD TEXT ON THE PC"); ph.end(); pc.run("pkill", "-x", "plasmashell"); time.sleep(2)
-    m = pc.mark(); ph.connect(pc); said = ph.says("clipboard", 4) or ph.says("copy", 2)
+    # It says so while it connects, for three seconds, so somebody has to look from the start.
+    m = pc.mark(); seen = []; look = threading.Thread(target=lambda: seen.extend(ph.toasts(20, stop="clipboard"))); look.start(); ph.connect(pc); look.join(); said = next((t for t in seen if "clipboard" in t), "")
     off = "Clipboard sharing is off" in pc.since(m)
     r.check("Clipboard service missing: the phone says so", off and said, said or "nothing said")
     ph.set_clip("new from the phone"); ph.card("Paste"); time.sleep(1.5); ph.ctrl("s"); time.sleep(1)

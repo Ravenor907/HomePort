@@ -74,8 +74,8 @@ build)
   "$(ls "$TC"/android-sdk/build-tools/*/aapt2 | sort -V | tail -1)" dump packagename "$APK" | grep -qx "$PKG" || { echo "The app isn't $PKG"; exit 1; }
   cp "$APK" "$BIN/homeport-test.apk"
   C=$BUILD/clip; mkdir -p "$C"; BT=$(ls -d "$TC"/android-sdk/build-tools/* | sort -V | tail -1); LIB=$(ls "$TC"/android-sdk/platforms/android-*/android.jar | sort -V | tail -1)
-  "$TC/jdk/bin/javac" -nowarn --release 11 -cp "$LIB" -d "$C" tools/practice/PhoneClip.java 2>/dev/null &&
-    JAVA_HOME="$TC/jdk" "$BT/d8" --lib "$LIB" --min-api 29 --output "$C" "$C/PhoneClip.class" && cp "$C/classes.dex" "$BIN/clip.dex" || { echo "The clipboard helper didn't build"; exit 1; }
+  "$TC/jdk/bin/javac" -nowarn --release 11 -cp "$LIB" -d "$C" tools/practice/Phone*.java 2>/dev/null &&
+    JAVA_HOME="$TC/jdk" "$BT/d8" --lib "$LIB" --min-api 29 --output "$C" "$C"/Phone*.class && cp "$C/classes.dex" "$BIN/phone.dex" || { echo "The phone helpers didn't build"; exit 1; }
   echo "Built into $BIN" ;;
 start)
   [ -x "$BIN/homeport" ] || { echo "Nothing built yet (tools/practice-pc.sh build)"; exit 1; }

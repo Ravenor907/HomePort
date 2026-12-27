@@ -474,6 +474,11 @@ pub enum HostMsg {
     /// right after [`HostMsg::Features`] (the current state) and then on every
     /// change. Added in 0.11.
     TextFocus { active: bool },
+    /// Whether the PC's clipboard works right now (KDE's clipboard service is
+    /// running and accepts text). Sent only to phones with
+    /// [`caps::CLIPBOARD_STATE`]: once right after [`HostMsg::Features`] at
+    /// connect and then on every change. Added in 0.21.
+    ClipboardState { on: bool },
     /// How many files wait on the PC for a phone that fetches them itself
     /// ([`caps::FETCH`]), sent over the session when the count changes. The
     /// phone then opens [`ALPN_FETCH`] to collect them. Added in 0.21.
@@ -490,9 +495,11 @@ pub mod caps {
     pub const HOST_FEATURES: u32 = 4;
     /// The phone takes [`super::HostMsg::TextFocus`]. Added in 0.11.
     pub const TEXT_FOCUS: u32 = 8;
+    /// The phone takes [`super::HostMsg::ClipboardState`]. Added in 0.21.
+    pub const CLIPBOARD_STATE: u32 = 16;
     /// The phone fetches files itself on [`super::ALPN_FETCH`], so the PC keeps
     /// them in a waiting list instead of sending them over the session. Added in 0.21.
-    pub const FETCH: u32 = 16;
+    pub const FETCH: u32 = 32;
 }
 
 /// Length of the sound in each audio datagram.
@@ -1272,6 +1279,24 @@ mod tests {
         }
         let OldReader::Hello { fps, .. } = postcard::from_bytes::<OldReader>(&bytes).unwrap();
         assert_eq!(fps, 4);
+        // A new phone asks for clipboard state with its caps; an old PC just never sends it.
+        let asked = ClientMsg::Hello {
+            device_name: "p".into(),
+            codecs: vec![Codec::H264],
+            max_width: 1,
+            max_height: 2,
+            bitrate_kbps: 3,
+            fps: 4,
+            draws_cursor: true,
+            audio: true,
+            caps: caps::CLIPBOARD_STATE,
+        };
+        let bytes = postcard::to_stdvec(&asked).unwrap();
+        let ClientMsg::Hello { caps, .. } = decode_client_msg(&bytes).unwrap() else { panic!() };
+        assert_eq!(caps, caps::CLIPBOARD_STATE);
+        // An old PC reads that hello as the old one and works as before.
+        let OldReader::Hello { fps, .. } = postcard::from_bytes::<OldReader>(&bytes).unwrap();
+        assert_eq!(fps, 4);
     }
 
     #[test]
@@ -1311,6 +1336,13 @@ mod tests {
         assert_eq!(&off[1..], [0]);
         assert_eq!(features::TEXT_FOCUS & (features::GAMEPADS | features::SCREENS), 0);
         assert_eq!(caps::TEXT_FOCUS & (caps::WAKE_INFO | caps::MUTE_PC_SPEAKERS | caps::HOST_FEATURES), 0);
+        // ClipboardState comes after everything older phones know, so they skip it (see unknown_messages_are_skipped).
+        let state = postcard::to_stdvec(&HostMsg::ClipboardState { on: true }).unwrap();
+        let state_off = postcard::to_stdvec(&HostMsg::ClipboardState { on: false }).unwrap();
+        assert_eq!(state[0], on[0] + 1, "ClipboardState must stay right after TextFocus");
+        assert_eq!(&state[1..], [1]);
+        assert_eq!(&state_off[1..], [0]);
+        assert_eq!(caps::CLIPBOARD_STATE & (caps::WAKE_INFO | caps::MUTE_PC_SPEAKERS | caps::HOST_FEATURES | caps::TEXT_FOCUS), 0);
     }
 
     #[test]
@@ -1321,13 +1353,13 @@ mod tests {
         let pick = postcard::to_stdvec(&ClientMsg::PickFiles).unwrap();
         assert_eq!(pick[0], mic_stop[0] + 1, "PickFiles must stay right after MicStop");
         assert_eq!(pick.len(), 1);
-        let text_focus = postcard::to_stdvec(&HostMsg::TextFocus { active: false }).unwrap();
+        let clip = postcard::to_stdvec(&HostMsg::ClipboardState { on: false }).unwrap();
         let waiting = postcard::to_stdvec(&HostMsg::FilesWaiting { count: 2 }).unwrap();
-        assert_eq!(waiting[0], text_focus[0] + 1, "FilesWaiting must stay right after TextFocus");
+        assert_eq!(waiting[0], clip[0] + 1, "FilesWaiting must stay right after ClipboardState");
         // postcard writes the count as a varint right after the variant byte.
         assert_eq!(&waiting[1..], &postcard::to_stdvec(&2u32).unwrap()[..]);
         // The new bits don't clash with the ones before them.
-        assert_eq!(caps::FETCH & (caps::WAKE_INFO | caps::MUTE_PC_SPEAKERS | caps::HOST_FEATURES | caps::TEXT_FOCUS), 0);
+        assert_eq!(caps::FETCH & (caps::WAKE_INFO | caps::MUTE_PC_SPEAKERS | caps::HOST_FEATURES | caps::TEXT_FOCUS | caps::CLIPBOARD_STATE), 0);
         assert_eq!(features::PICK_FILES & (features::GAMEPADS | features::SCREENS | features::TEXT_FOCUS | features::MIC), 0);
     }
 
@@ -1351,6 +1383,24 @@ mod tests {
         assert!(e.is::<UnknownMsg>());
         assert_eq!(read_client_msg_lenient(&mut b).await.unwrap(), Some(ClientMsg::Bye));
         assert_eq!(read_client_msg_lenient(&mut b).await.unwrap(), None);
+        // The same the other way: an old phone skips a new PC's ClipboardState
+        // (its variant number is past the end of the old enum) and carries on.
+        // Welcome is variant 0 in both enums, so the old phone can still read it.
+        #[derive(Debug, Deserialize)]
+        enum OldHost {
+            #[allow(dead_code)]
+            Welcome { host_name: String },
+        }
+        let state = postcard::to_stdvec(&HostMsg::ClipboardState { on: true }).unwrap();
+        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        a.write_all(&(state.len() as u32).to_le_bytes()).await.unwrap();
+        a.write_all(&state).await.unwrap();
+        write_msg(&mut a, &HostMsg::Welcome { host_name: "pc".into() }).await.unwrap();
+        drop(a);
+        let e = read_msg_lenient::<_, OldHost>(&mut b).await.unwrap_err();
+        assert!(e.is::<UnknownMsg>());
+        let OldHost::Welcome { host_name } = read_msg_lenient::<_, OldHost>(&mut b).await.unwrap().unwrap();
+        assert_eq!(host_name, "pc");
         // The variants added in 0.21 are understood now and round-trip. A number
         // past the last known one is still an unknown message that is skipped, so
         // an older side never misreads a newer message as something else.
