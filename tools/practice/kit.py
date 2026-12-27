@@ -24,7 +24,7 @@ def until(test, secs, step=0.4):
     end = time.time() + secs
     while True:
         v = test()
-        if v or time.time() > end:
+        if v or isinstance(v, E.Element) or time.time() > end:   # a screen part without children counts as False
             return v
         time.sleep(step)
 

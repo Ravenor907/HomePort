@@ -21,7 +21,7 @@ ROOT=$PWD
 N=${HOMEPORT_PRACTICE:-}                    # a name for a second practice PC beside the first (own build, own desktop)
 D=$HOME/.cache/homeport/practice${N:+-$N}; H=$D/home; R=$D/run
 UNIT=homeport-practice${N:+-$N}
-BUILD=/tmp/homeport-practice-build${N:+-$N} # compile cache in RAM, apart from other builds
+BUILD=$HOME/.cache/homeport/build/practice${N:+-$N} # compile cache on the disk: /tmp is memory, and this grows to 8 GB
 BIN=$D/bin
 PKG=app.homeport.dev
 TC="${HOMEPORT_TOOLCHAIN:-$HOME/.local/share/homeport-toolchain}"

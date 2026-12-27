@@ -118,6 +118,11 @@ pub fn encode_event(ev: &Event) -> Vec<u8> {
             b.push(16);
             b.push(*active as u8);
         }
+        Event::ClipboardState { on } => {
+            // One byte: 1 when the PC's clipboard works, 0 when it does not.
+            b.push(17);
+            b.push(*on as u8);
+        }
     }
     b
 }
@@ -192,5 +197,7 @@ mod tests {
         assert_eq!(&sc[5..], b"DP-1\t2560\t1440\nHDMI 2\t1920\t1080");
         assert_eq!(encode_event(&Event::TextFocus { active: true }), vec![16, 1]);
         assert_eq!(encode_event(&Event::TextFocus { active: false }), vec![16, 0]);
+        assert_eq!(encode_event(&Event::ClipboardState { on: true }), vec![17, 1]);
+        assert_eq!(encode_event(&Event::ClipboardState { on: false }), vec![17, 0]);
     }
 }
