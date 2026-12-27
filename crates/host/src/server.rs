@@ -501,7 +501,7 @@ impl Server {
             codecs,
             max_width,
             max_height,
-            bitrate_kbps: bitrate_kbps.clamp(500, settings_now.max_kbps.max(500)),
+            pace: PaceRule::new(bitrate_kbps.clamp(500, settings_now.max_kbps.max(500))),
             fps: fps.clamp(10, 120),
             on_relay: false,
         };
@@ -677,20 +677,27 @@ impl Server {
                             }
                         }
                         let on_relay = self.update_session_path(&conn);
-                        let mut restart = None;
+                        let mut restart: Option<String> = None;
                         if on_relay != settings.on_relay {
                             settings.on_relay = on_relay;
                             restart = Some(if on_relay {
-                                "connection is going through a relay: lowering quality"
+                                "connection is going through a relay: lowering quality".into()
                             } else {
-                                "direct connection: restoring quality"
+                                "direct connection: restoring quality".into()
                             });
                         }
                         if let Some(v) = video.as_mut() {
-                            if !v.pipeline.is_running() {
-                                restart = Some("video stopped; restarting it");
-                            } else if v.sender.is_finished() {
-                                restart = Some("network fell behind; starting the picture fresh");
+                            // The sender gives up when the line cannot carry the picture;
+                            // check it first, because the encoder then dies on the broken
+                            // pipe and the pipeline check below would hide the fall behind.
+                            if v.sender.is_finished() {
+                                let kbps = settings.pace.fell_behind(settings.kbps(), Instant::now());
+                                restart = Some(format!("the line is slow: picture now at {:.1} Mbit/s", kbps as f64 / 1000.0));
+                            } else if !v.pipeline.is_running() {
+                                restart = Some("video stopped; restarting it".into());
+                            } else if restart.is_none() && let Some(kbps) = settings.pace.step_up(settings.max_kbps(), Instant::now()) {
+                                // Quiet long enough: one step higher, never above what the person chose.
+                                restart = Some(format!("the line is better: picture now at {:.1} Mbit/s", kbps as f64 / 1000.0));
                             }
                         }
                         // The monitor went off or came back: share what is there now.
@@ -739,7 +746,7 @@ impl Server {
                                 let (screens, current) = sc.screens();
                                 proto::write_msg(&mut ctl_send, &HostMsg::Screens { screens, current }).await?;
                             }
-                            restart = Some("sharing the new screen");
+                            restart = Some("sharing the new screen".into());
                         }
                         if let Some(why) = restart {
                             tracing::info!("{why}");
@@ -777,7 +784,7 @@ impl Server {
                                 proto::write_msg(&mut ctl_send, &HostMsg::Pong { client_time_us }).await?;
                             }
                             ClientMsg::SetQuality { bitrate_kbps, fps } => {
-                                settings.bitrate_kbps = bitrate_kbps.clamp(500, self.settings().max_kbps.max(500));
+                                settings.pace = PaceRule::new(bitrate_kbps.clamp(500, self.settings().max_kbps.max(500)));
                                 settings.fps = fps.clamp(10, 120);
                                 if let Some(v) = video.take() { v.stop().await; }
                                 video = Some(start_video(&conn, &mut ctl_send, &screen, &encoders, &settings).await?);
@@ -1283,7 +1290,8 @@ struct StreamSettings {
     codecs: Vec<proto::Codec>,
     max_width: u32,
     max_height: u32,
-    bitrate_kbps: u32,
+    /// The picture rate and how it follows the line.
+    pace: PaceRule,
     fps: u32,
     /// Relays are shared and limited, so video through one is kept small.
     on_relay: bool,
@@ -1297,8 +1305,12 @@ const RELAY_KBPS: u32 = 2500;
 const RELAY_FPS: u32 = 30;
 
 impl StreamSettings {
+    /// What the person chose, or the most a relay takes.
+    fn max_kbps(&self) -> u32 {
+        if self.on_relay { self.pace.chosen_kbps.min(RELAY_KBPS) } else { self.pace.chosen_kbps }
+    }
     fn kbps(&self) -> u32 {
-        if self.on_relay { self.bitrate_kbps.min(RELAY_KBPS) } else { self.bitrate_kbps }
+        self.pace.kbps.min(self.max_kbps())
     }
     fn fps(&self) -> u32 {
         if self.on_relay { self.fps.min(RELAY_FPS) } else { self.fps }
@@ -1497,6 +1509,53 @@ impl SkipRule {
     }
 }
 
+/// The picture rate follows the line: down when the line falls behind, up again a step at a
+/// time when it has been quiet. On its own so it can be tested without a network.
+struct PaceRule {
+    /// What the person chose on the phone.
+    chosen_kbps: u32,
+    /// The rate the picture is at now.
+    kbps: u32,
+    /// How long it must be quiet before a step up; twice as long after a step that failed.
+    wait: Duration,
+    /// The last change, and whether that was a step up.
+    changed: Instant,
+    stepped: bool,
+}
+
+/// The rate never drops below this (unless the person chose less).
+const PACE_FLOOR_KBPS: u32 = 800;
+const PACE_FIRST_WAIT: Duration = Duration::from_secs(30);
+const PACE_MAX_WAIT: Duration = Duration::from_secs(120);
+
+impl PaceRule {
+    fn new(chosen_kbps: u32) -> Self {
+        Self { chosen_kbps, kbps: chosen_kbps, wait: PACE_FIRST_WAIT, changed: Instant::now(), stepped: false }
+    }
+
+    /// The line couldn't carry `rate`: 60% of it from now on.
+    fn fell_behind(&mut self, rate: u32, now: Instant) -> u32 {
+        if self.stepped {
+            self.wait = (self.wait * 2).min(PACE_MAX_WAIT);
+        }
+        self.kbps = (rate * 6 / 10).max(PACE_FLOOR_KBPS).min(rate);
+        self.changed = now;
+        self.stepped = false;
+        self.kbps
+    }
+
+    /// Quiet long enough and below `max`: half as much again.
+    fn step_up(&mut self, max: u32, now: Instant) -> Option<u32> {
+        if self.kbps >= max || now.duration_since(self.changed) < self.wait {
+            return None;
+        }
+        self.kbps = (self.kbps * 3 / 2).min(max);
+        self.changed = now;
+        self.stepped = true;
+        Some(self.kbps)
+    }
+}
+
 /// Sends frames, skipping ahead to the next full picture if the network falls behind.
 async fn send_video(stream: &mut iroh::endpoint::SendStream, mut rx: mpsc::Receiver<Frame>) -> Result<()> {
     let mut rule = SkipRule::new();
@@ -1602,5 +1661,54 @@ mod tests {
         assert_eq!(rule.take(false, false, now), SendAction::Skip);
         assert_eq!(rule.take(false, false, now + Duration::from_secs(59)), SendAction::Skip);
         assert_eq!(rule.take(true, false, now + Duration::from_secs(59)), SendAction::Send);
+    }
+
+    #[test]
+    fn a_slow_line_gets_a_lower_rate_but_never_a_useless_one() {
+        let now = Instant::now();
+        let mut pace = PaceRule::new(12_000);
+        assert_eq!(pace.fell_behind(12_000, now), 7_200);
+        assert_eq!(pace.fell_behind(7_200, now), 4_320);
+        assert_eq!(pace.fell_behind(1_000, now), 800);
+        assert_eq!(pace.fell_behind(500, now), 500, "never more than it was");
+    }
+
+    #[test]
+    fn a_quiet_line_gets_its_rate_back_step_by_step() {
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        let mut pace = PaceRule::new(12_000);
+        assert_eq!(pace.step_up(12_000, at(500)), None, "a good line stays as chosen");
+        pace.fell_behind(12_000, now);
+        assert_eq!(pace.step_up(12_000, at(29)), None);
+        assert_eq!(pace.step_up(12_000, at(30)), Some(10_800));
+        assert_eq!(pace.step_up(12_000, at(59)), None);
+        assert_eq!(pace.step_up(12_000, at(60)), Some(12_000));
+        assert_eq!(pace.step_up(12_000, at(500)), None);
+    }
+
+    #[test]
+    fn a_step_that_fails_makes_the_next_one_wait_longer() {
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        let mut pace = PaceRule::new(12_000);
+        pace.fell_behind(12_000, now);
+        assert_eq!(pace.step_up(12_000, at(30)), Some(10_800));
+        pace.fell_behind(10_800, at(40));
+        assert_eq!(pace.step_up(12_000, at(99)), None);
+        assert_eq!(pace.step_up(12_000, at(100)), Some(9_720));
+        pace.fell_behind(9_720, at(110));
+        assert_eq!(pace.step_up(12_000, at(229)), None);
+        assert_eq!(pace.step_up(12_000, at(230)), Some(8_748));
+    }
+
+    #[test]
+    fn a_relay_never_gets_more_than_it_takes() {
+        let mut s = StreamSettings { codecs: vec![], max_width: 1920, max_height: 1080, pace: PaceRule::new(12_000), fps: 60, on_relay: true };
+        assert_eq!(s.kbps(), RELAY_KBPS);
+        let now = Instant::now();
+        s.pace.fell_behind(s.kbps(), now);
+        assert_eq!(s.kbps(), RELAY_KBPS * 6 / 10, "slower than the relay's most, not than what was chosen");
+        assert_eq!(s.pace.step_up(s.max_kbps(), now + Duration::from_secs(30)), Some(RELAY_KBPS * 9 / 10));
     }
 }
