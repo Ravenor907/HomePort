@@ -45,7 +45,10 @@ def run(ph, pc, r):
     try:
         send("One", "Report.pdf", report)
         send("Another", "Holiday.jpg", holiday)
-    finally: ph.sh("settings put system user_rotation 0"); time.sleep(2.5); ph.w, ph.h = ph.h, ph.w; ph.quiet()
+    finally:
+        ph.sh("settings put system user_rotation 0"); time.sleep(2.5); ph.w, ph.h = ph.h, ph.w; ph.panel()
+        if ph.seen("Touch", 1): ph.tap("Touch")      # back to the trackpad, for the next part
+        ph.quiet()
 
     # ---- the other way, from the phone app's home page
     ph.end(); until(lambda: pc.ask("status").get("session") is None, 10)

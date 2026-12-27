@@ -146,7 +146,7 @@ impl Shared {
     /// Notes whether the clipboard works; true when that is news.
     fn turned(&self, on: bool) -> bool {
         let news = self.on.swap(on, Ordering::Relaxed) != on;
-        if news && !on {
+        if !on {
             tracing::info!("Clipboard sharing is off: the PC's clipboard service isn't running");
         }
         news
