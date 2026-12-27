@@ -691,7 +691,7 @@ impl Server {
                             // check it first, because the encoder then dies on the broken
                             // pipe and the pipeline check below would hide the fall behind.
                             if v.sender.is_finished() {
-                                let kbps = settings.pace.fell_behind(settings.kbps(), Instant::now());
+                                let kbps = settings.pace.fell_behind(settings.kbps(), carries_kbps(&conn), Instant::now());
                                 restart = Some(format!("the line is slow: picture now at {:.1} Mbit/s", kbps as f64 / 1000.0));
                             } else if !v.pipeline.is_running() {
                                 restart = Some("video stopped; restarting it".into());
@@ -1509,6 +1509,13 @@ impl SkipRule {
     }
 }
 
+/// What the line to the phone carries right now, as the network library sees it: what may be
+/// under way at once, every round trip. No limit when it can't say.
+fn carries_kbps(conn: &Connection) -> u32 {
+    let stats = conn.paths().iter().find(|p| p.is_selected()).map(|p| p.stats());
+    stats.map_or(u32::MAX, |s| (s.cwnd as f64 * 8.0 / 1000.0 / s.rtt.as_secs_f64()) as u32)
+}
+
 /// The picture rate follows the line: down when the line falls behind, up again a step at a
 /// time when it has been quiet. On its own so it can be tested without a network.
 struct PaceRule {
@@ -1533,12 +1540,12 @@ impl PaceRule {
         Self { chosen_kbps, kbps: chosen_kbps, wait: PACE_FIRST_WAIT, changed: Instant::now(), stepped: false }
     }
 
-    /// The line couldn't carry `rate`: 60% of it from now on.
-    fn fell_behind(&mut self, rate: u32, now: Instant) -> u32 {
+    /// The line couldn't carry `rate`: 60% of it from now on, or what it does carry if that is less.
+    fn fell_behind(&mut self, rate: u32, carries: u32, now: Instant) -> u32 {
         if self.stepped {
             self.wait = (self.wait * 2).min(PACE_MAX_WAIT);
         }
-        self.kbps = (rate * 6 / 10).max(PACE_FLOOR_KBPS).min(rate);
+        self.kbps = (rate * 6 / 10).min(carries).max(PACE_FLOOR_KBPS).min(rate);
         self.changed = now;
         self.stepped = false;
         self.kbps
@@ -1667,10 +1674,11 @@ mod tests {
     fn a_slow_line_gets_a_lower_rate_but_never_a_useless_one() {
         let now = Instant::now();
         let mut pace = PaceRule::new(12_000);
-        assert_eq!(pace.fell_behind(12_000, now), 7_200);
-        assert_eq!(pace.fell_behind(7_200, now), 4_320);
-        assert_eq!(pace.fell_behind(1_000, now), 800);
-        assert_eq!(pace.fell_behind(500, now), 500, "never more than it was");
+        assert_eq!(pace.fell_behind(12_000, u32::MAX, now), 7_200);
+        assert_eq!(pace.fell_behind(7_200, u32::MAX, now), 4_320);
+        assert_eq!(pace.fell_behind(1_000, u32::MAX, now), 800);
+        assert_eq!(pace.fell_behind(500, u32::MAX, now), 500, "never more than it was");
+        assert_eq!(pace.fell_behind(12_000, 2_500, now), 2_500, "straight to what the line carries");
     }
 
     #[test]
@@ -1679,7 +1687,7 @@ mod tests {
         let at = |s| now + Duration::from_secs(s);
         let mut pace = PaceRule::new(12_000);
         assert_eq!(pace.step_up(12_000, at(500)), None, "a good line stays as chosen");
-        pace.fell_behind(12_000, now);
+        pace.fell_behind(12_000, u32::MAX, now);
         assert_eq!(pace.step_up(12_000, at(29)), None);
         assert_eq!(pace.step_up(12_000, at(30)), Some(10_800));
         assert_eq!(pace.step_up(12_000, at(59)), None);
@@ -1692,12 +1700,12 @@ mod tests {
         let now = Instant::now();
         let at = |s| now + Duration::from_secs(s);
         let mut pace = PaceRule::new(12_000);
-        pace.fell_behind(12_000, now);
+        pace.fell_behind(12_000, u32::MAX, now);
         assert_eq!(pace.step_up(12_000, at(30)), Some(10_800));
-        pace.fell_behind(10_800, at(40));
+        pace.fell_behind(10_800, u32::MAX, at(40));
         assert_eq!(pace.step_up(12_000, at(99)), None);
         assert_eq!(pace.step_up(12_000, at(100)), Some(9_720));
-        pace.fell_behind(9_720, at(110));
+        pace.fell_behind(9_720, u32::MAX, at(110));
         assert_eq!(pace.step_up(12_000, at(229)), None);
         assert_eq!(pace.step_up(12_000, at(230)), Some(8_748));
     }
@@ -1707,7 +1715,7 @@ mod tests {
         let mut s = StreamSettings { codecs: vec![], max_width: 1920, max_height: 1080, pace: PaceRule::new(12_000), fps: 60, on_relay: true };
         assert_eq!(s.kbps(), RELAY_KBPS);
         let now = Instant::now();
-        s.pace.fell_behind(s.kbps(), now);
+        s.pace.fell_behind(s.kbps(), u32::MAX, now);
         assert_eq!(s.kbps(), RELAY_KBPS * 6 / 10, "slower than the relay's most, not than what was chosen");
         assert_eq!(s.pace.step_up(s.max_kbps(), now + Duration::from_secs(30)), Some(RELAY_KBPS * 9 / 10));
     }
