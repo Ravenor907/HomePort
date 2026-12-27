@@ -2166,7 +2166,7 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     Spacer(Modifier.height(20.dp))
                     Text(message, color = Color.White, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(24.dp))
-                    TextButton(onClick = { finish() }) { Text("Cancel") }
+                    TextButton(onClick = { finish() }) { Text("Cancel", color = Color.White) }
                 }
                 phase == Phase.Ended -> Centered(pad = 24.dp) {
                     Icon(Icons.Default.DesktopAccessDisabled, null, tint = Color.White, modifier = Modifier.size(56.dp))

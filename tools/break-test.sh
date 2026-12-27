@@ -1005,8 +1005,11 @@ card "Automatic keyboard"; sleep 0.5
 
 note "Break test 6 of 10: the PC disappears and comes back"
 stop_host
-r=1; for i in $(seq 1 40); do seen "Try again" && { r=0; break; }; mine; sleep 1; done
-shot disconnected; check $r "PC gone: the app says so" "within $i s" "no Try again after 40 s"
+r=1; for i in $(seq 1 40); do seen "Connection lost. Reconnecting to Break Test PC…" && { r=0; break; }; mine; sleep 1; done
+shot reconnecting; check $r "PC gone: the app says so" "within $i s" "no word of it after 40 s"
+# It tries by itself for two minutes (tools/real-use-test.py ... net checks that it comes back), then it asks.
+r=1; t0=$SECONDS; while [ $((SECONDS - t0)) -lt 150 ]; do seen "Try again" && { r=0; break; }; mine; sleep 1; done
+shot disconnected; check $r "PC gone for longer: the app stops trying and offers Try again" "after $((SECONDS - t0)) s more" "no Try again after 150 s more"
 start_host; m=$(mark); tapon "Try again"
 connected_since "$m" 25; check $? "Try again reconnects" "${SECS:-?} s"
 sleep 2; clicks $px $py 2; [ "$N" -ge 2 ]; check $? "Taps after reconnecting" "" "$N of 2"
