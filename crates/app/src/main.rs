@@ -425,7 +425,13 @@ impl App {
                     };
                     ui.label(what);
                     let frac = if t.total > 0 { t.done as f32 / t.total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(frac).show_percentage());
+                    let id = t.id;
+                    ui.horizontal(|ui| {
+                        ui.add(egui::ProgressBar::new(frac).show_percentage());
+                        if ui.button("Cancel").clicked() {
+                            self.act(&ctx, Request::CancelTransfer { id }, "Cancelling that file.");
+                        }
+                    });
                 }
             });
         }

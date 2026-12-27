@@ -152,6 +152,11 @@ pub async fn handle(server: &Arc<Server>, req: Request) -> Result<Reply> {
             });
             Reply::Ok
         }
+        Request::CancelTransfer { id } => {
+            // Ok also when the transfer is already over, so a late tap is harmless.
+            server.cancel_transfer(id);
+            Reply::Ok
+        }
         Request::ResetPermission => {
             let _ = std::fs::remove_file(server.paths.restore_token());
             let _ = std::fs::remove_file(server.paths.all_screens());

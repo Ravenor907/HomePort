@@ -432,6 +432,9 @@ class SessionActivity : AppCompatActivity(), Gestures.Output, KeyInput.Sink {
                     is Event.Clipboard -> runOnUiThread { clipboardFromPc(ev.text) }
                     is Event.Transfer -> runOnUiThread { transfers[ev.id] = ev }
                     is Event.TransferDone -> runOnUiThread { transferDone(ev) }
+                    // The app does not fetch files itself yet, so this should not arrive;
+                    // logged so a PC that sends it anyway is visible in the dev log.
+                    is Event.FilesWaiting -> DevLog.i("session", "files waiting on the PC: ${ev.count}")
                     is Event.Cursor -> runOnUiThread { if (attempt == my) pcCursor(ev) }
                     is Event.CursorShape -> {
                         val b = Bitmap.createBitmap(ev.argb, ev.width, ev.height, Bitmap.Config.ARGB_8888)

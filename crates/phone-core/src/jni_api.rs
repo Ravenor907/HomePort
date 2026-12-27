@@ -29,6 +29,11 @@ unsafe fn session<'a>(s: jlong) -> Option<&'a Session> {
     unsafe { (s as *const Session).as_ref() }
 }
 
+/// Whether the phone app fetches files on its own connection ([`ConnectOptions::fetches_files`]).
+/// Kept false for now, so the app behaves as before and files come over the session;
+/// the phone's own fetching screens come later.
+const APP_FETCHES_FILES: bool = false;
+
 /// Starts the developer log (`<dir>/core.log`). Does nothing the second time.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_homeport_Core_initLog<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, dir: JString<'l>) {
@@ -186,6 +191,7 @@ pub extern "system" fn Java_app_homeport_Core_connect<'l>(
         draws_cursor: true,
         audio: true,
         mute_pc: mute_pc != 0,
+        fetches_files: APP_FETCHES_FILES,
     };
     match c.connect(&host_id, opts) {
         Ok(s) => Box::into_raw(Box::new(s)) as jlong,
@@ -215,6 +221,50 @@ pub extern "system" fn Java_app_homeport_Core_connectFiles<'l>(
             throw(&mut env, format!("{e:#}"));
             0
         }
+    }
+}
+
+/// Opens a connection for fetching files on its own: the PC keeps files waiting
+/// for a phone that fetches them itself (caps::FETCH), and a file goes on even
+/// after the remote-control session ends. Returns a session handle.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_fetchFiles<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    host_id: JString<'l>,
+    cache_dir: JString<'l>,
+) -> jlong {
+    let host_id = string(&mut env, &host_id);
+    let cache_dir = std::path::PathBuf::from(string(&mut env, &cache_dir));
+    let Some(c) = (unsafe { client(h) }) else {
+        throw(&mut env, "not started");
+        return 0;
+    };
+    match c.fetch_files(&host_id, cache_dir) {
+        Ok(s) => Box::into_raw(Box::new(s)) as jlong,
+        Err(e) => {
+            throw(&mut env, format!("{e:#}"));
+            0
+        }
+    }
+}
+
+/// Asks the PC to open its file picker and send what is chosen to this phone.
+/// Only sent to PCs that list FEATURE_PICK_FILES.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_pickFiles<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong) {
+    if let Some(s) = unsafe { session(s) } {
+        s.pick_files();
+    }
+}
+
+/// Cancels a file transfer by its id (see Event.Transfer), incoming or outgoing.
+/// The side that cancels is told "Cancelled"; does nothing when it is already over.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_homeport_Core_cancelTransfer<'l>(_: JNIEnv<'l>, _: JClass<'l>, s: jlong, id: jint) {
+    if let Some(s) = unsafe { session(s) } {
+        s.cancel(id.max(0) as u32);
     }
 }
 
